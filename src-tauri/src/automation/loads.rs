@@ -4327,7 +4327,7 @@ mod tests {
                 HourWeather { at: at(hour, 0), temp_c: None, cloud_pct: Some(10.0), radiation_w_m2: Some(radiation) }
             })
             .collect();
-        let today = DayWeather { date: at(0, 0).date(), radiation_kwh_m2: None, sunshine_h: None, rain_prob_pct: None, temp_min_c: Some(24.0) };
+        let today = DayWeather { date: at(0, 0).date(), radiation_kwh_m2: None, sunshine_h: None, rain_prob_pct: None, temp_min_c: Some(24.0), sunrise: None, sunset: None };
         Forecast { hourly, daily: vec![today] }
     }
 
@@ -4830,7 +4830,7 @@ mod tests {
 
     fn with_tomorrow(mut forecast: Forecast, radiation_kwh_m2: f64) -> Forecast {
         let tomorrow = at(12, 0).date() + Duration::days(1);
-        forecast.daily.push(DayWeather { date: tomorrow, radiation_kwh_m2: Some(radiation_kwh_m2), sunshine_h: None, rain_prob_pct: None, temp_min_c: None });
+        forecast.daily.push(DayWeather { date: tomorrow, radiation_kwh_m2: Some(radiation_kwh_m2), sunshine_h: None, rain_prob_pct: None, temp_min_c: None, sunrise: None, sunset: None });
         forecast
     }
 

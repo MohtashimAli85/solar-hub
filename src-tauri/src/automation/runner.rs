@@ -21,6 +21,7 @@ use crate::automation::solar;
 use crate::automation::loads::{self, GeyserCommand, LoadsInput, LoadsMemory};
 use crate::automation::water::{self, WaterInput, WaterMemory};
 use crate::automation::weather::{self, Forecast, SummaryInput, WeatherSummary};
+use crate::site::{same_place, SiteWeather};
 use crate::automation::{AutomationState, Phase};
 use crate::battery::BatteryState;
 use crate::geyser::{Button, GeyserRemote, PressOutcome};
@@ -58,9 +59,6 @@ const DRAW_RATIO_RANGE: (f64, f64) = (1.0, 1.5);
 const MAX_AI_FAILURES: u32 = 3;
 const AI_RETRY_MINUTES: i64 = 15;
 const SAMPLE_EVERY: Duration = Duration::from_secs(290);
-const WEATHER_REFRESH: Duration = Duration::from_secs(30 * 60);
-const WEATHER_RETRY: Duration = Duration::from_secs(10 * 60);
-const WEATHER_MAX_AGE: Duration = Duration::from_secs(6 * 3600);
 /// A failed read right after a wake is usually Wi-Fi still reconnecting, so
 /// it is retried soon instead of waiting the whole check interval.
 const READ_RETRY: [Duration; 4] = [
@@ -155,14 +153,11 @@ pub fn spawn(
     battery: BatteryState,
     scooter: ScooterState,
     notifier: Notifier,
+    weather: SiteWeather,
     app: AppHandle,
 ) {
     tauri::async_runtime::spawn(async move {
         let agent = agent::NodeAgent::new();
-        let weather_http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .build()
-            .expect("weather http client");
         let mut memory = EngineMemory::default();
         loop {
             let config = state.config().await;
@@ -174,7 +169,7 @@ pub fn spawn(
                 scooter: &scooter,
                 notifier: &notifier,
                 agent: &agent,
-                weather_http: &weather_http,
+                weather: &weather,
             };
             let sleep_for = tick(&state, &services, &config, &settings, &mut memory).await;
             let status = state.status().await;
@@ -194,7 +189,7 @@ struct Services<'a> {
     scooter: &'a ScooterState,
     notifier: &'a Notifier,
     agent: &'a dyn AgentRunner,
-    weather_http: &'a reqwest::Client,
+    weather: &'a SiteWeather,
 }
 
 /// The collaborators a decision needs; split out so tests can run the state
@@ -691,21 +686,12 @@ struct SunCache {
     info: SunInfo,
 }
 
-struct WeatherCache {
-    fetched_at: DateTime<Utc>,
-    latitude: f64,
-    longitude: f64,
-    forecast: Forecast,
-}
-
 #[derive(Default)]
 pub struct EngineMemory {
     window: Option<Window>,
     night: NightMemory,
     day: DayMemory,
     sun_cache: Option<SunCache>,
-    weather: Option<WeatherCache>,
-    weather_failed_at: Option<DateTime<Utc>>,
     blocked_notified: Option<String>,
     last_sample_at: Option<Instant>,
     last_mode: Option<u32>,
@@ -731,18 +717,10 @@ impl EngineMemory {
     }
 }
 
-fn age(at: DateTime<Utc>) -> Duration {
-    (Utc::now() - at).to_std().unwrap_or_default()
-}
-
 fn read_retry(memory: &mut EngineMemory, config: &AutomationConfig) -> Duration {
     let wait = READ_RETRY[memory.read_failures.min(READ_RETRY.len() - 1)];
     memory.read_failures += 1;
     wait.min(normal_interval(config))
-}
-
-fn same_place(a: (f64, f64), b: (f64, f64)) -> bool {
-    (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6
 }
 
 async fn ensure_sun(memory: &mut EngineMemory, agent: &dyn AgentRunner, latitude: f64, longitude: f64) -> Result<SunInfo, AgentError> {
@@ -760,41 +738,6 @@ async fn ensure_sun(memory: &mut EngineMemory, agent: &dyn AgentRunner, latitude
         info: info.clone(),
     });
     Ok(info)
-}
-
-async fn refresh_weather(memory: &mut EngineMemory, http: &reqwest::Client, latitude: f64, longitude: f64, force: bool) {
-    let fresh = !force
-        && memory.weather.as_ref().is_some_and(|cache| {
-            same_place((cache.latitude, cache.longitude), (latitude, longitude)) && age(cache.fetched_at) < WEATHER_REFRESH
-        });
-    if fresh || (!force && memory.weather_failed_at.is_some_and(|at| age(at) < WEATHER_RETRY)) {
-        return;
-    }
-    match weather::fetch(http, latitude, longitude).await {
-        Ok(forecast) => {
-            memory.weather = Some(WeatherCache {
-                fetched_at: Utc::now(),
-                latitude,
-                longitude,
-                forecast,
-            });
-            memory.weather_failed_at = None;
-        }
-        Err(error) => {
-            tracing::warn!("weather forecast unavailable: {error}");
-            memory.weather_failed_at = Some(Utc::now());
-        }
-    }
-}
-
-fn usable_forecast(memory: &EngineMemory, latitude: f64, longitude: f64) -> Option<Forecast> {
-    memory
-        .weather
-        .as_ref()
-        .filter(|cache| {
-            same_place((cache.latitude, cache.longitude), (latitude, longitude)) && age(cache.fetched_at) < WEATHER_MAX_AGE
-        })
-        .map(|cache| cache.forecast.clone())
 }
 
 fn record_sample(state: &AutomationState, memory: &mut EngineMemory, reading: &EngineReading, now: NaiveDateTime) {
@@ -940,7 +883,8 @@ async fn tick(
         .await;
 
     let force_weather = state.refresh_forecast.swap(false, std::sync::atomic::Ordering::SeqCst);
-    refresh_weather(memory, services.weather_http, latitude, longitude, force_weather).await;
+    let forecast = services.weather.forecast(latitude, longitude, force_weather).await;
+    let weather_fetched_at = services.weather.fetched_at().await;
     let clock = Clock::for_today(
         now,
         sunrise_today,
@@ -950,7 +894,7 @@ async fn tick(
         config.sunrise_buffer_hours,
     );
     let samples = state.history.recent_samples(now.date());
-    let ctx = Context::build(clock, latitude, samples, usable_forecast(memory, latitude, longitude), config);
+    let ctx = Context::build(clock, latitude, samples, forecast, config);
 
     // Dry run's simulated state (e.g. "already on battery") doesn't match the
     // real inverter, so switching dry run on or off starts the window over.
@@ -992,7 +936,7 @@ async fn tick(
     };
 
     sync_plan_status(&engine, memory, &ctx).await;
-    state.set_insights(build_insights(state, config, memory, &reading, &ctx)).await;
+    state.set_insights(build_insights(state, config, memory, weather_fetched_at, &reading, &ctx)).await;
     let water_next = water_reminder(state, services.notifier, memory, &reading, &ctx, config).await;
     let loads_next = loads_reminder(state, services, memory, &reading, &ctx, config).await;
     until(now, water_next.into_iter().chain(loads_next).min(), sleep_for)
@@ -3407,6 +3351,7 @@ fn build_insights(
     state: &AutomationState,
     config: &AutomationConfig,
     memory: &EngineMemory,
+    weather_fetched_at: Option<DateTime<Utc>>,
     reading: &EngineReading,
     ctx: &Context,
 ) -> AutomationInsights {
@@ -3466,7 +3411,7 @@ fn build_insights(
             quiet_by: ctx.profile.quiet_by(config.night_start_hour),
         },
         weather: ctx.weather.clone().map(|mut summary| {
-            summary.fetched_at = memory.weather.as_ref().map(|cache| cache.fetched_at.with_timezone(&Local).naive_local());
+            summary.fetched_at = weather_fetched_at.map(|at| at.with_timezone(&Local).naive_local());
             summary
         }),
         outages: ctx.outages.clone(),

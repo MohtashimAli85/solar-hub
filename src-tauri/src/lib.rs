@@ -23,6 +23,7 @@ pub mod notifications;
 pub mod remote;
 pub mod resume;
 pub mod scooter;
+pub mod site;
 pub mod state;
 pub mod storage;
 
@@ -162,6 +163,7 @@ pub fn run() {
                 *appliances = storage::load_appliances(&handle);
             }
             let scooter = scooter::ScooterState::new();
+            let site_weather = site::SiteWeather::new();
 
             app.manage(inverter.clone());
             app.manage(WatchPowerClient::new(WatchPowerCredentials::default()));
@@ -170,6 +172,7 @@ pub fn run() {
             app.manage(notifier.clone());
             app.manage(energy.clone());
             app.manage(scooter.clone());
+            app.manage(site_weather.clone());
             battery::manager::spawn_disconnect_watcher(battery.clone(), handle.clone());
             battery::manager::spawn_reconnect_loop(battery.clone(), handle.clone());
             app.manage(AppState {
@@ -189,7 +192,7 @@ pub fn run() {
 
             resume::spawn(handle.clone(), automation.clone(), energy.clone(), battery.clone(), client.clone());
             energy::runner::spawn(energy, client.clone(), handle.clone());
-            automation::runner::spawn(automation, client, battery, scooter, notifier, handle.clone());
+            automation::runner::spawn(automation, client, battery, scooter, notifier, site_weather, handle.clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
