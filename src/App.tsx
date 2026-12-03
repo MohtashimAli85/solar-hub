@@ -6,6 +6,7 @@ import { useTheme } from "@/hooks/useTheme";
 import { BottomNav, MobileHeader, NavRail, Sidebar, TABS, WATCHPOWER_TABS, type Tab } from "@/components/layout/AppNav";
 import { DeviceSwitcher } from "@/components/layout/DeviceSwitcher";
 import { useActiveDevice } from "@/hooks/useActiveDevice";
+import { useSources } from "@/hooks/useSources";
 import { DecisionBanner, LinkBanner } from "@/components/remote/LinkBanner";
 import { NowToasts } from "@/components/dashboard/NowStrip";
 import { PairScreen } from "@/components/remote/PairScreen";
@@ -16,6 +17,7 @@ const AutomationPage = lazy(() => import("@/pages/AutomationPage").then((m) => (
 const BatteryPage = lazy(() => import("@/pages/BatteryPage").then((m) => ({ default: m.BatteryPage })));
 const InverterPage = lazy(() => import("@/pages/InverterPage").then((m) => ({ default: m.InverterPage })));
 const SettingsPage = lazy(() => import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage })));
+const WelcomePage = lazy(() => import("@/components/setup/WelcomePage").then((m) => ({ default: m.WelcomePage })));
 const WatchPowerDashboardPage = lazy(() =>
   import("@/pages/WatchPowerDashboardPage").then((m) => ({ default: m.WatchPowerDashboardPage })),
 );
@@ -36,8 +38,12 @@ function Shell() {
   const [refreshing, setRefreshing] = useState(false);
   const { theme, toggleTheme } = useTheme();
   const active = useActiveDevice();
+  const sources = useSources(paired);
+  const solarSource = sources.data?.find((source) => source.kind === "solar_of_things");
+  const watchpowerSource = sources.data?.find((source) => source.kind === "watchpower");
+  const needsSetup = solarSource?.configured === false && watchpowerSource?.configured === false;
   const watchpower = active.source === "watchpower" ? active : null;
-  const tabs = watchpower ? WATCHPOWER_TABS : TABS;
+  const tabs = watchpower || needsSetup ? WATCHPOWER_TABS : TABS;
   const page = tabs.some(({ id }) => id === tab) ? tab : "dashboard";
 
   useEffect(() => {
@@ -109,9 +115,15 @@ function Shell() {
         <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto p-4 md:p-5 lg:p-6">
           <div className="mx-auto w-full max-w-[1600px]">
             {isAndroidApp ? <LinkBanner /> : null}
-            <DeviceSwitcher />
+            {needsSetup ? null : <DeviceSwitcher />}
             <Suspense fallback={<PageFallback />}>
-              {watchpower ? (
+              {needsSetup ? (
+                page === "settings" ? (
+                  <SettingsPage />
+                ) : (
+                  <WelcomePage onSetUpSolarOfThings={() => setTab("settings")} />
+                )
+              ) : watchpower ? (
                 page === "settings" ? (
                   <SettingsPage />
                 ) : (
@@ -130,7 +142,7 @@ function Shell() {
           </div>
         </main>
         <BottomNav tab={page} tabs={tabs} onSelect={setTab} />
-        {watchpower ? null : <NowToasts />}
+        {watchpower || needsSetup ? null : <NowToasts />}
       </div>
     </div>
   );

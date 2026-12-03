@@ -530,21 +530,38 @@ blocks the ESP32 on the local network).
 
 ### Sharing a build (for example with a WatchPower user)
 
-Send the dev `.dmg` (or a production one, once WatchPower reaches `main`). On
+A new install opens on a welcome screen that asks which app the inverter uses.
+Picking **WatchPower** asks for the WatchPower username and password and then
+opens that inverter's dashboard. While only WatchPower is set up, Settings
+shows just the WatchPower login, with Solar of Things behind a **Set up**
+button.
+
+**Windows.** Every push to `main` or `dev` builds a Windows installer on
+GitHub Actions ([`.github/workflows/windows.yml`](.github/workflows/windows.yml)):
+`main` gives **Solar Hub**, `dev` gives **Solar Hub Dev**. It can also be
+started by hand from the Actions tab. Download the `.exe` from the run's
+**Artifacts**, unzip it and send it. On the PC:
+
+1. Run the installer. It isn't signed, so Windows SmartScreen warns first:
+   press **More info → Run anyway**. This is needed once.
+2. On the welcome screen pick **WatchPower**, enter the login and **Save**.
+
+**Mac.** Send the `.dmg` from `pnpm release:dev` or `pnpm release:prod`. On
 the other Mac:
 
 1. Open the `.dmg` and drag the app to **Applications**.
 2. The app isn't notarized by Apple, so the first launch is blocked. Open
    **System Settings → Privacy & Security** and press **Open Anyway** next to
    the app's name (or Control-click the app → **Open**). This is needed once.
-3. **Settings → WatchPower** → username and password from the WatchPower app →
-   **Save**. The app opens on their inverter from then on.
+3. On the welcome screen pick **WatchPower**, enter the login and **Save**.
 
 Limits of a shared build:
 
-- It runs on Apple silicon Macs only. For Intel Macs too, run
+- The Mac build runs on Apple silicon only. For Intel Macs too, run
   `rustup target add x86_64-apple-darwin` once and build with
   `pnpm release:dev --target universal-apple-darwin`.
+- Passwords go to the system's password store: Keychain on a Mac, Credential
+  Manager on Windows.
 - The AI automation needs this repo's `agent/` folder and Node, so it only
   works on the Mac that built the app. The WatchPower dashboard doesn't need
   it.

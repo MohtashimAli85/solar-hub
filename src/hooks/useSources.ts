@@ -5,10 +5,11 @@ export const SOURCES_KEY = ["sources"] as const;
 
 const readingKey = (sn: string) => ["watchpower", "reading", sn] as const;
 
-export function useSources() {
+export function useSources(enabled = true) {
   return useQuery({
     queryKey: SOURCES_KEY,
     queryFn: getSources,
+    enabled,
     staleTime: 5 * 60_000,
   });
 }

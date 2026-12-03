@@ -77,7 +77,7 @@ export function WatchPowerAccountCard() {
         <CardDescription>
           Read-only. Its inverters get their own dashboard, picked from Device at the top of the page. Solar Hub never
           changes a WatchPower setting, and the automation keeps running on Solar of Things. The password is kept in the
-          macOS keychain.
+          computer's password store, never in a file.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
