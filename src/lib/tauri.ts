@@ -25,6 +25,7 @@ import type {
   ScooterReading,
   SolarSettingsInput,
   Source,
+  SolarOutlook,
   WatchPowerAccount,
   WatchPowerDevice,
   WatchPowerReading,
@@ -101,6 +102,12 @@ export const getSources = () => invoke<Source[]>("get_sources");
 
 export const getWatchpowerReading = (sn: string, fresh = false) =>
   invoke<WatchPowerReading>("get_watchpower_reading", { sn, fresh });
+
+export const getWatchpowerOutlook = (sn: string, refresh = false) =>
+  invoke<SolarOutlook>("get_watchpower_outlook", { sn, refresh });
+
+export const setWatchpowerPanelWatts = (sn: string, watts: number | null) =>
+  invoke<void>("set_watchpower_panel_watts", { sn, watts });
 
 export const getHousehold = () => invoke<Household>("get_household");
 

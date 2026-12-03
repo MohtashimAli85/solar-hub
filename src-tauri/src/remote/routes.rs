@@ -188,6 +188,16 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "get_watchpower_reading" => to_json(
             inverter::sources::get_watchpower_reading(app.clone(), app.state(), arg(args, "sn")?, arg(args, "fresh")?).await,
         ),
+        "get_watchpower_outlook" => to_json(
+            inverter::sources::get_watchpower_outlook(
+                app.clone(),
+                app.state(),
+                app.state(),
+                arg(args, "sn")?,
+                arg(args, "refresh")?,
+            )
+            .await,
+        ),
         "get_watchpower_account" => to_json(inverter::sources::get_watchpower_account(app.clone()).await),
         "set_watchpower_panel_watts" => to_json(
             inverter::sources::set_watchpower_panel_watts(app.clone(), arg(args, "sn")?, arg(args, "watts")?).await,

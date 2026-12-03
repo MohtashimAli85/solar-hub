@@ -226,6 +226,7 @@ pub fn run() {
             inverter::sources::get_watchpower_account,
             inverter::sources::save_watchpower_account,
             inverter::sources::set_watchpower_panel_watts,
+            inverter::sources::get_watchpower_outlook,
             inverter::sources::find_watchpower_devices,
             inverter::commands::extra_groq_key_count,
             inverter::commands::add_extra_groq_key,

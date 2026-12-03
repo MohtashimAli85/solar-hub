@@ -6,9 +6,12 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use super::watchpower_history::WatchPowerHistory;
+use crate::automation::solar::MeasuredPv;
+use crate::site::{solar_outlook, SiteWeather, SolarOutlook};
+use chrono::Local;
 use super::watchpower::{WatchPowerClient, WatchPowerCredentials, WatchPowerDevice, WatchPowerReading};
 use crate::storage::{
-    get_watchpower_password, load_app_settings, load_watchpower_user, save_watchpower_panel, save_watchpower_password, save_watchpower_user,
+    get_watchpower_password, load_app_settings, load_watchpower_panels, load_watchpower_user, save_watchpower_panel, save_watchpower_password, save_watchpower_user,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -127,6 +130,32 @@ pub async fn set_watchpower_panel_watts(app: AppHandle, sn: String, watts: Optio
         }
     }
     save_watchpower_panel(&app, sn, watts)
+}
+
+#[tauri::command]
+pub async fn get_watchpower_outlook(
+    app: AppHandle,
+    weather: State<'_, SiteWeather>,
+    history: State<'_, WatchPowerHistory>,
+    sn: String,
+    refresh: Option<bool>,
+) -> Result<SolarOutlook, String> {
+    let settings = load_app_settings(&app);
+    let location = settings.latitude.zip(settings.longitude);
+    let forecast = match location {
+        Some((latitude, longitude)) => weather.forecast(latitude, longitude, refresh.unwrap_or(false)).await,
+        None => None,
+    };
+    let panel_watts = load_watchpower_panels(&app).get(sn.trim()).copied();
+    let measured = history
+        .today(&app, sn.trim())
+        .into_iter()
+        .map(|point| MeasuredPv { at: point.at, watts: point.watts, held_back: false })
+        .collect();
+    let mut outlook = solar_outlook(forecast.as_ref(), panel_watts, measured, Local::now().naive_local());
+    outlook.location_set = location.is_some();
+    outlook.fetched_at = weather.fetched_at().await.map(|at| at.with_timezone(&Local).naive_local());
+    Ok(outlook)
 }
 
 const WATCHPOWER_RECORD_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);

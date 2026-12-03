@@ -3,8 +3,16 @@ import { AlertCircle, ChevronRight, RefreshCw } from "lucide-react";
 import { Skeleton } from "@/components/automation/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { SunCurveCard } from "@/components/dashboard/SunCurveCard";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { useRefreshWatchpowerReading, useWatchpowerReading } from "@/hooks/useSources";
+import { Input, Label } from "@/components/ui/input";
+import {
+  useRefreshWatchpowerOutlook,
+  useRefreshWatchpowerReading,
+  useSaveWatchpowerPanelWatts,
+  useWatchpowerOutlook,
+  useWatchpowerReading,
+} from "@/hooks/useSources";
 import { fmtDuration, fmtNumber, fmtTime } from "@/lib/format";
 import { OUTPUT_MODES } from "@/lib/types";
 import type { WatchPowerParamGroup, WatchPowerReading } from "@/lib/types";
@@ -210,6 +218,116 @@ function ParametersCard({ groups }: { groups: WatchPowerParamGroup[] }) {
   );
 }
 
+function PanelSizeForm({ sn, current, onDone }: { sn: string; current: number | null; onDone: () => void }) {
+  const save = useSaveWatchpowerPanelWatts(sn);
+  const [text, setText] = useState(current != null ? String(current) : "");
+  const watts = Number(text);
+  const valid = text.trim() !== "" && Number.isFinite(watts) && watts > 0 && watts <= 100_000;
+
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!valid) return;
+    save.mutate(Math.round(watts), { onSuccess: onDone });
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Sun today</CardTitle>
+        <CardDescription>Add the size of the solar panels to see how much sun to expect today.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form onSubmit={submit} className="space-y-2">
+          <Label htmlFor="panel-watts">Solar panels (W)</Label>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              id="panel-watts"
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={100000}
+              step={50}
+              placeholder="5500"
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              className="w-36"
+            />
+            <Button type="submit" disabled={!valid || save.isPending}>
+              Save
+            </Button>
+            {current != null ? (
+              <Button type="button" variant="ghost" onClick={onDone}>
+                Cancel
+              </Button>
+            ) : null}
+          </div>
+          <p className="text-xs text-muted-foreground">The total of all panels, e.g. 10 × 550 W = 5500 W.</p>
+          {save.error ? <p className="text-sm text-destructive">{String(save.error)}</p> : null}
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+function SunSection({ sn }: { sn: string }) {
+  const query = useWatchpowerOutlook(sn);
+  const refresh = useRefreshWatchpowerOutlook(sn);
+  const [editing, setEditing] = useState(false);
+  const outlook = query.data;
+  if (!outlook) return query.isLoading ? <Skeleton className="h-56 w-full" /> : null;
+
+  if (!outlook.location_set) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Sun today</CardTitle>
+          <CardDescription>The sun curve needs your location. Set it in Settings.</CardDescription>
+        </CardHeader>
+      </Card>
+    );
+  }
+
+  if (outlook.panel_watts == null || editing) {
+    return <PanelSizeForm sn={sn} current={outlook.panel_watts} onDone={() => setEditing(false)} />;
+  }
+
+  const panelButton = (
+    <Button variant="ghost" size="sm" onClick={() => setEditing(true)}>
+      Panel size: {fmtNumber(outlook.panel_watts, 0)} W
+    </Button>
+  );
+
+  if (!outlook.expected.some((point) => point.watts > 0)) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Sun today</CardTitle>
+          <CardDescription>Couldn't get the weather forecast yet. Check the internet connection and try again.</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" disabled={refresh.isPending} onClick={() => refresh.mutate()}>
+            <RefreshCw className={refresh.isPending ? "animate-spin" : undefined} /> Try again
+          </Button>
+          {panelButton}
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="space-y-2">
+      <SunCurveCard
+        forecast={outlook.expected}
+        measured={outlook.measured}
+        fetchedAt={outlook.fetched_at}
+        refreshing={refresh.isPending}
+        onRefresh={() => refresh.mutate()}
+      />
+      <div className="flex justify-end">{panelButton}</div>
+    </div>
+  );
+}
+
 function clock(timestamp: string): string {
   const parsed = new Date(timestamp);
   if (Number.isNaN(parsed.getTime())) return "–";
@@ -270,6 +388,7 @@ export function WatchPowerDashboardPage({ sn, name }: { sn: string; name: string
       ) : (
         <>
           <LiveCard reading={reading} />
+          <SunSection sn={sn} />
           <div className="grid items-start gap-4 lg:grid-cols-2">
             <ModeCard reading={reading} />
             <EnergyCard reading={reading} />
