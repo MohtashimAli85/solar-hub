@@ -153,6 +153,23 @@ pub fn save_day(app: &AppHandle, key: &str, date: Option<chrono::NaiveDate>) -> 
 }
 
 const SAVED_LOADS_KEY: &str = "loads_saved";
+const APPLIANCES_KEY: &str = "appliances";
+
+pub fn load_appliances(app: &AppHandle) -> Vec<crate::automation::loads::Appliance> {
+    app.store(AUTOMATION_STORE)
+        .ok()
+        .and_then(|store| store.get(APPLIANCES_KEY))
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_appliances(app: &AppHandle, appliances: &[crate::automation::loads::Appliance]) -> Result<(), String> {
+    let store = app
+        .store(AUTOMATION_STORE)
+        .map_err(|error| error.to_string())?;
+    store.set(APPLIANCES_KEY, json!(appliances));
+    store.save().map_err(|error| error.to_string())
+}
 
 pub fn load_saved_loads(app: &AppHandle) -> Option<crate::automation::loads::SavedLoads> {
     app.store(AUTOMATION_STORE)
@@ -219,6 +236,7 @@ const KEYCHAIN_SERVICE: &str = "com.mohtashimali.solarhub";
 const SOLAR_PASSWORD_ACCOUNT: &str = "solar-password";
 const GEMINI_API_KEY_ACCOUNT: &str = "gemini-api-key";
 const GROQ_API_KEY_ACCOUNT: &str = "groq-api-key";
+const EXTRA_GROQ_KEYS_ACCOUNT: &str = "groq-api-keys-extra";
 
 #[cfg(not(target_os = "android"))]
 fn keychain_get(account: &str) -> Result<Option<String>, String> {
@@ -325,4 +343,15 @@ pub fn get_groq_api_key() -> Result<Option<String>, String> {
 
 pub fn save_groq_api_key(key: &str) -> Result<(), String> {
     keychain_save(GROQ_API_KEY_ACCOUNT, key)
+}
+
+/// More Groq keys, tried in turn when the first one is busy or out of quota.
+pub fn get_extra_groq_keys() -> Result<Vec<String>, String> {
+    Ok(keychain_get(EXTRA_GROQ_KEYS_ACCOUNT)?
+        .map(|joined| joined.lines().map(str::trim).filter(|key| !key.is_empty()).map(str::to_string).collect())
+        .unwrap_or_default())
+}
+
+pub fn save_extra_groq_keys(keys: &[String]) -> Result<(), String> {
+    keychain_save(EXTRA_GROQ_KEYS_ACCOUNT, &keys.join("\n"))
 }

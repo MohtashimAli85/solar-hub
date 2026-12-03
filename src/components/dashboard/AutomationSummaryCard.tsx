@@ -26,7 +26,7 @@ export function AutomationSummaryCard({ status, onOpen }: { status: AutomationSt
     ? "Off. Turn it on to let the agent plan tonight's battery use."
     : status.phase === "blocked"
       ? status.blocked_reason ?? "Needs setup."
-      : status.phase === "paused"
+      : status.phase === "paused" || status.phase === "user_hold"
         ? status.last_event
           ? `${pausedAt}: ${status.last_event.message}.`
           : "Paused until the next window."

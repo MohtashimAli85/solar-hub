@@ -1,3 +1,6 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { GoogleGenAI } from "@google/genai";
 import SunCalc from "suncalc";
 import { SYSTEM_PROMPT } from "./system.js";
@@ -31,6 +34,38 @@ const TOTAL_BUDGET_MS = 50_000;
 // next model, so that provider is skipped for the rest of the call.
 const PROVIDER_FATAL_STATUSES = new Set([400, 401, 403]);
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
+const KEY_STATE_FILE = join(tmpdir(), "solar-hub-ai-keys.json");
+const DEFAULT_COOLDOWN_MS = 10 * 60_000;
+const MAX_COOLDOWN_MS = 6 * 60 * 60_000;
+
+function readKeyState() {
+  try {
+    const state = JSON.parse(readFileSync(KEY_STATE_FILE, "utf8"));
+    return { turn: Number(state.turn) || 0, cooling: state.cooling ?? {} };
+  } catch {
+    return { turn: 0, cooling: {} };
+  }
+}
+
+function writeKeyState(state) {
+  try {
+    const now = Date.now();
+    const cooling = Object.fromEntries(Object.entries(state.cooling).filter(([, until]) => until > now));
+    writeFileSync(KEY_STATE_FILE, JSON.stringify({ turn: state.turn, cooling }));
+  } catch {}
+}
+
+function cooldownMs(error) {
+  const match = String(error.message).match(/try again in (?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]+)s)?/);
+  if (!match) return DEFAULT_COOLDOWN_MS;
+  if (!match.slice(1).some(Boolean)) return 60_000;
+  const [hours, minutes, seconds] = match.slice(1).map((part) => Number(part ?? 0));
+  return Math.min(MAX_COOLDOWN_MS, ((hours * 60 + minutes) * 60 + seconds) * 1000 + 5_000);
+}
+
+function isJsonFailure(error) {
+  return String(error.message).includes("json_validate_failed");
+}
 
 // SunCalc picks the day whose solar noon is nearest, so just after midnight
 // it still returns yesterday. Asking at local noon pins the calendar day.
@@ -113,41 +148,62 @@ const PROVIDERS = {
   groq: { keyName: "GROQ_API_KEY", ask: askGroq },
 };
 
-export async function generateStructured(request) {
-  const available = MODELS.filter(({ provider }) => process.env[PROVIDERS[provider].keyName]);
+function keysFor(provider) {
+  const first = process.env[PROVIDERS[provider].keyName];
+  const extra = provider === "groq" ? (process.env.GROQ_EXTRA_API_KEYS ?? "").split("\n") : [];
+  return [...new Set([first, ...extra].map((key) => key?.trim()).filter(Boolean))];
+}
+
+export async function generateStructured(request, only) {
+  const chosen = only ? only.map((name) => MODELS.find(({ model }) => model === name)).filter(Boolean) : MODELS;
+  const state = readKeyState();
+  const now = Date.now();
+  const available = chosen
+    .flatMap((entry) => {
+      const keys = keysFor(entry.provider).map((apiKey, keyIndex) => ({ ...entry, apiKey, slot: `${entry.provider}:${keyIndex}` }));
+      const start = keys.length > 0 ? state.turn % keys.length : 0;
+      return [...keys.slice(start), ...keys.slice(0, start)];
+    })
+    .filter(({ slot, model }) => !(state.cooling[`${slot}|${model}`] > now));
+  state.turn += 1;
   if (available.length === 0) {
-    throw new Error("GROQ_API_KEY and GEMINI_API_KEY are not set");
+    writeKeyState(state);
+    throw new Error(chosen.length === 0 || Object.keys(state.cooling).length === 0 ? "GROQ_API_KEY and GEMINI_API_KEY are not set" : "every AI key is rate-limited for now");
   }
 
   const deadline = Date.now() + TOTAL_BUDGET_MS;
   const failedProviders = new Set();
   let lastError = new Error("no model could be tried in time");
-  for (const [index, { provider, model, timeoutMs }] of available.entries()) {
+  for (const [index, { provider, model, timeoutMs, apiKey, slot }] of available.entries()) {
     const timeout = attemptTimeout(index === available.length - 1, deadline, timeoutMs);
-    if (timeout < MIN_ATTEMPT_MS || failedProviders.has(provider)) continue;
-    const { keyName, ask } = PROVIDERS[provider];
+    if (timeout < MIN_ATTEMPT_MS || failedProviders.has(slot)) continue;
+    const { ask } = PROVIDERS[provider];
     const startedAt = Date.now();
-    console.error(`Calling ${model}...`);
+    const label = `${model}${slot.endsWith(":0") ? "" : ` (key ${Number(slot.split(":")[1]) + 1})`}`;
+    console.error(`Calling ${label}...`);
     try {
-      const result = await ask(process.env[keyName], model, request, AbortSignal.timeout(timeout));
-      console.error(`Got a response from ${model} in ${Date.now() - startedAt}ms`);
+      const result = await ask(apiKey, model, request, AbortSignal.timeout(timeout));
+      console.error(`Got a response from ${label} in ${Date.now() - startedAt}ms`);
+      writeKeyState(state);
       return { result, model };
     } catch (error) {
       lastError = error;
-      console.error(`${model} failed after ${Date.now() - startedAt}ms: ${error.status ?? error.name} ${String(error.message).slice(0, 200)}`);
-      if (PROVIDER_FATAL_STATUSES.has(error.status)) failedProviders.add(provider);
+      console.error(`${label} failed after ${Date.now() - startedAt}ms: ${error.status ?? error.name} ${String(error.message).slice(0, 200)}`);
+      if (error.status === 429) state.cooling[`${slot}|${model}`] = Date.now() + cooldownMs(error);
+      else if (PROVIDER_FATAL_STATUSES.has(error.status) && !isJsonFailure(error)) failedProviders.add(slot);
     }
   }
+  writeKeyState(state);
   throw lastError;
 }
 
-export async function runAgent({ schema, buildPrompt }) {
+export async function runAgent({ schema, buildPrompt, models }) {
   console.error("Reading input from stdin...");
   const raw = await readStdin();
   const input = JSON.parse(raw);
   console.error("Input:", input);
 
-  const { result, model } = await generateStructured({ schema, prompt: buildPrompt(input) });
+  const { result, model } = await generateStructured({ schema, prompt: buildPrompt(input) }, models);
   process.stdout.write(JSON.stringify({ ...result, model }));
   process.exit(0);
 }

@@ -119,6 +119,8 @@ export const skipScooterToday = () => invoke<AutomationStatus>("skip_scooter_tod
 export const editLoad = (edit: LoadEdit) => invoke<AutomationStatus>("edit_load", { edit });
 
 export const answerLoadsQuestion = (yes: boolean) => invoke<AutomationStatus>("answer_loads_question", { yes });
+export const nameLoad = (name: string) => invoke<AutomationStatus>("name_load", { name });
+export const forgetAppliance = (name: string) => invoke<AutomationStatus>("forget_appliance", { name });
 
 export const hotplateDone = () => invoke<AutomationStatus>("hotplate_done");
 
@@ -170,3 +172,6 @@ export const getRemoteStatus = () => invoke<RemoteStatus>("get_remote_status");
 export const setRemoteEnabled = (enabled: boolean) => invoke<RemoteStatus>("set_remote_enabled", { enabled });
 
 export const regenerateRemotePin = () => invoke<RemoteStatus>("regenerate_remote_pin");
+export const extraGroqKeyCount = () => invoke<number>("extra_groq_key_count");
+export const addExtraGroqKey = (key: string) => invoke<number>("add_extra_groq_key", { key });
+export const removeExtraGroqKey = (index: number) => invoke<number>("remove_extra_groq_key", { index });

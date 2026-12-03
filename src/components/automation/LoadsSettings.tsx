@@ -1,15 +1,15 @@
 import { useState, type ReactNode } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { getGeyserRemote, pressGeyserButton, readScooterNow } from "@/lib/tauri";
-import type { AutomationConfig, GeyserButton } from "@/lib/types";
+import { readScooterNow } from "@/lib/tauri";
+import type { AutomationConfig } from "@/lib/types";
+import { GeyserRemotePanel } from "./GeyserRemotePanel";
 import { cn } from "@/lib/utils";
 import { ChevronDown } from "lucide-react";
-import { clock, hourLabel, SectionTitle } from "./shared";
+import { clock, SectionTitle } from "./shared";
 import { HourField, NumberField, rangeError } from "./WaterTankSettings";
 
 type Range = { min: number; max: number };
@@ -167,71 +167,6 @@ const GEYSER_RANGES = {
   geyser_first_below_c: { min: -20, max: 40 },
 } satisfies Record<string, Range>;
 
-const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-
-const REMOTE_BUTTONS: { name: GeyserButton; label: string }[] = [
-  { name: "800", label: "800 W" },
-  { name: "1200", label: "1200 W" },
-  { name: "up", label: "Temp +" },
-  { name: "down", label: "Temp −" },
-];
-
-const REMOTE_KEY = ["geyser", "remote"] as const;
-
-function RemotePanel() {
-  const [checking, setChecking] = useState(false);
-  const remote = useQuery({
-    queryKey: REMOTE_KEY,
-    queryFn: getGeyserRemote,
-    enabled: checking,
-    retry: false,
-  });
-  const press = useMutation({ mutationFn: pressGeyserButton });
-  const status = remote.data;
-  const error = remote.error ?? press.error;
-
-  if (!checking) {
-    return (
-      <Button variant="outline" size="sm" onClick={() => setChecking(true)}>
-        Connect to the ESP32
-      </Button>
-    );
-  }
-  return (
-    <div className="space-y-3 rounded-lg border border-border p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm font-medium">
-          {remote.isLoading
-            ? "Connecting…"
-            : status
-              ? `Connected${status.rssi != null ? ` · Wi-Fi ${status.rssi} dBm` : ""}`
-              : "Not reachable"}
-        </p>
-        <Button variant="ghost" size="sm" onClick={() => remote.refetch()} disabled={remote.isFetching}>
-          Refresh
-        </Button>
-      </div>
-      <p className="text-xs text-muted-foreground">
-        The geyser stays on; 800 W and 1200 W each toggle one element (both on is 2000 W, both off draws nothing). The app never presses On/Off.
-      </p>
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-        {REMOTE_BUTTONS.map((button) => (
-          <Button
-            key={button.name}
-            variant="outline"
-            size="sm"
-            onClick={() => press.mutate(button.name)}
-            disabled={!status || press.isPending}
-          >
-            {button.label}
-          </Button>
-        ))}
-      </div>
-      {error ? <p className="text-sm text-destructive">{String(error)}</p> : null}
-    </div>
-  );
-}
-
 export function GeyserSettings({ config, saving, onSave }: SettingsProps) {
   const saved: GeyserForm = {
     geyser_enabled: config.geyser_enabled,
@@ -259,8 +194,7 @@ export function GeyserSettings({ config, saving, onSave }: SettingsProps) {
     inverter_max_w: rangeError(GEYSER_RANGES.inverter_max_w, form.inverter_max_w),
     geyser_first_below_c: rangeError(GEYSER_RANGES.geyser_first_below_c, form.geyser_first_below_c),
   };
-  const hoursProblem = form.geyser_end_hour <= form.geyser_start_hour ? "End must be after start" : null;
-  const hasErrors = Object.values(errors).some(Boolean) || hoursProblem != null;
+  const hasErrors = Object.values(errors).some(Boolean);
   const hasHost = form.geyser_esp32_host.trim() !== "";
 
   return (
@@ -287,41 +221,11 @@ export function GeyserSettings({ config, saving, onSave }: SettingsProps) {
       <SwitchRow
         id="geyser-winter-only"
         label="Winter only"
-        help="November to February the geyser heats every day: on the sun when there's enough, with the grid topping up when there isn't. The rest of the year the app leaves it alone; switch it on by hand if you want it."
+        help="November to February the geyser heats every day by fixed rules: on a sunny day it runs on the sun as soon as there are 800 W to spare; on any other day the battery fills first and the geyser takes only the sun the full battery can't. If the water isn't hot by sunset, it heats on the grid at 800 W before morning (never from the battery). The rest of the year the app leaves it alone."
         checked={form.geyser_winter_only}
         onChange={(value) => set("geyser_winter_only", value)}
       />
-      <SwitchRow
-        id="geyser-daily-on"
-        label="Daily afternoon run"
-        help={`Every day from ${hourLabel(form.geyser_daily_on_hour)} until sunset the ESP32 switches the geyser on at ${form.geyser_low_watts} W, even when the water is already hot, so it stays hot for the night. The grid tops up what the sun can't. Never at night.`}
-        checked={form.geyser_daily_on}
-        onChange={(value) => set("geyser_daily_on", value)}
-      />
       <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-        {form.geyser_daily_on ? (
-          <HourField
-            id="geyser-daily-hour"
-            label="Daily run from"
-            help="Runs until sunset."
-            value={form.geyser_daily_on_hour}
-            onChange={(value) => set("geyser_daily_on_hour", value)}
-          />
-        ) : null}
-        <HourField
-          id="geyser-start"
-          label="Heat from"
-          help="No heating before this."
-          value={form.geyser_start_hour}
-          onChange={(value) => set("geyser_start_hour", value)}
-        />
-        <HourField
-          id="geyser-end"
-          label="Heat until"
-          help="Leaves the late sun for the battery."
-          value={form.geyser_end_hour}
-          onChange={(value) => set("geyser_end_hour", value)}
-        />
         <NumberField
           id="geyser-kwh"
           label="Energy to heat it (kWh)"
@@ -355,42 +259,6 @@ export function GeyserSettings({ config, saving, onSave }: SettingsProps) {
           onChange={(value) => set("geyser_high_watts", value)}
         />
       </div>
-      {hoursProblem ? <p className="text-sm text-destructive">{hoursProblem}</p> : null}
-
-      <div className="space-y-3">
-        <SectionTitle eyebrow="Before the hotplate" title="Days the geyser heats first" />
-        <div className="space-y-1.5">
-          <Label>Every week on</Label>
-          <ToggleGroup
-            aria-label="Days the geyser goes ahead of the hotplate"
-            multiple
-            value={form.geyser_first_weekdays.map(String)}
-            onValueChange={(next) =>
-              set(
-                "geyser_first_weekdays",
-                next.map(Number).sort((a, b) => a - b),
-              )
-            }
-            spacing={0.5}
-            className="flex-wrap rounded-md border border-border p-0.5"
-          >
-            {WEEKDAYS.map((day, index) => (
-              <ToggleGroupItem key={day} value={String(index)} size="sm" className="h-auto rounded px-2.5 py-1 font-medium">
-                {day}
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
-          <p className="text-micro leading-snug text-muted-foreground">Friday: everyone bathes.</p>
-        </div>
-        <NumberField
-          id="geyser-first-cold"
-          label="And when the night drops below (°C)"
-          help="Last night's low from the forecast. In winter the geyser goes first."
-          value={form.geyser_first_below_c}
-          error={errors.geyser_first_below_c}
-          onChange={(value) => set("geyser_first_below_c", value)}
-        />
-      </div>
 
       <div className="space-y-3">
         <SectionTitle eyebrow="ESP32" title="Let the app press the remote's buttons" />
@@ -419,7 +287,7 @@ export function GeyserSettings({ config, saving, onSave }: SettingsProps) {
           onChange={(value) => set("geyser_auto_control", value)}
         />
         {config.geyser_esp32_host ? (
-          <RemotePanel />
+          <GeyserRemotePanel />
         ) : (
           <p className="text-micro text-muted-foreground">Save an address to test the remote's buttons.</p>
         )}

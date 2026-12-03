@@ -123,6 +123,37 @@ pub async fn answer_loads_question(state: State<'_, AutomationState>, yes: bool)
     Ok(state.status().await)
 }
 
+const LOAD_NAMES: [&str; 6] = ["water", "motor", "geyser", "hotplate", "scooter", "charger"];
+
+/// The family saying what the load that's on now really is.
+#[tauri::command]
+pub async fn name_load(state: State<'_, AutomationState>, name: String) -> Result<AutomationStatus, String> {
+    let name = name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 40 {
+        return Err("Give it a short name, like kettle or iron.".into());
+    }
+    let lower = name.to_lowercase();
+    if LOAD_NAMES.iter().any(|load| lower.contains(load)) {
+        return Err("That's one of the loads the app plans: set it from that load's menu instead.".into());
+    }
+    state.load_namings.lock().await.push(name);
+    state.loads_touched();
+    Ok(state.status().await)
+}
+
+#[tauri::command]
+pub async fn forget_appliance(app: AppHandle, state: State<'_, AutomationState>, name: String) -> Result<AutomationStatus, String> {
+    let remaining = {
+        let mut appliances = state.appliances.lock().await;
+        appliances.retain(|known| !known.name.trim().eq_ignore_ascii_case(name.trim()));
+        crate::storage::save_appliances(&app, &appliances)?;
+        appliances.clone()
+    };
+    state.set_status(|status| status.loads.appliances = remaining).await;
+    state.loads_touched();
+    Ok(state.status().await)
+}
+
 /// Saves or clears one of the remembered days, keeping the app's copy in step.
 async fn set_day(app: &AppHandle, cell: &tokio::sync::Mutex<Option<chrono::NaiveDate>>, key: &str, date: Option<chrono::NaiveDate>) -> Result<(), String> {
     crate::storage::save_day(app, key, date)?;

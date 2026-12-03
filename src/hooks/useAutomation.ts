@@ -13,7 +13,8 @@ import {
   getAutomationStatus,
   markGeyserDone,
   switchGeyser,
-  toggleGeyserElement,
+  nameLoad,
+  forgetAppliance,
   markWaterDone,
   openRecordsFolder,
   readScooterNow,
@@ -126,10 +127,6 @@ export function useAutomation({ withInsights = false, decisionLimit = 0 } = {}) 
     mutationFn: switchGeyser,
     onSettled: () => queryClient.invalidateQueries({ queryKey: STATUS_KEY }),
   });
-  const geyserToggle = useMutation({
-    mutationFn: toggleGeyserElement,
-    onSettled: () => queryClient.invalidateQueries({ queryKey: STATUS_KEY }),
-  });
   const scooterSkip = useMutation({
     mutationFn: skipScooterToday,
     onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
@@ -140,6 +137,14 @@ export function useAutomation({ withInsights = false, decisionLimit = 0 } = {}) 
   });
   const questionAnswer = useMutation({
     mutationFn: (yes: boolean) => answerLoadsQuestion(yes),
+    onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
+  });
+  const loadName = useMutation({
+    mutationFn: nameLoad,
+    onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
+  });
+  const applianceForget = useMutation({
+    mutationFn: forgetAppliance,
     onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
   });
   const hotplateFinish = useMutation({
@@ -171,11 +176,12 @@ export function useAutomation({ withInsights = false, decisionLimit = 0 } = {}) 
     waterDone,
     geyserDone,
     geyserSwitch,
-    geyserToggle,
     scooterRead,
     scooterSkip,
     questionAnswer,
     loadEdit,
+    loadName,
+    applianceForget,
     hotplateFinish,
     hotplateSkip,
   };

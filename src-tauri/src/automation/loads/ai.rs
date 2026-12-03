@@ -4,17 +4,18 @@
 use chrono::NaiveTime;
 
 use super::*;
-use crate::automation::agent::{EvDayRow, LoadsAiInput, LoadsBelief, LoadsDecision, LoadsHour, LoadsNotes, LoadsReading};
+use crate::automation::agent::{ApplianceLine, EvDayRow, LoadsAiInput, LoadsBelief, LoadsDecision, LoadsHour, LoadsNotes, LoadsReading};
 
-const RECHECK_MINUTES: (f64, f64) = (10.0, 30.0);
-const LOAD_CHANGE_W: f64 = 300.0;
+const RECHECK_MINUTES: (f64, f64) = (20.0, 45.0);
+const LOAD_CHANGE_W: f64 = 500.0;
 /// A change in the load asks again at most this often; the hotplate's level
 /// changes would otherwise use up the model's rate limit.
-const LOAD_ASK_GAP_MINUTES: i64 = 10;
+const LOAD_ASK_GAP_MINUTES: i64 = 15;
 /// A step this far over the spare sun is where a plan breaks the battery.
 const OVERRUN_W: f64 = 100.0;
 const RETRY_MINUTES: i64 = 10;
-const RECENT_MINUTES: i64 = 90;
+const RECENT_MINUTES: i64 = 60;
+const RECENT_SPACING_MINUTES: i64 = 5;
 /// The house alone may read a little under zero once the loads are taken
 /// off: the loads' real draw wanders around their labels.
 const RESIDUAL_SLACK_W: f64 = 150.0;
@@ -93,6 +94,7 @@ impl Pin {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Verified {
     pub running: Vec<(LoadKind, f64, NaiveDateTime)>,
+    pub others: Vec<(String, f64)>,
     pub slots: Vec<Slot>,
 }
 
@@ -129,6 +131,7 @@ pub struct Checker {
     load_w: Option<f64>,
     house_usual_w: f64,
     rules: BTreeMap<LoadKind, Rule>,
+    appliances: Vec<(String, f64)>,
     pins: Vec<(LoadKind, bool)>,
     water_run: Duration,
     /// What the app's own plan takes from the grid for the required loads.
@@ -313,8 +316,31 @@ impl Checker {
                 problems.push(format!("The family says the {} is off; leave it out of running.", load_name(*kind)));
             }
         }
+        let mut others: Vec<(String, f64)> = Vec::new();
+        for other in &decision.others {
+            let name = other.name.trim();
+            if name.is_empty() || !other.watts.is_finite() || other.watts < OTHER_MIN_W {
+                problems.push(format!("\"{name}\" in others needs a name and its watts (at least {OTHER_MIN_W:.0} W)."));
+                continue;
+            }
+            if load_kind(name).is_some() {
+                problems.push(format!("The {name} is one of the loads: list it in running, not in others."));
+                continue;
+            }
+            if others.iter().any(|(listed, _)| same_name(listed, name)) {
+                problems.push(format!("The {name} is listed twice in others."));
+                continue;
+            }
+            if let Some((known, watts)) = self.appliances.iter().find(|(known, _)| same_name(known, name)) {
+                if (other.watts - watts).abs() > tolerance(*watts) {
+                    problems.push(format!("The family's {known} draws about {watts:.0} W, not {:.0} W.", other.watts));
+                    continue;
+                }
+            }
+            others.push((name.to_string(), other.watts));
+        }
         if let Some(load) = self.load_w {
-            let claimed: f64 = running.iter().map(|(_, watts, _)| watts).sum();
+            let claimed: f64 = running.iter().map(|(_, watts, _)| watts).sum::<f64>() + others.iter().map(|(_, watts)| watts).sum::<f64>();
             let rest = load - claimed;
             let most = self.house_usual_w + (self.house_usual_w * 0.5).max(RESIDUAL_ROOM_W);
             if rest < -RESIDUAL_SLACK_W {
@@ -335,6 +361,9 @@ impl Checker {
                 problems.push(format!("\"{}\" in the plan isn't one of the loads.", run.load));
                 continue;
             };
+            if kind == LoadKind::Geyser {
+                continue;
+            }
             let name = load_name(kind);
             let rule = &self.rules[&kind];
             if slots.iter().any(|slot| slot.kind == kind) {
@@ -432,7 +461,7 @@ impl Checker {
             }
         }
         if problems.is_empty() {
-            Ok(Verified { running, slots })
+            Ok(Verified { running, others, slots })
         } else {
             Err(problems)
         }
@@ -440,6 +469,8 @@ impl Checker {
 }
 
 /// Everything about the moment the AI is asked, gathered by `step`.
+const OTHER_MIN_W: f64 = 100.0;
+
 pub(super) struct Facts<'a> {
     pub input: &'a LoadsInput<'a>,
     pub sun: &'a Sun<'a>,
@@ -458,7 +489,6 @@ pub(super) struct Facts<'a> {
     pub geyser_first: Option<&'a str>,
     pub next_days: Vec<EvDayRow>,
     pub ev_rule: Option<&'a EvToday>,
-    pub geyser_required: Option<&'a str>,
     pub app_grid_wh: Option<f64>,
     /// The ESP32 left the geyser's elements off and nothing was pressed or heard since.
     pub geyser_off: bool,
@@ -487,17 +517,14 @@ pub(super) fn checker(facts: &Facts) -> Checker {
         Err("geyser planning is off".to_string())
     } else if !config.geyser_planned_on(today) {
         Err("outside winter the app leaves the geyser alone".to_string())
-    } else if facts.geyser_done || facts.memory.geyser_heated_at.is_some() {
-        Err("the water is already hot today".to_string())
     } else {
-        Ok(())
+        Err("the app switches the geyser by its own fixed rules".to_string())
     };
-    let geyser_required = facts.geyser_required.filter(|_| geyser_allowed.is_ok()).map(str::to_string);
     rules.insert(
         LoadKind::Geyser,
         Rule {
-            topped_up: geyser_required.is_some(),
-            required: geyser_required,
+            topped_up: false,
+            required: None,
             allowed: geyser_allowed,
             levels: Levels::Exact(geyser_levels(config)),
             from,
@@ -558,6 +585,7 @@ pub(super) fn checker(facts: &Facts) -> Checker {
         load_w: input.load_w,
         house_usual_w: facts.house_usual_w,
         rules,
+        appliances: input.appliances.iter().map(|known| (known.name.clone(), known.watts)).collect(),
         pins: facts
             .memory
             .ai
@@ -587,10 +615,18 @@ pub(super) fn ai_input(facts: &Facts) -> LoadsAiInput {
     let low = sun.day_low.max(sun.floor + FLOOR_MARGIN_SOC).min(baseline.low_soc);
 
     let since = now - Duration::minutes(RECENT_MINUTES);
+    let mut last_kept: Option<NaiveDateTime> = None;
     let mut recent: Vec<LoadsReading> = input
         .recent
         .iter()
         .filter(|sample| sample.at >= since && sample.at < now)
+        .filter(|sample| {
+            let keep = last_kept.is_none_or(|kept| sample.at - kept >= Duration::minutes(RECENT_SPACING_MINUTES));
+            if keep {
+                last_kept = Some(sample.at);
+            }
+            keep
+        })
         .map(|sample| LoadsReading { time: hhmm(sample.at), load_w: sample.load_w, pv_w: sample.pv_w, soc: sample.soc })
         .collect();
     recent.push(LoadsReading { time: hhmm(now), load_w: input.load_w, pv_w: input.pv_w, soc: input.soc });
@@ -607,6 +643,16 @@ pub(super) fn ai_input(facts: &Facts) -> LoadsAiInput {
     .filter_map(|(kind, running)| running.map(|r| LoadsBelief { load: load_name(kind).into(), watts: r.watts.round(), since: hhmm(r.since) }))
     .collect();
     believed.sort_by(|a, b| a.since.cmp(&b.since));
+    let appliances = input
+        .appliances
+        .iter()
+        .map(|known| ApplianceLine { name: known.name.clone(), watts: known.watts.round(), minutes: known.minutes.map(f64::round) })
+        .collect();
+    let others_on = memory
+        .others
+        .iter()
+        .map(|other| LoadsBelief { load: other.name.clone(), watts: other.watts.round(), since: hhmm(other.since) })
+        .collect();
     let belief = |kind: LoadKind, running: Option<&Running>, label: &str| {
         match memory.ai.pins.iter().rev().find(|pin| pin.kind == kind && pin.holds(now, input.load_w)) {
             Some(pin) if pin.on => format!(" The family set it ON at {}: list it in running.", hhmm(pin.at)),
@@ -650,38 +696,11 @@ pub(super) fn ai_input(facts: &Facts) -> LoadsAiInput {
             (true, None) => " The family marked the water hot enough today.".to_string(),
             _ => String::new(),
         };
-        let watched = match memory.geyser.watch.as_ref() {
-            Some(watch) => match (watch.ended_at, watch.summary.as_deref()) {
-                (Some(_), Some(readings)) => format!(
-                    " It came on at {} and the app watched it for {} minutes at {:.0} W: {readings}. Decide from those readings whether it stays at this level, goes down a level, or goes off.",
-                    hhmm(watch.started_at),
-                    (watch.until - watch.started_at).num_minutes(),
-                    watch.watts
-                ),
-                (Some(_), None) => String::new(),
-                (None, _) => format!(" It just came on at {}; the app watches it until {} before changing anything, so keep it on until then.", hhmm(watch.started_at), hhmm(watch.until)),
-            },
-            None => String::new(),
-        };
-        let draining = match memory.geyser.drain_since {
-            Some(since) => format!(
-                " The live battery reading shows it draining {:.0} W since {} with the geyser on: turn the geyser down to the level the sun carries, or off, unless the battery can lend that and still be full by sunset. The app turns it down itself in a few minutes if the plan doesn't.",
-                memory.geyser.drain_w,
-                hhmm(since)
-            ),
-            None => String::new(),
-        };
-        let required = match facts.geyser_required.filter(|_| state.is_empty()) {
-            Some(why) => format!(" Required today ({why}): give it its full run even if the sun can't carry it; the grid tops up the rest."),
-            None => String::new(),
-        };
         format!(
-            "Storage water heater with two elements: runs at exactly {} W ({:.0} = both). Wants about {:.1} kWh a day; {:.1} kWh delivered so far today. Between {}, never after sunset. Its thermostat cuts it out when the water is hot. With the battery full the app itself runs it at the biggest level the sun allows and steps it down if the battery drains, so plan it at the level the sun can carry.{state}{watched}{draining}{required}{}",
+            "Storage water heater with two elements: runs at exactly {} W ({:.0} = both). {:.1} kWh delivered so far today. The app switches it itself by fixed rules (on the sun when the day is sunny, after the battery is full when it isn't, otherwise at night before morning), so never put it in the plan; only say whether it is running.{state}{}",
             geyser_levels(config).iter().rev().map(|w| format!("{w:.0}")).collect::<Vec<_>>().join(", "),
             config.geyser_low_watts + config.geyser_high_watts,
-            config.geyser_daily_kwh,
             memory.geyser_delivered_wh / 1000.0,
-            window(config.geyser_start_hour, config.geyser_end_hour),
             if facts.geyser_off {
                 " Its elements are off and no button has been pressed or heard since: it is not running, so any load you can't place is something else.".to_string()
             } else {
@@ -777,6 +796,8 @@ pub(super) fn ai_input(facts: &Facts) -> LoadsAiInput {
         house_usual_w: facts.house_usual_w.round(),
         recent,
         believed,
+        appliances,
+        others_on,
         hours,
         water,
         geyser,
@@ -836,6 +857,11 @@ impl LoadsMemory {
         self.ev.decision.as_ref().filter(|d| d.at.date() == now.date()).map(|d| d.charge == EvCharge::Yes)
     }
 
+    pub fn ask_ai_now(&mut self) {
+        self.ai.next_at = None;
+        self.ai.retry_at = None;
+    }
+
     pub fn ai_live(&self, now: NaiveDateTime) -> bool {
         self.ai.mode == AiMode::Ai && self.ai.decided_at.is_some_and(|at| at.date() == now.date())
     }
@@ -885,8 +911,19 @@ impl LoadsMemory {
             }
             self.detector.running.insert(*kind, Running { watts: *watts, since });
         }
+        let earlier_others = std::mem::take(&mut self.others);
+        self.others = verified
+            .others
+            .iter()
+            .map(|(name, watts)| OtherRun {
+                name: name.clone(),
+                watts: *watts,
+                since: earlier_others.iter().find(|other| same_name(&other.name, name)).map_or(now, |other| other.since),
+            })
+            .collect();
+        let others_w: f64 = self.others.iter().map(|other| other.watts).sum();
         self.hotplate.running = hotplate.map(|(watts, since)| {
-            let others = self.detector.running_w();
+            let others = self.detector.running_w() + others_w;
             let earlier = self.hotplate.running.as_ref();
             HotplateRun {
                 since: earlier.map_or(since, |run| run.since.min(since)),

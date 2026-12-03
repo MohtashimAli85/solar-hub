@@ -250,8 +250,23 @@ export interface LoadsQuestion {
   at: LocalDateTime;
 }
 
+export interface Appliance {
+  name: string;
+  watts: number;
+  minutes: number | null;
+}
+
+export interface OtherRun {
+  name: string;
+  watts: number;
+  since: string;
+}
+
 export interface LoadsStatus {
   geyser: GeyserStatus;
+  others: OtherRun[];
+  unknown_w: number;
+  appliances: Appliance[];
   ev: EvStatus;
   hotplate: HotplateStatus;
   water: LoadRow;
@@ -306,6 +321,7 @@ export type AutomationPhase =
   | "night_verifying"
   | "night_on_battery"
   | "night_reserve"
+  | "user_hold"
   | "paused"
   | "blocked";
 

@@ -19,6 +19,12 @@ const char *HOSTNAME = "geyser";
 const unsigned long LEARN_WINDOW_MS = 15000;
 const size_t MAX_LEARNED = 40;
 const size_t MAX_NAME_LENGTH = 20;
+#ifndef SETUP_AP_SSID
+#define SETUP_AP_SSID "geyser-setup"
+#endif
+#ifndef SETUP_AP_PASSWORD
+#define SETUP_AP_PASSWORD "geyser-setup"
+#endif
 
 struct Code {
   String name;
@@ -72,6 +78,10 @@ button:active{background:var(--press)}
 <h2>Teach a button</h2>
 <div class="row"><input id="name" placeholder="name, e.g. ac_on" maxlength="20" autocapitalize="none"><button id="learn">Teach</button></div>
 <p class="hint">Tap Teach, then press the button on its remote within 15 seconds, pointed at this board.</p>
+<h2>Wi-Fi</h2>
+<div class="row"><input id="ssid" placeholder="Wi-Fi name" maxlength="32" autocapitalize="none"></div>
+<div class="row"><input id="wifipass" type="password" placeholder="Password (empty for open)" maxlength="63"><button id="savewifi">Save</button></div>
+<p class="hint" id="wifi-state"></p>
 <p id="status"></p>
 <script>
 const status = document.getElementById('status');
@@ -120,6 +130,21 @@ document.getElementById('learn').onclick = async () => {
     } catch (e) {}
   }, 1000);
 };
+async function loadWifi() {
+  try {
+    const s = await (await fetch('/status')).json();
+    document.getElementById('ssid').value = s.wifi_ssid;
+    document.getElementById('wifi-state').textContent = s.wifi_connected ? 'Connected to ' + s.wifi_ssid + ' · ' + s.ip : 'Not connected to Wi-Fi';
+  } catch (e) { document.getElementById('wifi-state').textContent = 'No reply from the ESP32'; }
+}
+document.getElementById('savewifi').onclick = async () => {
+  const body = new URLSearchParams({ ssid: document.getElementById('ssid').value.trim(), password: document.getElementById('wifipass').value });
+  try {
+    const j = await (await fetch('/wifi', { method: 'POST', body })).json();
+    status.textContent = j.ok ? 'Saved. Reconnecting, check again in a few seconds' : 'Error: ' + j.error;
+  } catch (e) { status.textContent = 'No reply from the ESP32'; }
+};
+loadWifi();
 loadLearned();
 </script>
 </body></html>)rawliteral";
@@ -139,6 +164,11 @@ unsigned long lastHeardAt = 0;
 String learnName = "";
 unsigned long learnStartedAt = 0;
 String learnResult = "";
+String wifiSsid = "";
+String wifiPassword = "";
+bool wifiChangePending = false;
+bool wifiUp = false;
+int wifiFailReason = 0;
 
 String hex(uint64_t value) {
   return "0x" + uint64ToString(value, 16);
@@ -301,12 +331,39 @@ void handleForget() {
   sendError(404, "no such learned button");
 }
 
+void handleWifi() {
+  String ssid = server.arg("ssid");
+  String password = server.arg("password");
+  if (ssid.length() == 0 || ssid.length() > 32) {
+    sendError(400, "Wi-Fi name must be 1 to 32 characters");
+    return;
+  }
+  if (password.length() > 0 && password.length() < 8) {
+    sendError(400, "Password must be at least 8 characters, or empty for an open network");
+    return;
+  }
+  if (password.length() > 63) {
+    sendError(400, "Password must be at most 63 characters");
+    return;
+  }
+  prefs.putString("wifi_ssid", ssid);
+  prefs.putString("wifi_pass", password);
+  wifiSsid = ssid;
+  wifiPassword = password;
+  wifiChangePending = true;
+  Serial.println("Wi-Fi set to " + ssid);
+  sendJson(200, "{\"ok\":true}");
+}
+
 String secondsAgo(unsigned long at) {
   return at == 0 ? String("null") : String((millis() - at) / 1000);
 }
 
 void handleStatus() {
   String json = "{\"ok\":true";
+  json += ",\"wifi_connected\":" + String(WiFi.status() == WL_CONNECTED ? "true" : "false");
+  json += ",\"wifi_ssid\":\"" + wifiSsid + "\"";
+  json += ",\"wifi_fail_reason\":" + String(wifiFailReason);
   json += ",\"ip\":\"" + WiFi.localIP().toString() + "\"";
   json += ",\"rssi\":" + String(WiFi.RSSI());
   json += ",\"uptime_s\":" + String(millis() / 1000);
@@ -341,6 +398,30 @@ void learnFrom(const decode_results &heard) {
   learnName = "";
 }
 
+void onWifiUp() {
+  Serial.println("Wi-Fi connected. Open http://" + WiFi.localIP().toString());
+  if (MDNS.begin(HOSTNAME)) {
+    MDNS.addService("http", "tcp", 80);
+    Serial.println("Also at http://geyser.local");
+  }
+}
+
+void printNetworks() {
+  int count = WiFi.scanNetworks();
+  Serial.println("Networks seen: " + String(count));
+  for (int i = 0; i < count; i++) {
+    Serial.println("  \"" + WiFi.SSID(i) + "\" " + String(WiFi.RSSI(i)) + " dBm, channel " + String(WiFi.channel(i)));
+  }
+  WiFi.scanDelete();
+}
+
+void onWifiDropped(WiFiEvent_t event, WiFiEventInfo_t info) {
+  int reason = info.wifi_sta_disconnected.reason;
+  if (reason == wifiFailReason) return;
+  wifiFailReason = reason;
+  Serial.println("Wi-Fi failed, reason " + String(reason));
+}
+
 void setup() {
   Serial.begin(115200);
   pinMode(RECEIVER_POWER_PIN, OUTPUT);
@@ -349,24 +430,21 @@ void setup() {
   prefs.begin("ir", false);
   loadLearned();
 
-  WiFi.mode(WIFI_STA);
+  wifiSsid = prefs.getString("wifi_ssid", WIFI_SSID);
+  wifiPassword = prefs.getString("wifi_pass", WIFI_PASSWORD);
+
+  WiFi.mode(WIFI_AP_STA);
   WiFi.setHostname(HOSTNAME);
   WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  Serial.print("Connecting to Wi-Fi");
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    Serial.print(".");
-  }
-  Serial.println();
-  Serial.println("Connected. Open http://" + WiFi.localIP().toString());
-
-  if (MDNS.begin(HOSTNAME)) {
-    MDNS.addService("http", "tcp", 80);
-    Serial.println("Also at http://geyser.local");
-  }
+  WiFi.softAP(SETUP_AP_SSID, SETUP_AP_PASSWORD);
+  Serial.println("Setup Wi-Fi \"" SETUP_AP_SSID "\" at http://" + WiFi.softAPIP().toString());
+  printNetworks();
+  WiFi.onEvent(onWifiDropped, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
+  Serial.println("Connecting to " + wifiSsid);
 
   server.on("/", HTTP_GET, [] { server.send_P(200, "text/html", PAGE); });
+  server.on("/wifi", HTTP_POST, handleWifi);
   server.on("/press", HTTP_POST, handlePress);
   server.on("/send", HTTP_POST, handleSend);
   server.on("/buttons", HTTP_GET, handleButtons);
@@ -380,6 +458,19 @@ void setup() {
 
 void loop() {
   server.handleClient();
+
+  if (wifiChangePending) {
+    wifiChangePending = false;
+    WiFi.disconnect();
+    WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
+  }
+
+  bool connected = WiFi.status() == WL_CONNECTED;
+  if (connected && !wifiUp) {
+    wifiFailReason = 0;
+    onWifiUp();
+  }
+  wifiUp = connected;
 
   if (learnName.length() && millis() - learnStartedAt > LEARN_WINDOW_MS) {
     learnResult = "Nothing heard in 15 seconds, try again closer";

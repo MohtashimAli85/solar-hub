@@ -1,8 +1,10 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useState, type FormEvent, type ReactNode } from "react";
 import { GeyserHeatTime } from "./GeyserHeatTime";
+import { GeyserRemotePanel } from "@/components/automation/GeyserRemotePanel";
 import { clock, modelLabel } from "@/components/automation/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger } from "@/components/ui/select";
 import type {
   AutomationConfig,
@@ -19,7 +21,7 @@ import type {
   WaterPhase,
   WaterStatus,
 } from "@/lib/types";
-import { Bike, Check, CookingPot, Droplets, Ellipsis, Flame, PlugZap, RefreshCw, Sparkles, Sun, type LucideIcon } from "lucide-react";
+import { Bike, Check, CookingPot, Droplets, Ellipsis, Flame, Plug, PlugZap, RefreshCw, Sparkles, Sun, type LucideIcon } from "lucide-react";
 import { spareNowText, type LoadLine } from "./spareSun";
 
 type BadgeVariant = "secondary" | "info" | "success" | "warning";
@@ -178,7 +180,8 @@ interface LoadItem {
   line: string;
   status?: string;
   meter?: Meter;
-  lights?: { elements: GeyserElements; levels: [number, number]; onToggle?: (name: ElementButton) => void; busy?: boolean };
+  lights?: { elements: GeyserElements; levels: [number, number] };
+  decidedBy?: string;
   primary?: Primary;
   extras: Extra[];
 }
@@ -212,8 +215,6 @@ const ELEMENT_STATES: Record<ElementState, string> = {
   off: "off",
 };
 
-type ElementButton = "800" | "1200";
-
 function ElementDot({ state }: { state: ElementState }) {
   return (
     <span
@@ -229,25 +230,11 @@ function ElementDot({ state }: { state: ElementState }) {
   );
 }
 
-/**
- * The two element lights as the app has seen them, like the panel's own
- * lights. With the ESP32, plain 800 W and 1200 W buttons press the remote's
- * buttons; the lights then follow what the load or the battery shows.
- */
-function ElementLights({
-  elements,
-  levels,
-  onToggle,
-  busy,
-}: {
-  elements: GeyserElements;
-  levels: [number, number];
-  onToggle?: (name: ElementButton) => void;
-  busy?: boolean;
-}) {
-  const lights: [number, ElementState, ElementButton][] = [
-    [levels[0], elements.low, "800"],
-    [levels[1], elements.high, "1200"],
+/** The two element lights as the app has seen them, like the panel's own lights. */
+function ElementLights({ elements, levels }: { elements: GeyserElements; levels: [number, number] }) {
+  const lights: [number, ElementState][] = [
+    [levels[0], elements.low],
+    [levels[1], elements.high],
   ];
   const when = elements.at ? ` at ${clock(elements.at)}` : "";
   const summary = lights.map(([watts, state]) => `${watts} W ${ELEMENT_STATES[state]}`).join(", ");
@@ -270,15 +257,6 @@ function ElementLights({
           {elements.unsure ? "" : when}
         </span>
       </div>
-      {onToggle ? (
-        <div className="flex flex-wrap gap-2" role="group" aria-label="Geyser remote">
-          {lights.map(([watts, , name]) => (
-            <Button key={name} size="sm" variant="outline" className="tabular-nums" onClick={() => onToggle(name)} disabled={busy}>
-              {watts} W
-            </Button>
-          ))}
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -369,6 +347,12 @@ function LoadRowView({ item, menu }: { item: LoadItem; menu: ReactNode }) {
         {item.status ? <p className="text-xs text-muted-foreground">{item.status}</p> : null}
         {item.meter ? <MeterBar meter={item.meter} /> : null}
         {item.lights ? <ElementLights {...item.lights} /> : null}
+        {item.decidedBy ? (
+          <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Sparkles className="size-3" aria-hidden />
+            {item.decidedBy}
+          </p>
+        ) : null}
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {item.primary && Action ? (
@@ -382,7 +366,7 @@ function LoadRowView({ item, menu }: { item: LoadItem; menu: ReactNode }) {
   );
 }
 
-function AiLine({ ai }: { ai: LoadsAiStatus }) {
+function AiLine({ ai, onAsk, asking }: { ai: LoadsAiStatus; onAsk: () => void; asking: boolean }) {
   const summary =
     ai.mode === "ai"
       ? `AI plan${ai.model ? ` · ${modelLabel(ai.model)}` : ""}${ai.at ? ` · ${clock(ai.at)}` : ""}`
@@ -393,7 +377,8 @@ function AiLine({ ai }: { ai: LoadsAiStatus }) {
     ai.mode === "ai" ? ai.reason : ai.mode === "fallback" ? null : "The AI plans the loads when a Groq or Gemini key is set.";
   const problems = ai.mode === "fallback" ? ai.problems : [];
   return (
-    <details className="group text-xs text-muted-foreground">
+    <div className="flex flex-wrap items-start justify-between gap-2">
+    <details className="group min-w-0 flex-1 text-xs text-muted-foreground">
       <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <Sparkles className="size-3" aria-hidden />
         {summary}
@@ -411,7 +396,17 @@ function AiLine({ ai }: { ai: LoadsAiStatus }) {
         </div>
       ) : null}
     </details>
+      <Button size="sm" variant="outline" onClick={onAsk} disabled={asking}>
+        <Sparkles className={asking ? "animate-pulse motion-reduce:animate-none" : undefined} /> {asking ? "Asking the AI…" : "Ask the AI now"}
+      </Button>
+    </div>
   );
+}
+
+function decidedBy(ai: LoadsAiStatus): string {
+  if (ai.mode === "ai") return `Decided by the AI${ai.model ? ` · ${modelLabel(ai.model)}` : ""}${ai.at ? ` · ${clock(ai.at)}` : ""}`;
+  if (ai.mode === "fallback") return "Decided by the app's rules · the AI's answer failed the checks";
+  return "Decided by the app's rules";
 }
 
 /** A line on the spare-sun chart for each load still to run today. */
@@ -455,14 +450,79 @@ interface SolarLoadsCardProps {
   onWaterDone: () => void;
   onGeyserDone: () => void;
   onSwitchGeyser: (watts: number | null) => void;
-  onToggleElement: (name: ElementButton) => void;
-  togglePending: boolean;
   switchError: string | null;
+  onAskAi: () => void;
+  askingAi: boolean;
   onReadScooter: () => void;
   onSkipScooter: () => void;
   onEdit: (edit: LoadEdit) => void;
   onHotplateDone: () => void;
   onHotplateSkip: () => void;
+  onNameLoad: (name: string) => void;
+  namePending: boolean;
+  nameError: string | null;
+}
+
+const UNKNOWN_SHOWN_W = 300;
+
+function kw(watts: number): string {
+  return `${(watts / 1000).toFixed(1)} kW`;
+}
+
+function OtherLoadsRow({
+  loads,
+  onName,
+  pending,
+  error,
+}: {
+  loads: LoadsStatus;
+  onName: (name: string) => void;
+  pending: boolean;
+  error: string | null;
+}) {
+  const guess = loads.others.find((other) => other.name.endsWith("?"))?.name.replace(/\?+$/, "") ?? "";
+  const [name, setName] = useState("");
+  const hotplateOn = loads.hotplate.phase === "running";
+  const others = loads.others.map((other) => `${other.name} ${kw(other.watts)} since ${clock(other.since)}`);
+  const unknown = loads.unknown_w >= UNKNOWN_SHOWN_W ? `about ${kw(loads.unknown_w)} the app can't place` : null;
+  if (others.length === 0 && !unknown && !hotplateOn) return null;
+  const line = [...others, unknown].filter(Boolean).join(" · ") || "Is what's on really the hotplate?";
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const value = (name || guess).trim();
+    if (!value) return;
+    onName(value);
+    setName("");
+  };
+  return (
+    <li className="flex flex-wrap items-center gap-x-4 gap-y-1.5 py-2.5">
+      <div className="flex w-full items-center gap-2 sm:w-40 sm:shrink-0">
+        <Plug className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <span className="text-sm font-semibold">Something else</span>
+      </div>
+      <div className="min-w-0 flex-1 space-y-1">
+        <p className="truncate text-sm" title={line}>
+          {line}
+        </p>
+        <p className="text-xs text-muted-foreground">
+          {error ?? "Tell the app what's on. It measures the size from the jump and knows it next time."}
+        </p>
+      </div>
+      <form className="ml-auto flex w-full shrink-0 items-center gap-1.5 sm:w-auto" onSubmit={submit}>
+        <Input
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          placeholder={guess ? `${guess}?` : "What is it? e.g. kettle"}
+          aria-label="What is the load that's on now?"
+          maxLength={40}
+          className="sm:w-48"
+        />
+        <Button type="submit" size="sm" variant="outline" disabled={pending || !(name || guess).trim()}>
+          <Check /> Save
+        </Button>
+      </form>
+    </li>
+  );
 }
 
 export function SolarLoadsCard({
@@ -479,14 +539,17 @@ export function SolarLoadsCard({
   onWaterDone,
   onGeyserDone,
   onSwitchGeyser,
-  onToggleElement,
-  togglePending,
   switchError,
+  onAskAi,
+  askingAi,
   onReadScooter,
   onSkipScooter,
   onEdit,
   onHotplateDone,
   onHotplateSkip,
+  onNameLoad,
+  namePending,
+  nameError,
 }: SolarLoadsCardProps) {
   const [heatTimeOpen, setHeatTimeOpen] = useState(false);
   if (!water || !loads) {
@@ -549,10 +612,9 @@ export function SolarLoadsCard({
         ? {
             elements: geyser.elements ?? { low: "off", high: "off", unsure: true, why: "the app doesn't know yet", at: null },
             levels: [config.geyser_low_watts, config.geyser_high_watts],
-            onToggle: canSwitch ? onToggleElement : undefined,
-            busy: togglePending,
           }
         : undefined,
+    decidedBy: decidedBy(loads.ai),
     primary:
       geyser.phase !== "off" && geyser.phase !== "done"
         ? { label: "Hot enough", icon: Check, run: onGeyserDone, busy: geyserPending }
@@ -654,6 +716,11 @@ export function SolarLoadsCard({
                 />
               }
             />
+            {item.kind === "geyser" && canSwitch ? (
+              <li className="pb-2.5">
+                <GeyserRemotePanel />
+              </li>
+            ) : null}
             {item.kind === "geyser" && heatTimeOpen ? (
               <li className="pb-2.5">
                 <GeyserHeatTime
@@ -666,8 +733,9 @@ export function SolarLoadsCard({
             ) : null}
           </Fragment>
         ))}
+        <OtherLoadsRow loads={loads} onName={onNameLoad} pending={namePending} error={nameError} />
       </ul>
-      <AiLine ai={loads.ai} />
+      <AiLine ai={loads.ai} onAsk={onAskAi} asking={askingAi} />
     </section>
   );
 }

@@ -1,6 +1,7 @@
 import { PhoneAccessCard } from "@/components/settings/PhoneAccessCard";
 import { PhoneLinkCard } from "@/components/settings/PhoneLinkCard";
 import { RemindersCard } from "@/components/settings/RemindersCard";
+import { ExtraGroqKeys } from "@/components/settings/ExtraGroqKeys";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label, Select } from "@/components/ui/input";
@@ -178,6 +179,7 @@ export function SettingsPage() {
                 onChange={(event) => set({ groq_api_key: event.target.value })}
               />
             </div>
+            {isDesktop ? <ExtraGroqKeys /> : null}
           </fieldset>
           {isDesktop ? (
             <Button onClick={save} disabled={saving}>

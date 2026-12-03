@@ -197,6 +197,8 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "mark_geyser_done" => to_json(auto::mark_geyser_done(app.clone(), app.state()).await),
         "skip_scooter_today" => to_json(auto::skip_scooter_today(app.clone(), app.state()).await),
         "edit_load" => to_json(auto::edit_load(app.clone(), app.state(), arg(args, "edit")?).await),
+        "name_load" => to_json(auto::name_load(app.state(), arg(args, "name")?).await),
+        "forget_appliance" => to_json(auto::forget_appliance(app.clone(), app.state(), arg(args, "name")?).await),
         "answer_loads_question" => to_json(auto::answer_loads_question(app.state(), arg(args, "yes")?).await),
         "hotplate_done" => to_json(auto::hotplate_done(app.state()).await),
         "skip_hotplate_today" => to_json(auto::skip_hotplate_today(app.clone(), app.state()).await),

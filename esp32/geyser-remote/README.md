@@ -22,10 +22,13 @@ over Wi-Fi (`src-tauri/src/geyser/`).
 | `GET /buttons` | Built-in and learned buttons |
 | `POST /learn?name=` | Learns a remote button within 15 s |
 | `POST /forget?name=` | Forgets a learned button |
-| `GET /status` | ip, rssi, uptime, last button sent and last code heard |
+| `POST /wifi` (form `ssid`, `password`) | Saves a new Wi-Fi network and reconnects |
+| `GET /status` | wifi_connected, wifi_ssid, ip, rssi, uptime, last button sent and last code heard |
 | `/update` | Firmware upload (user `admin`, `OTA_PASSWORD`) |
 
-It also answers as `geyser.local`, and `/` is a page with the buttons.
+It also answers as `geyser.local`, and `/` is a page with the buttons and a Wi-Fi form.
+
+The Wi-Fi comes from the last one saved on the board, or from `secrets.h` the first time. The board always runs a setup network, `geyser-setup` (password `geyser-setup` unless `SETUP_AP_PASSWORD` is defined), at `http://192.168.4.1`. Connect to it to change Wi-Fi when the router changes.
 
 On the panel every button toggles: On/Off, and 800 and 1200 one element each
 (both is 2000 W). 800 and 1200 do nothing while the geyser is off. There is no

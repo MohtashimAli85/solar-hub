@@ -2,6 +2,17 @@ import { runAgent, isMainModule } from "./lib.js";
 
 const LOAD = { type: "string", enum: ["water", "geyser", "hotplate", "scooter"] };
 
+// The Lite models and Gemma failed the app's checks on most load decisions,
+// so a load decision falls back to the app's own rules rather than to them.
+const LOADS_MODELS = [
+  "openai/gpt-oss-120b",
+  "gemini-3.8-flash",
+  "gemini-3.7-flash",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash",
+  "openai/gpt-oss-20b",
+];
+
 export const LOADS_SCHEMA = {
   type: "object",
   properties: {
@@ -11,6 +22,14 @@ export const LOADS_SCHEMA = {
         type: "object",
         properties: { load: LOAD, watts: { type: "number" }, since: { type: "string" } },
         required: ["load", "watts", "since"],
+      },
+    },
+    others: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { name: { type: "string" }, watts: { type: "number" } },
+        required: ["name", "watts"],
       },
     },
     sure: { type: "boolean" },
@@ -37,7 +56,7 @@ export const LOADS_SCHEMA = {
     recheck_minutes: { type: "number" },
     reason: { type: "string" },
   },
-  required: ["running", "sure", "question", "plan", "scooter_first", "notes", "recheck_minutes", "reason"],
+  required: ["running", "others", "sure", "question", "plan", "scooter_first", "notes", "recheck_minutes", "reason"],
 };
 
 const n = (value, unit = "", digits = 0) =>
@@ -77,6 +96,14 @@ function room(input) {
   return ` So the loads you list as running must add up to between ${low} and ${high} W.`;
 }
 
+function appliances(input) {
+  const known = (input.appliances ?? [])
+    .map((a) => `${a.name} about ${n(a.watts, " W")}${a.minutes != null ? ` for about ${n(a.minutes, " min")}` : ""}`)
+    .join("; ");
+  const on = (input.others_on ?? []).map((o) => `${o.load} at ${n(o.watts, " W")} since ${o.since}`).join(", ");
+  return `\nAppliances the family has named (not loads; the app knows them by the size of their jump): ${known || "none yet"}.\nOf those or other appliances, the app believes on now: ${on || "nothing"}.`;
+}
+
 export function buildPrompt(input) {
   const believed =
     input.believed.length === 0 ? "nothing" : input.believed.map((b) => `${b.load} at ${n(b.watts, " W")} since ${b.since}`).join(", ");
@@ -99,9 +126,9 @@ House battery: ${n(input.soc, "%")} of ${n(input.battery_kwh, " kWh", 1)}${input
 Some loads are marked "Required today" below. Those run today whatever the sun: give each its full run even when the spare sun can't carry it, placed in the sunniest hours so the grid has to add as little as possible. While the battery can't lend it and still be full by sunset, the app switches to Solar mode and the grid tops the load up; the battery isn't drained for it. Loads that aren't required still get only spare sun; on a dark day the hotplate waits and they cook on gas.
 
 Now: the house uses ${n(input.load_w, " W")} and the panels give ${n(input.pv_w, " W")}. Without the loads below, the house usually uses about ${n(input.house_usual_w, " W")} at this hour.${room(input)}${held}${sky}
-Readings, last 90 minutes (oldest first):
+Readings, last hour about every 5 minutes (oldest first):
 ${readings(input.recent)}
-What the app believes is on: ${believed}.
+What the app believes is on: ${believed}.${appliances(input)}
 
 The loads, all switched by hand when the app says so:
 - water: ${input.water}
@@ -117,17 +144,18 @@ Coming days:
 ${days(input.next_days)}
 ${answers}${previous}${problems}
 Answer:
-- running: every load on right now, its watts and since when. The house load must equal the usual house plus what you list (give or take ~150 W). Read the jumps: +1200 W that stayed is the geyser at 1200 W or the hotplate; two loads can change between readings (the motor going off while the geyser comes on shows as about +200 W), and a load already on before the first reading has no jump at all. Don't drop a load the app believes is on unless the readings show it went off, but the app's beliefs can be wrong: if they add up to more than the house is using, leave out what can't be on. Load above the usual house that the geyser, motor and scooter don't explain (a step of about 800–2200 W) is the hotplate: list it with its watts, even on a day that isn't a cooking day.
+- running: every load on right now, its watts and since when. The house load must equal the usual house plus what you list in running and others (give or take ~150 W). Read the jumps: +1200 W that stayed is the geyser at 1200 W or the hotplate; two loads can change between readings (the motor going off while the geyser comes on shows as about +200 W), and a load already on before the first reading has no jump at all. Don't drop a load the app believes is on unless the readings show it went off, but the app's beliefs can be wrong: if they add up to more than the house is using, leave out what can't be on. Load above the usual house that the geyser, motor and scooter don't explain: first, a jump that matches one of the family's named appliances (within about 20%) is that appliance; list it in others, not running. The hotplate cooks for an hour or more in its hours and holds one level; it can be on even on a day that isn't a cooking day. A jump of about 1000–2200 W that lasts only a few minutes is more likely a kettle, an iron or a heater than the hotplate. Think about what fits the readings; when it isn't the hotplate or a named appliance, list it in others with your best guess and a question mark (e.g. "kettle?"), so the family can tell the app what it really is.
+- others: appliances on now that aren't one of the loads, {name, watts}, using the family's names; [] when none. They never go in the plan.
 - sure: false only when two explanations fit about equally (the geyser at 1200 W or the hotplate at 1200 W). Then question: one short yes/no question naming your best guess, e.g. "Is the geyser on at 1200 W?", and list that guess in running. Otherwise sure: true and question "".
-- plan: today's runs, one per load at most: {load, start, end, watts}. A load that's on and should stay on starts now (${input.time}); a load on now but left out of the plan means "switch it off now". Leave out loads that shouldn't run. The geyser runs at exactly 800, 1200 or 2000 W; the hotplate one level for the whole session; the scooter and the motor at their own watts. Keep each load inside its hours and the battery rules. When the battery is full and the panels are held back, start loads now rather than later.
+- plan: today's runs, one per load at most: {load, start, end, watts}. A load that's on and should stay on starts now (${input.time}); a load on now but left out of the plan means "switch it off now". Leave out loads that shouldn't run. Never put the geyser in the plan: the app switches it by its own fixed rules (list it in running when it's on). The hotplate runs one level for the whole session; the scooter and the motor at their own watts. Keep each load inside its hours and the battery rules. When the battery is full and the panels are held back, start loads now rather than later.
 - scooter_first: true only if the scooter goes ahead of the others today.
-- notes: one short line per load (at most about 60 characters) for the family's dashboard saying what to do now or next, with 12-hour times, e.g. "Geyser on at 1200 W until 1:30 PM." or "Not a cooking day." Use "" for a load that's off.
-- recheck_minutes: 10–30, sooner while things are changing.
+- notes: one short line per load (at most about 60 characters) for the family's dashboard saying what to do now or next, with 12-hour times, e.g. "Plug in the scooter until 1:30 PM." or "Not a cooking day." Use "" for a load that's off, and always "" for the geyser.
+- recheck_minutes: 20–45, sooner while things are changing.
 - reason: one or two sentences on what decided the plan.`;
 }
 
 if (isMainModule(import.meta.url)) {
-  runAgent({ schema: LOADS_SCHEMA, buildPrompt }).catch((error) => {
+  runAgent({ schema: LOADS_SCHEMA, buildPrompt, models: LOADS_MODELS }).catch((error) => {
     console.error(error);
     process.exit(1);
   });

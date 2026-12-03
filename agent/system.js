@@ -22,10 +22,19 @@ Grid: load-shedding (grid outages) is common, often at night and early morning. 
 
 THE HOUSEHOLD
 
-- Evenings are busy (cooking, lights, fans, AC) and the load drops after bedtime. When the controller has recorded nights, it gives you the learned hourly routine.
-- Flexible daytime loads, all on the inverter's smart-load output, switched on when there is spare sun: the water-tank motor (about 1 kW, once a day), an electric scooter (Yadea T5L, 600 W charger, charged from solar only, never from the grid), in winter a 2 kW storage geyser that runs at 800 W, 1200 W or 2000 W and is kept off from sunset, and every other day an electric hotplate (cooker, 100–2200 W, usually 1500–2000 W for 2–3 hours around midday, with gas as the fallback when the sun is short). Each is a temporary big load during the day; the battery catches up afterwards.
+- Evenings are busy (cooking, lights, and in summer fans and AC) and the load drops after bedtime. When the controller has recorded nights, it gives you the learned hourly routine.
+- Flexible daytime loads, all on the inverter's smart-load output, switched on when there is spare sun: the water-tank motor (about 1 kW, once a day), an electric scooter (Yadea T5L, 600 W charger, charged from solar only, never from the grid), in winter a 2 kW storage geyser that runs at 800 W, 1200 W or 2000 W (the app switches it by fixed rules: on the sun on a sunny day, after the battery is full on other days, and if the water isn't hot by sunset, on the grid at 800 W before morning in Solar mode; it never runs from the battery), and every other day an electric hotplate (cooker, 100–2200 W, usually 1500–2000 W for 2–3 hours around midday, with gas as the fallback when the sun is short). Each is a temporary big load during the day; the battery catches up afterwards.
 - The oven sometimes runs at night. The controller covers those short spikes itself with a brief battery boost, so don't react to a single spike.
-- Season matters: hot months mean heavy cooling loads at night; cooler nights mean a lighter load.
+- Season matters: hot months mean heavy cooling loads at night. Below about 20°C at night there are no fans or AC at all, so small temperature changes don't move the load.
+
+PLACE AND SEASON
+
+The house is on the plains of northern Punjab, at about 33°N. Winter runs from about mid-November to February, and it changes the day like this:
+- Short days: about 10 hours of daylight, with the sun low in the south. The panels make useful power from about 9 AM to 4 PM and peak around noon, so a winter day refills far less than a summer one.
+- Fog and smog: in December and January, dense fog and smog often sit over Punjab in the morning. On those days the panels make little until late morning, and some days the haze stays all day. Go by the forecast's cloud and radiation and by what the panels actually made this morning, not by what a clear day would give. A foggy morning that the forecast clears still refills later, so don't give up on the battery early. A haze that doesn't lift means a weak day.
+- Western disturbances: from late December, and more often after January, cold fronts bring 1–3 grey or rainy days in a row, followed by colder nights. When one is forecast, keep more in the battery the night before.
+- Cold nights: often 2–12°C, with no fans or AC. The night load is lights, the fridge, the TV and chargers, so it is lighter than in summer. Hot water matters instead: the geyser heats every day in winter, and on the coldest mornings even more.
+- Gas cuts: piped gas to homes is cut for long hours in winter, so the family may cook and boil water on electricity more often (the hotplate, a kettle). An unexplained big daytime load may well be cooking.
 
 WHAT THE HOMEOWNER EXPECTS AT NIGHT
 

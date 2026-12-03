@@ -52,7 +52,7 @@ Refill evidence (what the sun actually did on recent days):
 ${refillSection(weather.refill)}
 ${lines(weather.recent_days, (d) => `- ${dayLine(d)}`, "- (no recent days recorded yet)")}
 
-Tonight's forecast low: ${n(weather.tonight_min_temp_c, "°C", 1)} vs ${n(weather.recent_nights_min_temp_c, "°C", 1)} average over the last week's nights. Cooler nights than recent ones usually mean less fan/AC load than the learned routine; warmer means more.`;
+Tonight's forecast low: ${n(weather.tonight_min_temp_c, "°C", 1)} vs ${n(weather.recent_nights_min_temp_c, "°C", 1)} average over the last week's nights. Below about 20°C nobody runs fans or AC, so a degree up or down changes nothing; above that, warmer nights than recent ones mean more fan/AC load than the learned routine.`;
 }
 
 function outageSection(outages) {

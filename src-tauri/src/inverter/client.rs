@@ -21,6 +21,10 @@ const HISTORY_ENDPOINT: &str = "/apis/deviceState/simple/attribute/keys/history/
 const HISTORY_PAGE_SIZE: u32 = 1500;
 const HISTORY_MAX_PAGES: u32 = 5;
 const LOGGED_RESPONSE_CHARS: usize = 2000;
+const LOGIN_LOCK_WAIT: Duration = Duration::from_secs(90);
+const KEYCHAIN_RETRY: Duration = Duration::from_secs(300);
+const PASSWORD_ERROR_CODE: i64 = 7;
+const LOGIN_LOCKED_CODE: i64 = 20050;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoryPoint {
@@ -75,6 +79,17 @@ pub struct SolarClient {
     token: Arc<Mutex<Option<String>>>,
     credentials: Arc<Mutex<SolarCredentials>>,
     energy_flow_cache: Arc<Mutex<Option<(Instant, EnergyFlowData)>>>,
+    login_guard: Arc<Mutex<LoginGuard>>,
+}
+
+/// One login at a time, and none while Solar of Things has the account
+/// locked or after it said the saved password is wrong: each failed try
+/// restarts its lock, so retries would keep the account locked for good.
+#[derive(Default)]
+struct LoginGuard {
+    locked_until: Option<Instant>,
+    rejected_password: Option<String>,
+    keychain_tried_at: Option<Instant>,
 }
 
 impl SolarClient {
@@ -87,12 +102,14 @@ impl SolarClient {
             token: Arc::new(Mutex::new(None)),
             credentials: Arc::new(Mutex::new(credentials)),
             energy_flow_cache: Arc::new(Mutex::new(None)),
+            login_guard: Arc::new(Mutex::new(LoginGuard::default())),
         }
     }
 
     pub async fn set_credentials(&self, credentials: SolarCredentials) {
         *self.credentials.lock().await = credentials;
         *self.token.lock().await = None;
+        self.login_guard.lock().await.rejected_password = None;
     }
 
     pub async fn credentials(&self) -> SolarCredentials {
@@ -139,7 +156,33 @@ impl SolarClient {
     }
 
     async fn login(&self) -> Result<(), InverterError> {
-        let credentials = self.credentials().await;
+        let mut guard = self.login_guard.lock().await;
+        if self.token.lock().await.is_some() {
+            return Ok(());
+        }
+        if let Some(until) = guard.locked_until {
+            let now = Instant::now();
+            if now < until {
+                return Err(InverterError::Auth(format!(
+                    "Solar of Things locked the login after failed tries; the app tries again in {} s",
+                    (until - now).as_secs().max(1)
+                )));
+            }
+            guard.locked_until = None;
+        }
+        let mut credentials = self.credentials().await;
+        if credentials.password.is_empty() && guard.keychain_tried_at.is_none_or(|at| at.elapsed() >= KEYCHAIN_RETRY) {
+            guard.keychain_tried_at = Some(Instant::now());
+            match crate::storage::get_solar_password() {
+                Ok(Some(password)) if !password.is_empty() => {
+                    tracing::info!("inverter: read the Solar password from the keychain after it was missing");
+                    self.credentials.lock().await.password = password.clone();
+                    credentials.password = password;
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!("inverter: could not read the Solar password from the keychain: {error}"),
+            }
+        }
         eprintln!(
             "[inverter] login attempt for user_id={}",
             credentials.user_id
@@ -147,6 +190,11 @@ impl SolarClient {
         if credentials.user_id.is_empty() || credentials.password.is_empty() {
             return Err(InverterError::Config(
                 "Set a Solar user ID and password in Settings".into(),
+            ));
+        }
+        if guard.rejected_password.as_deref() == Some(credentials.password.as_str()) {
+            return Err(InverterError::Auth(
+                "Solar of Things said the saved password is wrong. Enter it again in Settings.".into(),
             ));
         }
         let password = md5_hex(credentials.password.as_bytes());
@@ -166,6 +214,17 @@ impl SolarClient {
             InverterError::Api("login response was not valid JSON".into())
         })?;
         eprintln!("[inverter] login response: {data}");
+        match data.get("code").and_then(|code| code.as_i64().or_else(|| code.as_str()?.parse().ok())) {
+            Some(PASSWORD_ERROR_CODE) => {
+                tracing::warn!("inverter: Solar of Things rejected the saved password; no more logins until a new one is saved");
+                guard.rejected_password = Some(credentials.password.clone());
+            }
+            Some(LOGIN_LOCKED_CODE) => {
+                tracing::warn!("inverter: Solar of Things locked the login; waiting {} s before trying again", LOGIN_LOCK_WAIT.as_secs());
+                guard.locked_until = Some(Instant::now() + LOGIN_LOCK_WAIT);
+            }
+            _ => {}
+        }
         ensure_code_ok(&data)?;
         let payload = data.get("data").cloned().unwrap_or_else(|| data.clone());
         let token = payload
@@ -864,6 +923,40 @@ fn urlencode(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn guarded_client(password: &str) -> SolarClient {
+        SolarClient::new(SolarCredentials {
+            user_id: "user".into(),
+            password: password.into(),
+            station_id: String::new(),
+            device_id: String::new(),
+            time_zone: String::new(),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_password_the_cloud_rejected_is_not_tried_again_until_a_new_one_is_saved() {
+        let client = guarded_client("wrong");
+        client.login_guard.lock().await.rejected_password = Some("wrong".into());
+        let error = client.login().await.unwrap_err().to_string();
+        assert!(error.contains("password is wrong"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn no_login_is_sent_while_the_cloud_has_the_account_locked() {
+        let client = guarded_client("right");
+        client.login_guard.lock().await.locked_until = Some(Instant::now() + Duration::from_secs(60));
+        let error = client.login().await.unwrap_err().to_string();
+        assert!(error.contains("locked"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn saving_the_password_again_lifts_the_rejection() {
+        let client = guarded_client("wrong");
+        client.login_guard.lock().await.rejected_password = Some("wrong".into());
+        client.set_credentials(client.credentials().await).await;
+        assert!(client.login_guard.lock().await.rejected_password.is_none());
+    }
 
     fn flow_data() -> EnergyFlowData {
         EnergyFlowData {

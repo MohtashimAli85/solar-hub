@@ -38,6 +38,8 @@ function Credit() {
   );
 }
 
+
+const COOLING_FROM_C = 20;
 export function WeatherCard({ insights }: { insights: AutomationInsights }) {
   const weather = insights.weather;
   if (!weather) {
@@ -129,13 +131,15 @@ export function WeatherCard({ insights }: { insights: AutomationInsights }) {
 
         <p className="text-sm text-muted-foreground">
           Tonight's low <span className="font-medium text-foreground">{fmtNumber(weather.tonight_min_temp_c, 1)}°C</span>
-          {tempDelta != null
-            ? Math.abs(tempDelta) < 0.5
-              ? " — same as recent nights."
-              : ` — ${fmtNumber(Math.abs(tempDelta), 1)}° ${tempDelta < 0 ? "cooler, so less fan and AC load" : "warmer, so more fan and AC load"} than recent nights.`
-            : "."}
+          {weather.tonight_min_temp_c != null && weather.tonight_min_temp_c < COOLING_FROM_C
+            ? " — a cool night, so no fans or AC."
+            : tempDelta != null
+              ? Math.abs(tempDelta) < 0.5
+                ? " — same as recent nights."
+                : ` — ${fmtNumber(Math.abs(tempDelta), 1)}° ${tempDelta < 0 ? "cooler, so less fan and AC load" : "warmer, so more fan and AC load"} than recent nights.`
+              : "."}
           {weather.expected_pv_kwh_next_day != null
-            ? ` Your array should make about ${fmtNumber(weather.expected_pv_kwh_next_day, 1)} kWh tomorrow.`
+            ? ` In full use your panels could make about ${fmtNumber(weather.expected_pv_kwh_next_day, 1)} kWh tomorrow; they only make what the house and battery take.`
             : ""}
         </p>
         <Credit />

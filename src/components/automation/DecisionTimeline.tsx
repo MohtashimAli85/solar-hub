@@ -38,9 +38,10 @@ interface DecisionTimelineProps {
   decisions: AutomationDecision[] | undefined;
   canShowMore: boolean;
   onShowMore: () => void;
+  moreLabel?: string;
 }
 
-export function DecisionTimeline({ decisions, canShowMore, onShowMore }: DecisionTimelineProps) {
+export function DecisionTimeline({ decisions, canShowMore, onShowMore, moreLabel = "Show more" }: DecisionTimelineProps) {
   return (
     <Card>
       <CardHeader>
@@ -104,7 +105,7 @@ export function DecisionTimeline({ decisions, canShowMore, onShowMore }: Decisio
         )}
         {canShowMore && decisions && decisions.length > 0 ? (
           <Button variant="ghost" size="sm" onClick={onShowMore}>
-            Show more
+            {moreLabel}
           </Button>
         ) : null}
       </CardContent>

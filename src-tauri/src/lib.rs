@@ -51,10 +51,13 @@ fn init_logging(log_dir: &std::path::Path) -> LogGuard {
 
 fn solar_client(handle: &tauri::AppHandle) -> SolarClient {
     let settings = load_app_settings(handle);
-    let password = get_solar_password()
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let password = match get_solar_password() {
+        Ok(password) => password.unwrap_or_default(),
+        Err(error) => {
+            tracing::warn!("could not read the Solar password from the keychain at startup: {error}");
+            String::new()
+        }
+    };
     SolarClient::new(SolarCredentials {
         user_id: settings.user_id.clone(),
         password,
@@ -148,6 +151,9 @@ pub fn run() {
             let energy = energy::EnergyState::new(load_energy_config(&handle), history.clone());
             let automation =
                 AutomationState::new(automation_config, history, storage::load_saved_days(&handle));
+            if let Ok(mut appliances) = automation.appliances.try_lock() {
+                *appliances = storage::load_appliances(&handle);
+            }
             let scooter = scooter::ScooterState::new();
 
             app.manage(inverter.clone());
@@ -202,6 +208,9 @@ pub fn run() {
             inverter::commands::get_device_details,
             inverter::commands::get_solar_settings,
             inverter::commands::update_solar_settings,
+            inverter::commands::extra_groq_key_count,
+            inverter::commands::add_extra_groq_key,
+            inverter::commands::remove_extra_groq_key,
             automation::commands::get_automation_status,
             automation::commands::get_automation_config,
             automation::commands::update_automation_config,
@@ -216,6 +225,8 @@ pub fn run() {
             automation::commands::skip_scooter_today,
             automation::commands::answer_loads_question,
             automation::commands::edit_load,
+            automation::commands::name_load,
+            automation::commands::forget_appliance,
             automation::commands::hotplate_done,
             automation::commands::skip_hotplate_today,
             automation::commands::get_geyser_remote,

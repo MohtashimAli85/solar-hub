@@ -9,6 +9,7 @@ import { Skeleton } from "@/components/automation/shared";
 import { TodayCard } from "@/components/automation/TodayCard";
 import { TonightCard } from "@/components/automation/TonightCard";
 import { HotplateSettings, GeyserSettings, ScooterSettings } from "@/components/automation/LoadsSettings";
+import { AppliancesCard } from "@/components/automation/AppliancesCard";
 import { WaterTankSettings } from "@/components/automation/WaterTankSettings";
 import { WeatherCard } from "@/components/automation/WeatherCard";
 import { useAutomation } from "@/hooks/useAutomation";
@@ -120,6 +121,12 @@ export function AutomationPage({ onOpenSettings }: { onOpenSettings: () => void 
             config={config}
             saving={automation.saveConfig.isPending}
             onSave={(next) => automation.saveConfig.mutate(next)}
+          />
+
+          <AppliancesCard
+            appliances={automation.status?.loads.appliances ?? []}
+            pending={automation.applianceForget.isPending}
+            onForget={(name) => automation.applianceForget.mutate(name)}
           />
         </>
       )}

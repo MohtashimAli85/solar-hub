@@ -34,6 +34,7 @@ const SBG_MODE: u32 = 1;
 const SOLAR_MODE: u32 = 0;
 /// After the family changes the output mode by day, the app keeps it this long before deciding again.
 const USER_HOLD_MINUTES: i64 = 60;
+const NIGHT_USER_HOLD_MINUTES: i64 = 10;
 /// Below this the panels can't carry a solar-only load, so SBG wouldn't help.
 const SUN_LOAD_MIN_PV_W: f64 = 300.0;
 const STUCK_SBG_SHORTFALL_W: f64 = 300.0;
@@ -562,6 +563,7 @@ enum NightPhase {
     Verifying,
     OnBattery,
     ReserveKept,
+    UserHold,
     Paused,
 }
 
@@ -598,6 +600,7 @@ struct NightMemory {
     boost: Option<Boost>,
     boosts: u32,
     last_boost_end: Option<NaiveDateTime>,
+    user_hold_until: Option<NaiveDateTime>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -633,6 +636,7 @@ impl Default for NightMemory {
             boost: None,
             boosts: 0,
             last_boost_end: None,
+            user_hold_until: None,
         }
     }
 }
@@ -971,6 +975,7 @@ async fn tick(
         }
         if state.force_check.swap(false, std::sync::atomic::Ordering::SeqCst) {
             memory.night.next_check_at = None;
+            memory.loads.ask_ai_now();
         }
         let sleep_for = match window {
             Window::Night => night_tick(&engine, memory, &reading, &ctx).await,
@@ -1057,6 +1062,8 @@ async fn loads_reminder(
     let generation = state.loads_generation.load(std::sync::atomic::Ordering::SeqCst);
     let answer = state.loads_answer.lock().await.take();
     let edits = std::mem::take(&mut *state.loads_edits.lock().await);
+    let namings = std::mem::take(&mut *state.load_namings.lock().await);
+    let appliances = state.appliances.lock().await.clone();
     let geyser_request = state.geyser_request.lock().await.take();
     let (geyser_heard_at, geyser_heard_button) = geyser_heard(config, now).await.unzip();
     if !memory.loads_restored {
@@ -1111,8 +1118,24 @@ async fn loads_reminder(
             geyser_request,
             geyser_heard_at,
             geyser_heard_button: geyser_heard_button.flatten(),
+            appliances: &appliances,
+            namings: &namings,
+            grid_on: reading.grid_on(),
+            solar_mode: reading.mode == Some(SOLAR_MODE),
         },
     );
+    if !step.learned.is_empty() {
+        let mut known = state.appliances.lock().await;
+        for learned in &step.learned {
+            match known.iter_mut().find(|appliance| appliance.name.trim().eq_ignore_ascii_case(learned.name.trim())) {
+                Some(appliance) => *appliance = learned.clone(),
+                None => known.push(learned.clone()),
+            }
+        }
+        if let Err(error) = crate::storage::save_appliances(services.app, &known) {
+            tracing::warn!("could not save the appliances: {error}");
+        }
+    }
     for (title, body) in &step.notify {
         services.notifier.send(title, body);
     }
@@ -1132,7 +1155,14 @@ async fn loads_reminder(
     if let Some(command) = step.geyser_command {
         tracing::info!("geyser: pressing {:?} for {:?} — {}", command.buttons, command.intent, step.status.geyser.row.note.as_deref().unwrap_or(""));
         let night = ctx.clock.window() != Window::Day || now >= ctx.clock.sunset_today;
-        let probe = if night && !config.dry_run { battery_probe(services, memory, reading).await } else { None };
+        let day_sbg = !night && reading.mode == Some(SBG_MODE) && services.battery.connection_status().await.connected;
+        let probe = if night && !config.dry_run {
+            battery_probe(services, memory, reading).await
+        } else if day_sbg && !config.dry_run {
+            Some(None)
+        } else {
+            None
+        };
         let mut before = match probe {
             Some(_) => battery_draw_w(services.battery).await,
             None => None,
@@ -2118,14 +2148,36 @@ async fn night_tick(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
     }
 
     if probe_quiet && guardrails::user_took_over(reading.mode, memory.night.last_written_mode, config.dry_run) {
-        if memory.night.phase != NightPhase::Paused {
-            memory.night.phase = NightPhase::Paused;
-            engine
-                .notify_info("You changed the output mode — automation paused for the rest of the night")
-                .await;
+        let hold = now + chrono::Duration::minutes(NIGHT_USER_HOLD_MINUTES);
+        let night = &mut memory.night;
+        night.phase = NightPhase::UserHold;
+        night.user_hold_until = Some(hold);
+        night.last_written_mode = reading.mode;
+        night.effective_mode = reading.mode;
+        night.next_check_at = Some(hold);
+        engine
+            .notify_info(&format!(
+                "You switched the output to {} — the app keeps it and checks again at {}",
+                mode_label(reading.mode).unwrap_or_default(),
+                clock_time(hold)
+            ))
+            .await;
+        engine.set_phase(Phase::UserHold).await;
+        return until(now, Some(hold), normal_interval(config));
+    }
+    if let Some(hold) = memory.night.user_hold_until {
+        if now < hold {
+            engine.set_phase(Phase::UserHold).await;
+            return until(now, Some(hold), normal_interval(config));
         }
-        engine.set_phase(Phase::Paused).await;
-        return normal_interval(config);
+        let night = &mut memory.night;
+        night.user_hold_until = None;
+        night.next_check_at = None;
+        night.plan = None;
+        night.on_battery_since = None;
+        night.verify_started_at = None;
+        night.verify_samples.clear();
+        night.phase = NightPhase::Deciding;
     }
     if !config.dry_run {
         memory.night.effective_mode = reading.mode.or(memory.night.effective_mode);
@@ -2144,6 +2196,10 @@ async fn night_tick(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
         NightPhase::OnBattery => night_on_battery(engine, memory, reading, ctx, soc).await,
         NightPhase::ReserveKept => {
             engine.set_phase(Phase::NightReserve).await;
+            normal_interval(config)
+        }
+        NightPhase::UserHold => {
+            engine.set_phase(Phase::UserHold).await;
             normal_interval(config)
         }
         NightPhase::Paused => {
@@ -2781,7 +2837,7 @@ async fn day_decide(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
     if let Some(hold) = day.user_hold_until {
         if now < hold {
             day.next_check_at = Some(hold);
-            engine.set_phase(Phase::Paused).await;
+            engine.set_phase(Phase::UserHold).await;
             return until(now, Some(hold), normal_interval(config));
         }
         day.user_hold_until = None;
@@ -2801,7 +2857,7 @@ async fn day_decide(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
                 clock_time(hold)
             ))
             .await;
-        engine.set_phase(Phase::Paused).await;
+        engine.set_phase(Phase::UserHold).await;
         return until(now, Some(hold), normal_interval(config));
     }
     if day.effective_mode.is_none() || !config.dry_run {
@@ -3943,13 +3999,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn user_takeover_pauses_for_the_rest_of_the_night() {
+    async fn user_takeover_keeps_their_mode_then_decides_again() {
         let h = Harness::new(false);
-        let agent = FakeAgent::new(vec![]);
+        let agent = FakeAgent::new(vec![plan("solar", 30.0, 60.0)]);
         let mut memory = night_memory();
         memory.night.last_written_mode = Some(SBG_MODE);
-        night_tick(&h.engine(&agent), &mut memory, &reading(80.0, SOLAR_MODE, 300.0), &ctx(at(26, 22, 0))).await;
-        assert_eq!(memory.night.phase, NightPhase::Paused);
+        let engine = h.engine(&agent);
+        night_tick(&engine, &mut memory, &reading(80.0, SOLAR_MODE, 300.0), &ctx(at(26, 22, 0))).await;
+        assert_eq!(memory.night.phase, NightPhase::UserHold);
+        assert_eq!(memory.night.last_written_mode, Some(SOLAR_MODE));
+        assert_eq!(memory.night.next_check_at, Some(at(26, 22, 10)));
+
+        night_tick(&engine, &mut memory, &reading(80.0, SOLAR_MODE, 300.0), &ctx(at(26, 22, 5))).await;
+        assert_eq!(memory.night.phase, NightPhase::UserHold);
+
+        night_tick(&engine, &mut memory, &reading(80.0, SOLAR_MODE, 300.0), &ctx(at(26, 22, 10))).await;
+        assert_eq!(memory.night.user_hold_until, None);
+        assert_ne!(memory.night.phase, NightPhase::UserHold);
+        assert_ne!(memory.night.phase, NightPhase::Paused);
     }
 
     #[tokio::test]

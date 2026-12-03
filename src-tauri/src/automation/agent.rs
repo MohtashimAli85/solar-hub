@@ -339,6 +339,13 @@ pub struct LoadsHour {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct ApplianceLine {
+    pub name: String,
+    pub watts: f64,
+    pub minutes: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct LoadsBelief {
     pub load: String,
     pub watts: f64,
@@ -369,6 +376,9 @@ pub struct LoadsAiInput {
     pub house_usual_w: f64,
     pub recent: Vec<LoadsReading>,
     pub believed: Vec<LoadsBelief>,
+    /// Appliances the family named, known by the size of their jump.
+    pub appliances: Vec<ApplianceLine>,
+    pub others_on: Vec<LoadsBelief>,
     pub hours: Vec<LoadsHour>,
     pub water: String,
     pub geyser: String,
@@ -387,6 +397,12 @@ pub struct LoadsRunning {
     pub watts: f64,
     #[serde(default)]
     pub since: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LoadsOther {
+    pub name: String,
+    pub watts: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -412,6 +428,8 @@ pub struct LoadsNotes {
 #[derive(Debug, Clone, Deserialize)]
 pub struct LoadsDecision {
     pub running: Vec<LoadsRunning>,
+    #[serde(default)]
+    pub others: Vec<LoadsOther>,
     pub sure: bool,
     #[serde(default)]
     pub question: String,
@@ -482,13 +500,18 @@ pub fn missing_key_reason() -> Option<String> {
 }
 
 fn model_keys() -> Result<Vec<(&'static str, String)>, AgentError> {
-    MODEL_KEYS
+    let mut keys = MODEL_KEYS
         .iter()
         .map(|(name, _, read)| {
             let key = read().map_err(AgentError::ScriptFailed)?;
             key.map(|key| (*name, key)).ok_or_else(|| AgentError::ScriptFailed(format!("{name} is not set")))
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    let extra = crate::storage::get_extra_groq_keys().map_err(AgentError::ScriptFailed)?;
+    if !extra.is_empty() {
+        keys.push(("GROQ_EXTRA_API_KEYS", extra.join("\n")));
+    }
+    Ok(keys)
 }
 
 fn agent_dir() -> PathBuf {

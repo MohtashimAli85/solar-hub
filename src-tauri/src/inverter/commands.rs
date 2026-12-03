@@ -216,6 +216,36 @@ fn with_secret_flags(mut settings: AppSettings) -> Result<AppSettings, String> {
     Ok(settings)
 }
 
+#[tauri::command]
+pub async fn extra_groq_key_count() -> Result<usize, String> {
+    Ok(crate::storage::get_extra_groq_keys()?.len())
+}
+
+#[tauri::command]
+pub async fn add_extra_groq_key(key: String) -> Result<usize, String> {
+    let key = key.trim().to_string();
+    if key.is_empty() || key.contains(char::is_whitespace) {
+        return Err("Paste one Groq API key.".into());
+    }
+    let mut keys = crate::storage::get_extra_groq_keys()?;
+    if keys.contains(&key) || get_groq_api_key()?.as_deref() == Some(key.as_str()) {
+        return Err("That key is already saved.".into());
+    }
+    keys.push(key);
+    crate::storage::save_extra_groq_keys(&keys)?;
+    Ok(keys.len())
+}
+
+#[tauri::command]
+pub async fn remove_extra_groq_key(index: usize) -> Result<usize, String> {
+    let mut keys = crate::storage::get_extra_groq_keys()?;
+    if index < keys.len() {
+        keys.remove(index);
+        crate::storage::save_extra_groq_keys(&keys)?;
+    }
+    Ok(keys.len())
+}
+
 /// `None` keeps the saved secret; an empty string removes it.
 fn save_secret(value: Option<String>, save: fn(&str) -> Result<(), String>) -> Result<(), String> {
     value.map_or(Ok(()), |value| save(&value))

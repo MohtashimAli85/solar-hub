@@ -1,3 +1,4 @@
+import { DecisionTimeline } from "@/components/automation/DecisionTimeline";
 import { AutomationSummaryCard } from "@/components/dashboard/AutomationSummaryCard";
 import { CommandHero } from "@/components/dashboard/CommandHero";
 import { BillCard } from "@/components/dashboard/BillCard";
@@ -17,11 +18,13 @@ function geyserLevels(config: AutomationConfig | undefined): number[] {
   return [...new Set([Math.min(low, high), Math.max(low, high), low + high])];
 }
 
+const DASHBOARD_DECISIONS = 6;
+
 export function DashboardPage({ onOpenAutomation }: { onOpenAutomation: () => void }) {
   const battery = useBatteryDevice();
   const inverter = useInverterSnapshot();
   const settingsHook = useInverterSettings();
-  const automation = useAutomation({ withInsights: true });
+  const automation = useAutomation({ withInsights: true, decisionLimit: DASHBOARD_DECISIONS });
 
   const settings = settingsHook.settings ?? inverter.snapshot?.settings ?? null;
 
@@ -88,22 +91,26 @@ export function DashboardPage({ onOpenAutomation }: { onOpenAutomation: () => vo
           onWaterDone={() => automation.waterDone.mutate()}
           onGeyserDone={() => automation.geyserDone.mutate()}
           onSwitchGeyser={(watts) => automation.geyserSwitch.mutate(watts)}
-          onToggleElement={(name) => automation.geyserToggle.mutate(name)}
-          togglePending={automation.geyserToggle.isPending}
-          switchError={
-            automation.geyserSwitch.error
-              ? String(automation.geyserSwitch.error)
-              : automation.geyserToggle.error
-                ? String(automation.geyserToggle.error)
-                : null
-          }
+          switchError={automation.geyserSwitch.error ? String(automation.geyserSwitch.error) : null}
+          onAskAi={() => automation.checkNow.mutate()}
+          askingAi={automation.checking}
           onReadScooter={() => automation.scooterRead.mutate(true)}
           onSkipScooter={() => automation.scooterSkip.mutate()}
           onEdit={(edit) => automation.loadEdit.mutate(edit)}
           onHotplateDone={() => automation.hotplateFinish.mutate()}
           onHotplateSkip={() => automation.hotplateSkip.mutate()}
+          onNameLoad={(name) => automation.loadName.mutate(name)}
+          namePending={automation.loadName.isPending}
+          nameError={automation.loadName.error ? String(automation.loadName.error) : null}
         />
       </div>
+
+      <DecisionTimeline
+        decisions={automation.decisions}
+        canShowMore={(automation.decisions?.length ?? 0) >= DASHBOARD_DECISIONS}
+        onShowMore={onOpenAutomation}
+        moreLabel="All decisions"
+      />
 
       <UnitsCard />
 

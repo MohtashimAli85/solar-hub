@@ -10,6 +10,7 @@ const PHASE_LABELS: Record<AutomationPhase, string> = {
   night_verifying: "Night · measuring draw",
   night_on_battery: "Night · on battery",
   night_reserve: "Night · reserve kept",
+  user_hold: "Your choice",
   paused: "Paused",
   blocked: "Needs setup",
 };
@@ -21,6 +22,7 @@ export const PHASE_VARIANTS: Record<AutomationPhase, "secondary" | "info" | "suc
   night_verifying: "info",
   night_on_battery: "success",
   night_reserve: "success",
+  user_hold: "secondary",
   paused: "warning",
   blocked: "destructive",
 };
