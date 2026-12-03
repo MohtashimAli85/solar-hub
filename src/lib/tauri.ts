@@ -20,6 +20,10 @@ import type {
   SavedBleDevice,
   ScooterReading,
   SolarSettingsInput,
+  Source,
+  WatchPowerAccount,
+  WatchPowerDevice,
+  WatchPowerReading,
 } from "./types";
 
 // — Battery (BLE) —
@@ -86,6 +90,21 @@ export const getSolarSettings = () => invoke<AppSettings>("get_solar_settings");
 
 export const updateSolarSettings = (input: SolarSettingsInput) =>
   invoke<AppSettings>("update_solar_settings", { input });
+
+// — Sources —
+
+export const getSources = () => invoke<Source[]>("get_sources");
+
+export const getWatchpowerReading = (sn: string, fresh = false) =>
+  invoke<WatchPowerReading>("get_watchpower_reading", { sn, fresh });
+
+export const getWatchpowerAccount = () => invoke<WatchPowerAccount>("get_watchpower_account");
+
+export const saveWatchpowerAccount = (user: string, password: string | null) =>
+  invoke<WatchPowerAccount>("save_watchpower_account", { user, password });
+
+export const findWatchpowerDevices = (user: string, password: string | null) =>
+  invoke<WatchPowerDevice[]>("find_watchpower_devices", { user, password });
 
 // — Automation —
 

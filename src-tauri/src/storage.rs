@@ -9,6 +9,7 @@ use crate::remote::RemoteConfig;
 
 const SETTINGS_STORE: &str = "settings.json";
 const AUTOMATION_STORE: &str = "automation.json";
+const WATCHPOWER_STORE: &str = "watchpower.json";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct AppSettings {
@@ -53,6 +54,22 @@ pub fn save_app_settings(app: &AppHandle, settings: &AppSettings) -> Result<(), 
         .store(SETTINGS_STORE)
         .map_err(|error| error.to_string())?;
     store.set("settings", json!(settings));
+    store.save().map_err(|error| error.to_string())
+}
+
+pub fn load_watchpower_user(app: &AppHandle) -> String {
+    app.store(WATCHPOWER_STORE)
+        .ok()
+        .and_then(|store| store.get("user"))
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+pub fn save_watchpower_user(app: &AppHandle, user: &str) -> Result<(), String> {
+    let store = app
+        .store(WATCHPOWER_STORE)
+        .map_err(|error| error.to_string())?;
+    store.set("user", json!(user));
     store.save().map_err(|error| error.to_string())
 }
 
@@ -234,6 +251,7 @@ pub fn save_remote_config(app: &AppHandle, config: &RemoteConfig) -> Result<(), 
 
 const KEYCHAIN_SERVICE: &str = "com.mohtashimali.solarhub";
 const SOLAR_PASSWORD_ACCOUNT: &str = "solar-password";
+const WATCHPOWER_PASSWORD_ACCOUNT: &str = "watchpower-password";
 const GEMINI_API_KEY_ACCOUNT: &str = "gemini-api-key";
 const GROQ_API_KEY_ACCOUNT: &str = "groq-api-key";
 const EXTRA_GROQ_KEYS_ACCOUNT: &str = "groq-api-keys-extra";
@@ -327,6 +345,14 @@ pub fn get_solar_password() -> Result<Option<String>, String> {
 
 pub fn save_solar_password(password: &str) -> Result<(), String> {
     keychain_save(SOLAR_PASSWORD_ACCOUNT, password)
+}
+
+pub fn get_watchpower_password() -> Result<Option<String>, String> {
+    keychain_get(WATCHPOWER_PASSWORD_ACCOUNT)
+}
+
+pub fn save_watchpower_password(password: &str) -> Result<(), String> {
+    keychain_save(WATCHPOWER_PASSWORD_ACCOUNT, password)
 }
 
 pub fn get_gemini_api_key() -> Result<Option<String>, String> {

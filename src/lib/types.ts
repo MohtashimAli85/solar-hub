@@ -695,3 +695,85 @@ export interface EnergySummary {
   backfill: { done: number; total: number } | null;
   records_dir: string;
 }
+
+export type SourceKind = "solar_of_things" | "watchpower";
+
+export interface SourceDevice {
+  id: string;
+  name: string;
+  online: boolean | null;
+  status: string | null;
+}
+
+export interface Source {
+  kind: SourceKind;
+  name: string;
+  configured: boolean;
+  read_only: boolean;
+  devices: SourceDevice[];
+  error: string | null;
+}
+
+export interface WatchPowerAccount {
+  user: string;
+  has_password: boolean;
+}
+
+export interface WatchPowerDevice {
+  pn: string;
+  sn: string;
+  devcode: number;
+  devaddr: number;
+  alias: string;
+  status: number;
+  status_name: string;
+  energy_today_kwh: number | null;
+  energy_total_kwh: number | null;
+}
+
+export interface WatchPowerParam {
+  id: string;
+  name: string;
+  value: string;
+  unit: string;
+}
+
+export interface WatchPowerParamGroup {
+  title: string;
+  params: WatchPowerParam[];
+}
+
+export interface PvString {
+  name: string;
+  watts: number | null;
+  volts: number | null;
+}
+
+export interface WatchPowerReading {
+  device: WatchPowerDevice;
+  read_at: string;
+  data_time: string | null;
+  data_age_minutes: number | null;
+  stale: boolean;
+  working_mode: string | null;
+  output_priority: string | null;
+  output_mode: number | null;
+  charger_priority: string | null;
+  pv_w: number | null;
+  pv_strings: PvString[];
+  load_w: number | null;
+  load_percent: number | null;
+  output_v: number | null;
+  output_hz: number | null;
+  grid_v: number | null;
+  grid_hz: number | null;
+  grid_on: boolean | null;
+  battery_detected: boolean;
+  battery_soc: number | null;
+  battery_v: number | null;
+  battery_charge_a: number | null;
+  battery_discharge_a: number | null;
+  rated_power_w: number | null;
+  battery_rated_v: number | null;
+  groups: WatchPowerParamGroup[];
+}

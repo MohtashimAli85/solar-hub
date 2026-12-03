@@ -40,6 +40,9 @@ const LOCAL_COMMANDS = new Set([
   "set_max_utility_charge_current",
   "get_device_details",
   "get_solar_settings",
+  "get_sources",
+  "get_watchpower_reading",
+  "get_watchpower_account",
 ]);
 
 type Handler = (event: { payload: unknown }) => void;

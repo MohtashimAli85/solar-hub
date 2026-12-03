@@ -14,9 +14,13 @@ export const TABS: { id: Tab; label: string; icon: typeof Gauge }[] = [
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
+/** A WatchPower inverter has no battery, automation or advanced pages here. */
+export const WATCHPOWER_TABS = TABS.filter(({ id }) => id === "dashboard" || id === "settings");
+
 interface NavProps {
   tab: Tab;
   onSelect: (tab: Tab) => void;
+  tabs?: typeof TABS;
 }
 
 interface ThemeProps {
@@ -45,7 +49,7 @@ function ThemeButton({ theme, onToggleTheme }: ThemeProps) {
   );
 }
 
-export function Sidebar({ tab, onSelect, theme, onToggleTheme }: NavProps & ThemeProps) {
+export function Sidebar({ tab, onSelect, tabs = TABS, theme, onToggleTheme }: NavProps & ThemeProps) {
   return (
     <aside className="hidden w-52 shrink-0 flex-col border-r border-border bg-card lg:flex">
       <div className="flex items-center gap-2 px-4 py-5">
@@ -56,7 +60,7 @@ export function Sidebar({ tab, onSelect, theme, onToggleTheme }: NavProps & Them
         </div>
       </div>
       <nav className="flex flex-col gap-1 px-2">
-        {TABS.map(({ id, label, icon: Icon }) => (
+        {tabs.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
             onClick={() => onSelect(id)}
@@ -81,12 +85,12 @@ export function Sidebar({ tab, onSelect, theme, onToggleTheme }: NavProps & Them
   );
 }
 
-export function NavRail({ tab, onSelect, theme, onToggleTheme }: NavProps & ThemeProps) {
+export function NavRail({ tab, onSelect, tabs = TABS, theme, onToggleTheme }: NavProps & ThemeProps) {
   return (
     <aside className="hidden w-20 shrink-0 flex-col items-center border-r border-border bg-card py-4 md:flex lg:hidden">
       <Logo />
       <nav className="mt-6 flex flex-col gap-1">
-        {TABS.map(({ id, label, icon: Icon }) => (
+        {tabs.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
             onClick={() => onSelect(id)}
@@ -122,11 +126,11 @@ export function MobileHeader({ theme, onToggleTheme }: ThemeProps) {
   );
 }
 
-export function BottomNav({ tab, onSelect }: NavProps) {
+export function BottomNav({ tab, onSelect, tabs = TABS }: NavProps) {
   return (
     <nav className="shrink-0 border-t border-border bg-card pb-[env(safe-area-inset-bottom)] md:hidden">
-      <div className="grid grid-cols-5">
-        {TABS.map(({ id, label, icon: Icon }) => (
+      <div className="grid" style={{ gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` }}>
+        {tabs.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
             onClick={() => onSelect(id)}

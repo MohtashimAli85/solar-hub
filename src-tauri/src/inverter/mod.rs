@@ -1,7 +1,9 @@
 pub mod client;
 pub mod commands;
 pub mod crypto;
+pub mod sources;
 pub mod types;
+pub mod watchpower;
 
 use std::sync::Arc;
 

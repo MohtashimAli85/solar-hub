@@ -182,6 +182,11 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         ),
         "get_device_details" => to_json(inv::get_device_details(app.state(), arg(args, "deviceId")?).await),
         "get_solar_settings" => to_json(inv::get_solar_settings(app.clone()).await),
+        "get_sources" => to_json(inverter::sources::get_sources(app.clone(), app.state()).await),
+        "get_watchpower_reading" => to_json(
+            inverter::sources::get_watchpower_reading(app.clone(), app.state(), arg(args, "sn")?, arg(args, "fresh")?).await,
+        ),
+        "get_watchpower_account" => to_json(inverter::sources::get_watchpower_account(app.clone()).await),
         "get_phone_setup" => to_json(phone_setup(app)),
 
         "get_automation_status" => to_json(auto::get_automation_status(app.state()).await),
@@ -247,6 +252,8 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
 struct PhoneSetup {
     settings: crate::storage::AppSettings,
     password: String,
+    watchpower_user: String,
+    watchpower_password: String,
     bms_name: Option<String>,
 }
 
@@ -254,6 +261,8 @@ fn phone_setup(app: &AppHandle) -> Result<PhoneSetup, String> {
     Ok(PhoneSetup {
         settings: crate::storage::load_app_settings(app),
         password: crate::storage::get_solar_password()?.unwrap_or_default(),
+        watchpower_user: crate::storage::load_watchpower_user(app),
+        watchpower_password: crate::storage::get_watchpower_password()?.unwrap_or_default(),
         bms_name: crate::storage::load_saved_ble_device(app)
             .map(|device| device.name)
             .filter(|name| !name.is_empty()),
