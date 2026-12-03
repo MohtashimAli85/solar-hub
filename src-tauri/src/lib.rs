@@ -139,6 +139,7 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
+            storage::init_keychain_service(&app.config().identifier);
             let handle = start_logging(app);
             let client = solar_client(&handle);
 
@@ -151,7 +152,7 @@ pub fn run() {
                 .path()
                 .document_dir()
                 .unwrap_or_else(|_| std::env::temp_dir())
-                .join("Solar Hub");
+                .join(&handle.package_info().name);
             let history = automation::history::HistoryStore::new(records_root);
             let energy = energy::EnergyState::new(load_energy_config(&handle), history.clone());
             let automation =

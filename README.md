@@ -6,7 +6,9 @@ should run on battery (SBG) and when it should be in Solar mode, day and night.
 
 Built with Tauri 2 (Rust) + React 19 + TypeScript. The inverter is read from
 its cloud (Solar of Things / siseli), and the battery is read directly from its
-JBD BMS over Bluetooth.
+JBD BMS over Bluetooth. Inverters on a **WatchPower** account can be added too;
+they are read-only and get their own dashboard (see
+[Sources and devices](#sources-and-devices)).
 
 ## What's in the app
 
@@ -16,7 +18,11 @@ JBD BMS over Bluetooth.
 | **Battery** | Pack health, cell voltages and balance, temperatures, protection flags and short trend charts from the BMS. |
 | **Inverter** | Live power flows (solar in, house load, grid), output source, device summary, advanced charger/cutoff settings and every raw field from the cloud. |
 | **Automation** | Tonight's plan and battery projection, the day rule, the household routine it has learned, the weather outlook, recent outages, a log of every decision and why, the CSV records folder, and all automation settings, including the water tank, geyser (and its ESP32 remote) and scooter. |
-| **Settings** | Solar cloud account, location, and the Groq and Gemini API keys (both needed; Groq is tried first). |
+| **Settings** | Solar cloud account, location, the Groq and Gemini API keys (both needed; Groq is tried first), and the WatchPower login. |
+
+The **Device** picker at the top of every page switches between the home
+inverter (all the tabs above) and any WatchPower inverter (Dashboard and
+Settings only).
 
 macOS notifications fire for grid off/back, low battery, high discharge,
 battery temperature, BMS protection and every automation switch.
@@ -47,9 +53,38 @@ Then, in the app:
    automatically afterwards.
 3. **Automation** → turn it on. It starts in **dry run**, so it only says what
    it *would* do.
+4. *(Optional)* **Settings → WatchPower** → enter the WatchPower app's
+   username and password, press **Check login** to see your inverters, then
+   **Save** and pick one from **Device** at the top of the page.
 
 macOS will ask once for access to your Documents folder; allow it so the
 records can be saved (see [Records](#records-csv-for-excel)).
+
+## Sources and devices
+
+Solar Hub reads from two clouds. Each one is a **source**, and each source has
+its own **devices**:
+
+| Source | Devices | What you get |
+|---|---|---|
+| **Solar of Things** | The home inverter (user, station and device ID in Settings) | The full app: battery, automation, loads, electricity units. The automation only ever runs here. |
+| **WatchPower** | Every inverter on the WatchPower account | A read-only dashboard: live solar (per PV string), house load, grid, battery if one is fitted, output and charger priority, today's and all-time solar energy, and every value WatchPower reports. |
+
+WatchPower is the Eybond / ShineMonitor cloud behind the WatchPower app.
+Solar Hub signs its requests the same way the app does and only ever calls
+read actions, so it never changes an inverter setting. Things to know:
+
+- The datalogger sends a new reading about every **5 minutes**. Refresh asks
+  again straight away, and says "No new reading yet" when nothing new has
+  arrived. "Old data" only shows after 15 minutes without one.
+- WatchPower stores the logger's local clock as if it were China time (UTC+8).
+  Solar Hub reads it back in your time zone, so the data time on the
+  dashboard matches your clock.
+- Replies are reused for 20 seconds and the device list for 5 minutes, so the
+  account isn't rate-limited (WatchPower answers "too frequent" for a minute).
+- The username is in `watchpower.json` in the app's data folder; the password
+  is in the keychain. A Mac with no Solar of Things login opens straight on its
+  first WatchPower inverter.
 
 ## Output modes
 
@@ -460,6 +495,62 @@ If the inverter cloud's power-flow request fails, the app retries once and then
 reuses the last reading for up to 2 minutes, marked as stale, instead of going
 blank.
 
+## Branches and releases
+
+| Branch | What it is |
+|---|---|
+| `main` | **Production.** What the installed *Solar Hub* app is built from. |
+| `dev` | **The next release.** Feature branches are merged here first and tested with the *Solar Hub Dev* build. |
+| `feature/…` | One piece of work each, branched from `dev`. |
+
+Work flows `feature/…` → `dev` → `main`. Only merge `dev` into `main` once the
+dev build has run in the house without surprises.
+
+There are two builds, and they install side by side as two separate apps:
+
+| | Production | Dev |
+|---|---|---|
+| Built with | `pnpm release:prod` (from `main`) | `pnpm release:dev` (from `dev`) |
+| App name | Solar Hub | Solar Hub Dev |
+| Bundle identifier | `com.mohtashimali.solarhub` | `com.mohtashimali.solarhub.dev` |
+| Settings and stores | `~/Library/Application Support/com.mohtashimali.solarhub/` | `~/Library/Application Support/com.mohtashimali.solarhub.dev/` |
+| Keychain service | `com.mohtashimali.solarhub` | `com.mohtashimali.solarhub.dev` |
+| Records | `~/Documents/Solar Hub/` | `~/Documents/Solar Hub Dev/` |
+| Log | `~/Library/Logs/com.mohtashimali.solarhub/` | `~/Library/Logs/com.mohtashimali.solarhub.dev/` |
+
+Because nothing is shared, the dev app starts empty: enter the logins and
+connect the BMS again there. Its automation starts **off and in dry run**.
+Never turn on the automation in both apps at once; they would both switch the
+same inverter.
+
+The built app and disk image land in `src-tauri/target/release/bundle/macos/`
+and `src-tauri/target/release/bundle/dmg/`. Both builds are signed with the
+self-signed *Solar Hub Local Signing* identity (without a signature macOS
+blocks the ESP32 on the local network).
+
+### Sharing a build (for example with a WatchPower user)
+
+Send the dev `.dmg` (or a production one, once WatchPower reaches `main`). On
+the other Mac:
+
+1. Open the `.dmg` and drag the app to **Applications**.
+2. The app isn't notarized by Apple, so the first launch is blocked. Open
+   **System Settings → Privacy & Security** and press **Open Anyway** next to
+   the app's name (or Control-click the app → **Open**). This is needed once.
+3. **Settings → WatchPower** → username and password from the WatchPower app →
+   **Save**. The app opens on their inverter from then on.
+
+Limits of a shared build:
+
+- It runs on Apple silicon Macs only. For Intel Macs too, run
+  `rustup target add x86_64-apple-darwin` once and build with
+  `pnpm release:dev --target universal-apple-darwin`.
+- The AI automation needs this repo's `agent/` folder and Node, so it only
+  works on the Mac that built the app. The WatchPower dashboard doesn't need
+  it.
+- The Android app has no dev variant yet; its Bluetooth bridge is tied to the
+  production package name.
+
 ## Records (CSV, for Excel)
 
 A reading is saved every time the engine checks, and every automation
@@ -468,6 +559,8 @@ interval setting), more often right after a switch, and never more than once
 per 5 minutes. Everything is appended to monthly CSV files that are never
 deleted. A shorter check interval gives finer records, for example for
 catching short outages.
+
+The dev build writes to `~/Documents/Solar Hub Dev/` instead.
 
 ```
 ~/Documents/Solar Hub/
@@ -571,7 +664,8 @@ src/                    React frontend
   lib/                  types, Tauri command wrappers, formatting, battery ETA
 src-tauri/src/          Rust backend
   inverter/             Solar cloud client (live state, settings, history), grid
-                        detection
+                        detection; watchpower.rs (read-only WatchPower client)
+                        and sources.rs (the source/device list)
   energy/               electricity units: history → units per day and meter,
                         bill periods, energy CSV
   battery/              BLE / JBD BMS connection and parsing
@@ -631,10 +725,17 @@ column. If every model fails, the app shows why ("Gemini is busy or down",
 ## Development
 
 ```bash
+pnpm app:dev                        # run the dev app (own data, safe next to production)
+pnpm tauri dev                      # run against the PRODUCTION app's data and logins
 cd src-tauri && cargo test          # engine, history, weather, grid, telemetry tests
 pnpm exec tsc --noEmit              # typecheck the frontend
 pnpm build                          # production frontend build
+pnpm release:dev                    # Solar Hub Dev.app + .dmg
+pnpm release:prod                   # Solar Hub.app + .dmg
 ```
+
+Prefer `pnpm app:dev`. `pnpm tauri dev` shares the installed app's settings
+file, and the two versions can overwrite each other's settings.
 
 To try a prompt by hand, put `GROQ_API_KEY=…` and `GEMINI_API_KEY=…` in `agent/.env` (it's
 git-ignored). Then pipe an input in:
@@ -645,7 +746,8 @@ cd agent && pnpm night < night-input.json
 
 The app itself doesn't use `agent/.env`; it passes the key from the keychain.
 
-The app log is at `~/Library/Logs/com.mohtashimali.solarhub/solar-hub.log`.
+The app log is at `~/Library/Logs/com.mohtashimali.solarhub/solar-hub.log`
+(`com.mohtashimali.solarhub.dev` for the dev app).
 Every agent call's stderr is logged there, including the model's response
 time.
 
@@ -665,6 +767,9 @@ solar instead.
 - The Rust side finds `agent/` through a path fixed at build time. A built
   `.app` works on the machine it was built on, but bundling the agent and Node
   for other machines isn't done yet.
+- Builds are self-signed, not notarized, so another Mac needs **Open Anyway**
+  once (see [Sharing a build](#sharing-a-build-for-example-with-a-watchpower-user)).
+- WatchPower inverters are read-only, and the automation can't run on them.
 - Records, routine learning and outage detection only happen while the app is
   running. If the Mac sleeps, that's a gap in the data. (Electricity units are
   the exception: they come from the inverter's own history.)

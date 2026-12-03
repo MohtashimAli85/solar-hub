@@ -24,9 +24,23 @@ function load(): ActiveDevice {
 }
 
 let current = load();
+let chosen = hasSavedChoice();
+
+function hasSavedChoice(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEY) != null;
+  } catch {
+    return false;
+  }
+}
+
+export function deviceWasChosen(): boolean {
+  return chosen;
+}
 
 export function setActiveDevice(next: ActiveDevice) {
   current = next;
+  chosen = true;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {

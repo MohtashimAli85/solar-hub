@@ -250,6 +250,21 @@ pub fn save_remote_config(app: &AppHandle, config: &RemoteConfig) -> Result<(), 
 }
 
 const KEYCHAIN_SERVICE: &str = "com.mohtashimali.solarhub";
+
+#[cfg(not(target_os = "android"))]
+static APP_KEYCHAIN_SERVICE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Secrets are kept under the app's identifier, so the dev build never reads
+/// or overwrites the production app's logins.
+#[cfg(not(target_os = "android"))]
+pub fn init_keychain_service(identifier: &str) {
+    let _ = APP_KEYCHAIN_SERVICE.set(identifier.to_string());
+}
+
+#[cfg(not(target_os = "android"))]
+fn keychain_service() -> &'static str {
+    APP_KEYCHAIN_SERVICE.get().map_or(KEYCHAIN_SERVICE, String::as_str)
+}
 const SOLAR_PASSWORD_ACCOUNT: &str = "solar-password";
 const WATCHPOWER_PASSWORD_ACCOUNT: &str = "watchpower-password";
 const GEMINI_API_KEY_ACCOUNT: &str = "gemini-api-key";
@@ -258,7 +273,7 @@ const EXTRA_GROQ_KEYS_ACCOUNT: &str = "groq-api-keys-extra";
 
 #[cfg(not(target_os = "android"))]
 fn keychain_get(account: &str) -> Result<Option<String>, String> {
-    let entry = keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(|error| error.to_string())?;
+    let entry = keyring::Entry::new(keychain_service(), account).map_err(|error| error.to_string())?;
     match entry.get_password() {
         Ok(value) => Ok(Some(value)),
         Err(keyring::Error::NoEntry) => Ok(None),
@@ -268,13 +283,13 @@ fn keychain_get(account: &str) -> Result<Option<String>, String> {
 
 #[cfg(not(target_os = "android"))]
 fn keychain_set(account: &str, value: &str) -> Result<(), String> {
-    let entry = keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(|error| error.to_string())?;
+    let entry = keyring::Entry::new(keychain_service(), account).map_err(|error| error.to_string())?;
     entry.set_password(value).map_err(|error| error.to_string())
 }
 
 #[cfg(not(target_os = "android"))]
 fn keychain_clear(account: &str) -> Result<(), String> {
-    let entry = keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(|error| error.to_string())?;
+    let entry = keyring::Entry::new(keychain_service(), account).map_err(|error| error.to_string())?;
     match entry.delete_credential() {
         Ok(()) => Ok(()),
         Err(keyring::Error::NoEntry) => Ok(()),

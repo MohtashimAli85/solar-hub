@@ -10,7 +10,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { HOME_DEVICE, setActiveDevice, useActiveDevice } from "@/hooks/useActiveDevice";
+import { HOME_DEVICE, deviceWasChosen, setActiveDevice, useActiveDevice } from "@/hooks/useActiveDevice";
 import { useSources } from "@/hooks/useSources";
 
 const HOME_VALUE = "solar_of_things";
@@ -24,8 +24,15 @@ export function DeviceSwitcher() {
   const homeName = solar?.devices[0]?.name ?? "Home inverter";
 
   useEffect(() => {
-    if (active.source === "watchpower" && watchpower && !watchpower.configured) setActiveDevice(HOME_DEVICE);
-  }, [active.source, watchpower]);
+    if (active.source === "watchpower" && watchpower && !watchpower.configured) {
+      setActiveDevice(HOME_DEVICE);
+      return;
+    }
+    const first = watchpower?.devices[0];
+    if (!deviceWasChosen() && active.source === "solar_of_things" && solar && !solar.configured && first) {
+      setActiveDevice({ source: "watchpower", id: first.id, name: first.name });
+    }
+  }, [active.source, solar, watchpower]);
 
   const value = active.source === "watchpower" ? `${WATCHPOWER_PREFIX}${active.id}` : HOME_VALUE;
   const label = active.source === "watchpower" ? `WatchPower · ${active.name}` : `Solar of Things · ${homeName}`;
@@ -51,7 +58,9 @@ export function DeviceSwitcher() {
         <SelectContent>
           <SelectGroup>
             <SelectLabel>Solar of Things</SelectLabel>
-            <SelectItem value={HOME_VALUE}>{homeName} · battery + automation</SelectItem>
+            <SelectItem value={HOME_VALUE}>
+              {solar && !solar.configured ? "Not set up · add a login in Settings" : `${homeName} · battery + automation`}
+            </SelectItem>
           </SelectGroup>
           <SelectSeparator />
           <SelectGroup>
