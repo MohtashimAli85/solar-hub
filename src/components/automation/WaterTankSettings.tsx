@@ -1,8 +1,7 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input, Label, Select } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
 import type { AutomationConfig } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { ChevronDown } from "lucide-react";
@@ -10,7 +9,7 @@ import { hourLabel, SectionTitle } from "./shared";
 
 type NumericKey = "water_motor_watts" | "water_full_soc" | "water_cloudy_soc" | "water_repeat_minutes" | "water_run_minutes";
 type HourKey = "water_start_hour" | "water_end_hour" | "water_cloudy_hour";
-type WaterKey = NumericKey | HourKey | "water_reminder_enabled";
+type WaterKey = NumericKey | HourKey;
 type WaterForm = Pick<AutomationConfig, WaterKey>;
 
 const RANGES: Record<NumericKey, { min: number; max: number }> = {
@@ -43,7 +42,6 @@ function hoursError(form: WaterForm): string | null {
 
 function pickWater(config: AutomationConfig): WaterForm {
   return {
-    water_reminder_enabled: config.water_reminder_enabled,
     water_motor_watts: config.water_motor_watts,
     water_start_hour: config.water_start_hour,
     water_end_hour: config.water_end_hour,
@@ -117,9 +115,10 @@ interface WaterTankSettingsProps {
   config: AutomationConfig;
   saving: boolean;
   onSave: (config: AutomationConfig) => void;
+  actions?: ReactNode;
 }
 
-export function WaterTankSettings({ config, saving, onSave }: WaterTankSettingsProps) {
+export function WaterTankSettings({ config, saving, onSave, actions }: WaterTankSettingsProps) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<WaterForm | null>(null);
   const saved = pickWater(config);
@@ -142,32 +141,21 @@ export function WaterTankSettings({ config, saving, onSave }: WaterTankSettingsP
   return (
     <Card>
       <CardHeader>
-        <button
-          type="button"
-          onClick={() => setOpen((value) => !value)}
-          aria-expanded={open}
-          className="flex w-full items-center justify-between gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md"
-        >
-          <SectionTitle eyebrow="Water tank" title="When to remind you to run the motor" />
-          <ChevronDown className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")} />
-        </button>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setOpen((value) => !value)}
+            aria-expanded={open}
+            className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md"
+          >
+            <SectionTitle eyebrow="Water tank" title="When to remind you to run the motor" />
+            <ChevronDown className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")} />
+          </button>
+          {actions}
+        </div>
       </CardHeader>
       {open ? (
         <CardContent className="space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border px-3 py-2.5">
-            <div>
-              <Label htmlFor="water-enabled">Motor reminders</Label>
-              <p className="text-micro text-muted-foreground">
-                A banner every few minutes during good solar until you tap Done, plus one note if the window ends without it.
-              </p>
-            </div>
-            <Switch
-              id="water-enabled"
-              checked={form.water_reminder_enabled}
-              onCheckedChange={(value) => set("water_reminder_enabled", value)}
-            />
-          </div>
-
           <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
             <HourField
               id="water-start"

@@ -1,5 +1,6 @@
 import { invoke } from "./transport";
 import type {
+  ApplianceSpec,
   AppSettings,
   AutomationConfig,
   AutomationDecision,
@@ -8,6 +9,9 @@ import type {
   BatterySnapshot,
   ConnectionStatus,
   DeviceDetails,
+  DeviceKind,
+  Household,
+  HouseholdDevice,
   DiscoveredDevice,
   EnergySummary,
   GeyserButton,
@@ -98,6 +102,17 @@ export const getSources = () => invoke<Source[]>("get_sources");
 export const getWatchpowerReading = (sn: string, fresh = false) =>
   invoke<WatchPowerReading>("get_watchpower_reading", { sn, fresh });
 
+export const getHousehold = () => invoke<Household>("get_household");
+
+export const addDevice = (kind: DeviceKind, name: string, appliance: ApplianceSpec | null = null) =>
+  invoke<Household>("add_device", { kind, name, appliance });
+
+export const updateDevice = (device: HouseholdDevice) => invoke<Household>("update_device", { device });
+
+export const removeDevice = (id: string) => invoke<Household>("remove_device", { id });
+
+export const copyProductionDevices = () => invoke<Household>("copy_production_devices");
+
 export const getWatchpowerAccount = () => invoke<WatchPowerAccount>("get_watchpower_account");
 
 export const saveWatchpowerAccount = (user: string, password: string | null) =>
@@ -139,7 +154,6 @@ export const editLoad = (edit: LoadEdit) => invoke<AutomationStatus>("edit_load"
 
 export const answerLoadsQuestion = (yes: boolean) => invoke<AutomationStatus>("answer_loads_question", { yes });
 export const nameLoad = (name: string) => invoke<AutomationStatus>("name_load", { name });
-export const forgetAppliance = (name: string) => invoke<AutomationStatus>("forget_appliance", { name });
 
 export const hotplateDone = () => invoke<AutomationStatus>("hotplate_done");
 

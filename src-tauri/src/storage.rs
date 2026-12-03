@@ -4,12 +4,15 @@ use tauri::AppHandle;
 use tauri_plugin_store::StoreExt as _;
 
 use crate::automation::config::AutomationConfig;
+use crate::household::Household;
 use crate::energy::EnergyConfig;
 use crate::remote::RemoteConfig;
 
 const SETTINGS_STORE: &str = "settings.json";
 const AUTOMATION_STORE: &str = "automation.json";
 const WATCHPOWER_STORE: &str = "watchpower.json";
+const HOUSEHOLD_STORE: &str = "household.json";
+pub const PRODUCTION_IDENTIFIER: &str = "com.mohtashimali.solarhub";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct AppSettings {
@@ -173,19 +176,76 @@ const SAVED_LOADS_KEY: &str = "loads_saved";
 const APPLIANCES_KEY: &str = "appliances";
 
 pub fn load_appliances(app: &AppHandle) -> Vec<crate::automation::loads::Appliance> {
-    app.store(AUTOMATION_STORE)
-        .ok()
-        .and_then(|store| store.get(APPLIANCES_KEY))
-        .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default()
+    load_household(app).appliances()
 }
 
 pub fn save_appliances(app: &AppHandle, appliances: &[crate::automation::loads::Appliance]) -> Result<(), String> {
+    update_household(app, |household| {
+        household.set_appliances(appliances);
+        Ok(())
+    })
+    .map(|_| ())
+}
+
+static HOUSEHOLD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The device list, made from the saved automation settings the first time.
+pub fn load_household(app: &AppHandle) -> Household {
+    let _guard = HOUSEHOLD_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    load_household_unlocked(app)
+}
+
+pub fn update_household<T>(
+    app: &AppHandle,
+    change: impl FnOnce(&mut Household) -> Result<T, String>,
+) -> Result<(Household, T), String> {
+    let _guard = HOUSEHOLD_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut household = load_household_unlocked(app);
+    let result = change(&mut household)?;
+    write_household(app, &household)?;
+    Ok((household, result))
+}
+
+fn load_household_unlocked(app: &AppHandle) -> Household {
+    let saved = app
+        .store(HOUSEHOLD_STORE)
+        .ok()
+        .and_then(|store| store.get("household"))
+        .and_then(|value| serde_json::from_value(value).ok());
+    if let Some(household) = saved {
+        return household;
+    }
+    let automation = app.store(AUTOMATION_STORE).ok();
+    let saved_config = automation.as_ref().and_then(|store| store.get("config"));
+    let existing = saved_config.is_some();
+    let config: AutomationConfig = saved_config.and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default();
+    let appliances: Vec<crate::automation::loads::Appliance> = automation
+        .and_then(|store| store.get(APPLIANCES_KEY))
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    let household = Household::seed(&config, &appliances, existing);
+    if let Err(error) = write_household(app, &household) {
+        tracing::warn!("could not save the first device list: {error}");
+    }
+    household
+}
+
+fn write_household(app: &AppHandle, household: &Household) -> Result<(), String> {
     let store = app
-        .store(AUTOMATION_STORE)
+        .store(HOUSEHOLD_STORE)
         .map_err(|error| error.to_string())?;
-    store.set(APPLIANCES_KEY, json!(appliances));
+    store.set("household", json!(household));
     store.save().map_err(|error| error.to_string())
+}
+
+pub fn replace_household(app: &AppHandle, household: &Household) -> Result<(), String> {
+    let _guard = HOUSEHOLD_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    write_household(app, household)
+}
+
+/// The automation settings with every household fact taken from the devices.
+pub fn load_effective_automation_config(app: &AppHandle) -> AutomationConfig {
+    load_household(app).apply(load_automation_config(app))
 }
 
 pub fn load_saved_loads(app: &AppHandle) -> Option<crate::automation::loads::SavedLoads> {
@@ -249,7 +309,7 @@ pub fn save_remote_config(app: &AppHandle, config: &RemoteConfig) -> Result<(), 
     store.save().map_err(|error| error.to_string())
 }
 
-const KEYCHAIN_SERVICE: &str = "com.mohtashimali.solarhub";
+const KEYCHAIN_SERVICE: &str = PRODUCTION_IDENTIFIER;
 
 #[cfg(not(target_os = "android"))]
 static APP_KEYCHAIN_SERVICE: std::sync::OnceLock<String> = std::sync::OnceLock::new();

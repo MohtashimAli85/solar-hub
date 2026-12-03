@@ -777,3 +777,31 @@ export interface WatchPowerReading {
   battery_rated_v: number | null;
   groups: WatchPowerParamGroup[];
 }
+
+export type DeviceKind = "inverter" | "battery" | "geyser" | "water_motor" | "scooter" | "hotplate" | "appliance";
+
+export interface ApplianceSpec {
+  watts: number;
+  minutes: number | null;
+}
+
+export type DeviceSpec =
+  | { kind: "inverter"; max_watts: number; pv_array_watts: number }
+  | { kind: "battery"; capacity_ah: number }
+  | { kind: "geyser"; [field: string]: unknown }
+  | { kind: "water_motor"; [field: string]: unknown }
+  | { kind: "scooter"; [field: string]: unknown }
+  | { kind: "hotplate"; [field: string]: unknown }
+  | ({ kind: "appliance" } & ApplianceSpec);
+
+export interface HouseholdDevice {
+  id: string;
+  name: string;
+  enabled: boolean;
+  spec: DeviceSpec;
+}
+
+export interface Household {
+  devices: HouseholdDevice[];
+  can_copy_from_production: boolean;
+}

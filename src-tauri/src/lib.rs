@@ -6,7 +6,7 @@ use inverter::InverterState;
 use state::AppState;
 use tauri::Manager;
 use storage::{
-    get_solar_password, load_app_settings, load_automation_config, load_energy_config, load_remote_config,
+    get_solar_password, load_app_settings, load_energy_config, load_remote_config,
 };
 use tracing_appender::non_blocking::WorkerGuard;
 
@@ -15,6 +15,7 @@ pub mod battery;
 pub mod energy;
 pub mod events;
 pub mod geyser;
+pub mod household;
 pub mod inverter;
 #[cfg(target_os = "android")]
 pub mod mobile;
@@ -145,7 +146,7 @@ pub fn run() {
 
             let inverter = InverterState::new(client.clone());
             let battery = BatteryState::new();
-            let automation_config = load_automation_config(&handle);
+            let automation_config = storage::load_effective_automation_config(&handle);
             let notifier = notifications::Notifier::new(handle.clone());
             notifier.set_enabled(automation_config.notifications_enabled);
             let records_root = handle
@@ -239,6 +240,11 @@ pub fn run() {
             automation::commands::edit_load,
             automation::commands::name_load,
             automation::commands::forget_appliance,
+            household::commands::get_household,
+            household::commands::add_device,
+            household::commands::update_device,
+            household::commands::remove_device,
+            household::commands::copy_production_devices,
             automation::commands::hotplate_done,
             automation::commands::skip_hotplate_today,
             automation::commands::get_geyser_remote,
