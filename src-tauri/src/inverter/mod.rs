@@ -4,6 +4,7 @@ pub mod crypto;
 pub mod sources;
 pub mod types;
 pub mod watchpower;
+pub mod watchpower_history;
 
 use std::sync::Arc;
 

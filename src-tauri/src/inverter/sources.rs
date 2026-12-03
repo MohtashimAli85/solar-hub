@@ -3,11 +3,12 @@
 //! are read-only and shown on their own dashboard.
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
+use super::watchpower_history::WatchPowerHistory;
 use super::watchpower::{WatchPowerClient, WatchPowerCredentials, WatchPowerDevice, WatchPowerReading};
 use crate::storage::{
-    get_watchpower_password, load_app_settings, load_watchpower_user, save_watchpower_password, save_watchpower_user,
+    get_watchpower_password, load_app_settings, load_watchpower_user, save_watchpower_panel, save_watchpower_password, save_watchpower_user,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -81,7 +82,7 @@ pub async fn get_sources(app: AppHandle, watchpower: State<'_, WatchPowerClient>
 
 /// Loads the saved login when it's first needed, and again after a failed
 /// keychain read (macOS refuses it while the Mac is asleep or locked).
-async fn load_saved_login(app: &AppHandle, watchpower: &WatchPowerClient) -> Result<bool, String> {
+pub async fn load_saved_login(app: &AppHandle, watchpower: &WatchPowerClient) -> Result<bool, String> {
     if watchpower.is_configured().await {
         return Ok(true);
     }
@@ -107,7 +108,64 @@ pub async fn get_watchpower_reading(
     fresh: Option<bool>,
 ) -> Result<WatchPowerReading, String> {
     load_saved_login(&app, &watchpower).await?;
-    watchpower.reading(&sn, fresh.unwrap_or(false)).await.map_err(|error| error.to_string())
+    let reading = watchpower.reading(&sn, fresh.unwrap_or(false)).await.map_err(|error| error.to_string())?;
+    if let Some(history) = app.try_state::<WatchPowerHistory>() {
+        history.record(&app, &sn, &reading);
+    }
+    Ok(reading)
+}
+
+#[tauri::command]
+pub async fn set_watchpower_panel_watts(app: AppHandle, sn: String, watts: Option<f64>) -> Result<(), String> {
+    let sn = sn.trim();
+    if sn.is_empty() {
+        return Err("Pick an inverter first.".into());
+    }
+    if let Some(watts) = watts {
+        if !watts.is_finite() || !(0.0..=100_000.0).contains(&watts) {
+            return Err("Panel size must be between 0 and 100,000 W.".into());
+        }
+    }
+    save_watchpower_panel(&app, sn, watts)
+}
+
+const WATCHPOWER_RECORD_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+pub fn spawn_watchpower_recorder(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            record_all_watchpower(&app).await;
+            tokio::time::sleep(WATCHPOWER_RECORD_EVERY).await;
+        }
+    });
+}
+
+async fn record_all_watchpower(app: &AppHandle) {
+    let (Some(watchpower), Some(history)) = (app.try_state::<WatchPowerClient>(), app.try_state::<WatchPowerHistory>())
+    else {
+        return;
+    };
+    match load_saved_login(app, &watchpower).await {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(error) => {
+            tracing::warn!("WatchPower solar record skipped: {error}");
+            return;
+        }
+    }
+    let devices = match watchpower.devices().await {
+        Ok(devices) => devices,
+        Err(error) => {
+            tracing::warn!("WatchPower solar record couldn't list inverters: {error}");
+            return;
+        }
+    };
+    for device in devices {
+        match watchpower.reading(&device.sn, false).await {
+            Ok(reading) => history.record(app, &device.sn, &reading),
+            Err(error) => tracing::warn!("WatchPower solar record couldn't read {}: {error}", device.sn),
+        }
+    }
 }
 
 #[tauri::command]

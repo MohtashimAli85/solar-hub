@@ -1,16 +1,20 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
 use serde_json::json;
 use tauri::AppHandle;
 use tauri_plugin_store::StoreExt as _;
 
 use crate::automation::config::AutomationConfig;
 use crate::household::Household;
+use crate::inverter::watchpower_history::SolarRecord;
 use crate::energy::EnergyConfig;
 use crate::remote::RemoteConfig;
 
 const SETTINGS_STORE: &str = "settings.json";
 const AUTOMATION_STORE: &str = "automation.json";
 const WATCHPOWER_STORE: &str = "watchpower.json";
+const WATCHPOWER_SOLAR_STORE: &str = "watchpower-solar.json";
 const HOUSEHOLD_STORE: &str = "household.json";
 pub const PRODUCTION_IDENTIFIER: &str = "com.mohtashimali.solarhub";
 
@@ -73,6 +77,43 @@ pub fn save_watchpower_user(app: &AppHandle, user: &str) -> Result<(), String> {
         .store(WATCHPOWER_STORE)
         .map_err(|error| error.to_string())?;
     store.set("user", json!(user));
+    store.save().map_err(|error| error.to_string())
+}
+
+pub fn load_watchpower_panels(app: &AppHandle) -> HashMap<String, f64> {
+    app.store(WATCHPOWER_STORE)
+        .ok()
+        .and_then(|store| store.get("panels"))
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_watchpower_panel(app: &AppHandle, sn: &str, watts: Option<f64>) -> Result<(), String> {
+    let store = app
+        .store(WATCHPOWER_STORE)
+        .map_err(|error| error.to_string())?;
+    let mut panels = load_watchpower_panels(app);
+    match watts.filter(|watts| *watts > 0.0) {
+        Some(watts) => panels.insert(sn.to_string(), watts),
+        None => panels.remove(sn),
+    };
+    store.set("panels", json!(panels));
+    store.save().map_err(|error| error.to_string())
+}
+
+pub fn load_watchpower_solar(app: &AppHandle) -> SolarRecord {
+    app.store(WATCHPOWER_SOLAR_STORE)
+        .ok()
+        .and_then(|store| store.get("points"))
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_watchpower_solar(app: &AppHandle, record: &SolarRecord) -> Result<(), String> {
+    let store = app
+        .store(WATCHPOWER_SOLAR_STORE)
+        .map_err(|error| error.to_string())?;
+    store.set("points", json!(record));
     store.save().map_err(|error| error.to_string())
 }
 

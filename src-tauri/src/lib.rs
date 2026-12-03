@@ -173,6 +173,8 @@ pub fn run() {
             app.manage(energy.clone());
             app.manage(scooter.clone());
             app.manage(site_weather.clone());
+            app.manage(inverter::watchpower_history::WatchPowerHistory::new());
+            inverter::sources::spawn_watchpower_recorder(handle.clone());
             battery::manager::spawn_disconnect_watcher(battery.clone(), handle.clone());
             battery::manager::spawn_reconnect_loop(battery.clone(), handle.clone());
             app.manage(AppState {
@@ -223,6 +225,7 @@ pub fn run() {
             inverter::sources::get_watchpower_reading,
             inverter::sources::get_watchpower_account,
             inverter::sources::save_watchpower_account,
+            inverter::sources::set_watchpower_panel_watts,
             inverter::sources::find_watchpower_devices,
             inverter::commands::extra_groq_key_count,
             inverter::commands::add_extra_groq_key,

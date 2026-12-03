@@ -31,6 +31,7 @@ const DESKTOP_ONLY: &[&str] = &[
     "set_remote_enabled",
     "regenerate_remote_pin",
     "copy_production_devices",
+    "set_watchpower_panel_watts",
 ];
 
 #[derive(Clone)]
@@ -188,6 +189,9 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
             inverter::sources::get_watchpower_reading(app.clone(), app.state(), arg(args, "sn")?, arg(args, "fresh")?).await,
         ),
         "get_watchpower_account" => to_json(inverter::sources::get_watchpower_account(app.clone()).await),
+        "set_watchpower_panel_watts" => to_json(
+            inverter::sources::set_watchpower_panel_watts(app.clone(), arg(args, "sn")?, arg(args, "watts")?).await,
+        ),
         "get_phone_setup" => to_json(phone_setup(app)),
 
         "get_automation_status" => to_json(auto::get_automation_status(app.state()).await),
