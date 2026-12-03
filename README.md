@@ -19,7 +19,7 @@ they are read-only and get their own dashboard (see
 | **Inverter** | Live power flows (solar in, house load, grid), output source, device summary, advanced charger/cutoff settings and every raw field from the cloud. |
 | **Automation** | Tonight's plan and battery projection, the day rule, the household routine it has learned, the weather outlook, recent outages, a log of every decision and why, the CSV records folder, and the automation's own settings (night start, floors, smart load, oven boost). |
 | **Devices** | Everything in the house the app knows about: the inverter and battery (size, PV array, capacity), the loads it plans (geyser and its ESP32 remote, water motor, scooter, hotplate) and other appliances (kettle, iron…). Add, edit, switch off or remove each one. |
-| **Settings** | Solar cloud account, location, the Groq and Gemini API keys (both needed; Groq is tried first), and the WatchPower login. |
+| **Settings** | Four sections. **Inverter**: the Solar of Things account and the WatchPower login. **Site**: the location, for every user. **Automation**: the Groq and Gemini API keys (both needed; Groq is tried first). **App**: phone access. A WatchPower-only user sees just Inverter and Site. |
 
 The **Device** picker at the top of every page switches between the home
 inverter (all the tabs above) and any WatchPower inverter (Dashboard and
@@ -47,11 +47,15 @@ pnpm tauri build    # build a release .app / .dmg
 Then, in the app:
 
 1. **Setup** → a new install opens on a short setup. Pick **Solar of
-   Things**, sign in (user ID, password, station and device ID), then add your
-   location and the Groq and Gemini API keys. The password and API keys go into
-   the system's password store (Keychain on a Mac), never onto disk. All of it
-   can be changed later in **Settings**, which has a card each for the
-   inverter logins, location and AI keys.
+   Things** or **WatchPower**, sign in (Solar of Things: user ID, password,
+   station and device ID; WatchPower: username and password, then
+   **Connect**), then add your **location** and your **panel size** (the total
+   watts of all panels). Solar of Things also asks for the Groq and Gemini API
+   keys. Location and panel size can be skipped and added later. The passwords
+   and API keys go into the system's password store (Keychain on a Mac), never
+   onto disk. All of it can be changed later in **Settings** (inverter logins,
+   location, AI keys); the panel size is on the **Devices** tab for Solar of
+   Things and on the inverter's dashboard for WatchPower.
 2. **Battery** → scan for the BMS and connect. The app reconnects to it
    automatically afterwards.
 3. **Devices** → check the inverter and battery sizes, and add the loads you
@@ -75,6 +79,14 @@ its own **devices**:
 | **Solar of Things** | The home inverter (user, station and device ID in Settings) | The full app: battery, automation, loads, electricity units. The automation only ever runs here. |
 | **WatchPower** | Every inverter on the WatchPower account | A read-only dashboard: live solar (per PV string), house load, grid, battery if one is fitted, output and charger priority, today's and all-time solar energy, and every value WatchPower reports. |
 
+Some things belong to the **site**, not to a source, so both have them:
+the **location**, the **weather forecast**, **sunrise and sunset**, the
+**sun curve** (how much solar to expect today, drawn against what the panels
+actually made) and the **panel size** it is scaled by. Everything else is
+specific to the source: the automation, battery, loads, Devices tab and
+electricity units are Solar of Things only, and the live reading and the
+working/output/charger modes shown on a dashboard are WatchPower's.
+
 WatchPower is the Eybond / ShineMonitor cloud behind the WatchPower app.
 Solar Hub signs its requests the same way the app does and only ever calls
 read actions, so it never changes an inverter setting. Things to know:
@@ -87,9 +99,14 @@ read actions, so it never changes an inverter setting. Things to know:
   dashboard matches your clock.
 - Replies are reused for 20 seconds and the device list for 5 minutes, so the
   account isn't rate-limited (WatchPower answers "too frequent" for a minute).
-- The username is in `watchpower.json` in the app's data folder; the password
-  is in the keychain. A Mac with no Solar of Things login opens straight on its
-  first WatchPower inverter.
+- The username and each inverter's panel size are in `watchpower.json` in
+  the app's data folder; the password is in the keychain. A Mac with no Solar
+  of Things login opens straight on its first WatchPower inverter.
+- **Solar record.** While the app is running, a reading's solar watts are
+  saved every 5 minutes per inverter (and whenever the dashboard reads one),
+  at the logger's time, so the sun curve can show what the panels really made.
+  It is stored in `watchpower-solar.json` in the app's data folder and kept for
+  8 days. Nothing is recorded while the app is closed, so those gaps stay empty.
 
 ## Devices
 
@@ -711,7 +728,9 @@ against the app's number for the same day.
 
 The forecast comes from [Open-Meteo](https://open-meteo.com/). It's free and
 needs no key for non-commercial use (under 10,000 calls a day, 5,000 an hour
-and 600 a minute). The app fetches the last 7 days and the next 4 every 30 minutes (about 48 calls a day)
+and 600 a minute). One shared forecast serves the automation and the
+WatchPower sun curve. The app fetches the last 7 days and the next 4, with
+sunrise and sunset, every 30 minutes (about 48 calls a day)
 and shows the CC BY 4.0 credit the licence requires. If the forecast is
 unavailable, the agent is told so and keeps a larger reserve. A commercial
 release would need Open-Meteo's paid plan.
@@ -721,13 +740,20 @@ release would need Open-Meteo's paid plan.
 ```
 src/                    React frontend
   pages/                one file per tab (all but Dashboard load on demand)
-  components/           automation/, battery/, dashboard/, inverter/, ui/
+  components/           automation/, battery/, dashboard/, inverter/, ui/,
+                        setup/ (the first-run wizard), settings/
+                        (SettingsForms.tsx: location, AI keys and the other
+                        forms shared by Settings and the wizard)
   hooks/                data hooks (TanStack Query + Tauri events)
   lib/                  types, Tauri command wrappers, formatting, battery ETA
 src-tauri/src/          Rust backend
   inverter/             Solar cloud client (live state, settings, history), grid
                         detection; watchpower.rs (read-only WatchPower client)
-                        and sources.rs (the source/device list)
+                        and sources.rs (the source/device list);
+                        watchpower_history.rs (the 5-minute WatchPower solar
+                        record)
+  site.rs               what both sources share: the weather forecast cache
+                        (SiteWeather), sunrise/sunset and the sun-curve outlook
   household.rs          the device list (Devices tab) and how it maps onto the
                         automation settings; household/commands.rs adds, edits
                         and removes devices

@@ -372,7 +372,7 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
               inverters={inverters}
               onBack={() => setStep("location")}
               onNext={(saved) => {
-                if (saved) setPanelsSaved(true);
+                setPanelsSaved(saved);
                 setStep(provider === "solar_of_things" ? "ai" : "done");
               }}
             />

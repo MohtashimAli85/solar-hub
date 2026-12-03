@@ -14,6 +14,7 @@ import {
   useWatchpowerReading,
 } from "@/hooks/useSources";
 import { fmtDuration, fmtNumber, fmtTime } from "@/lib/format";
+import { isDesktop } from "@/lib/transport";
 import { OUTPUT_MODES } from "@/lib/types";
 import type { WatchPowerParamGroup, WatchPowerReading } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -292,14 +293,27 @@ function SunSection({ sn, onOpenSettings }: { sn: string; onOpenSettings: () => 
     );
   }
 
+  if (outlook.panel_watts == null && !isDesktop) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Sun today</CardTitle>
+          <CardDescription>Add the size of the solar panels in the desktop app to see the sun curve.</CardDescription>
+        </CardHeader>
+      </Card>
+    );
+  }
+
   if (outlook.panel_watts == null || editing) {
     return <PanelSizeForm sn={sn} current={outlook.panel_watts} onDone={() => setEditing(false)} />;
   }
 
-  const panelButton = (
+  const panelButton = isDesktop ? (
     <Button variant="ghost" size="sm" onClick={() => setEditing(true)}>
       Panel size: {fmtNumber(outlook.panel_watts, 0)} W
     </Button>
+  ) : (
+    <span className="text-sm text-muted-foreground">Panel size: {fmtNumber(outlook.panel_watts, 0)} W</span>
   );
 
   if (!outlook.expected.some((point) => point.watts > 0)) {
@@ -307,7 +321,11 @@ function SunSection({ sn, onOpenSettings }: { sn: string; onOpenSettings: () => 
       <Card>
         <CardHeader>
           <CardTitle>Sun today</CardTitle>
-          <CardDescription>Couldn't get the weather forecast yet. Check the internet connection and try again.</CardDescription>
+          <CardDescription>
+            {outlook.fetched_at
+              ? "The forecast expects little or no useful sun today."
+              : "Couldn't get the weather forecast yet. Check the internet connection and try again."}
+          </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" disabled={refresh.isPending} onClick={() => refresh.mutate()}>
