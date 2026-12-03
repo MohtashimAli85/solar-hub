@@ -12,12 +12,12 @@ import { NowToasts } from "@/components/dashboard/NowStrip";
 import { PairScreen } from "@/components/remote/PairScreen";
 import { hasPhoneToken, isAndroidApp, isDesktop, listen, onLinkChange, onPairingNeeded, startAndroidLink } from "@/lib/transport";
 import { DashboardPage } from "@/pages/DashboardPage";
+import { SetupPrompt, SetupWizard } from "@/components/setup/SetupWizard";
 
 const AutomationPage = lazy(() => import("@/pages/AutomationPage").then((m) => ({ default: m.AutomationPage })));
 const BatteryPage = lazy(() => import("@/pages/BatteryPage").then((m) => ({ default: m.BatteryPage })));
 const InverterPage = lazy(() => import("@/pages/InverterPage").then((m) => ({ default: m.InverterPage })));
 const SettingsPage = lazy(() => import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage })));
-const WelcomePage = lazy(() => import("@/components/setup/WelcomePage").then((m) => ({ default: m.WelcomePage })));
 const WatchPowerDashboardPage = lazy(() =>
   import("@/pages/WatchPowerDashboardPage").then((m) => ({ default: m.WatchPowerDashboardPage })),
 );
@@ -42,6 +42,8 @@ function Shell() {
   const solarSource = sources.data?.find((source) => source.kind === "solar_of_things");
   const watchpowerSource = sources.data?.find((source) => source.kind === "watchpower");
   const needsSetup = solarSource?.configured === false && watchpowerSource?.configured === false;
+  const [setup, setSetup] = useState<"unseen" | "open" | "closed">("unseen");
+  if (isDesktop && needsSetup && setup === "unseen") setSetup("open");
   const watchpower = active.source === "watchpower" ? active : null;
   const tabs = watchpower || needsSetup ? WATCHPOWER_TABS : TABS;
   const page = tabs.some(({ id }) => id === tab) ? tab : "dashboard";
@@ -95,6 +97,10 @@ function Shell() {
     );
   }
 
+  if (setup === "open") {
+    return <SetupWizard onFinish={() => setSetup("closed")} />;
+  }
+
   return (
     <div className="flex h-dvh">
       {refreshing ? (
@@ -121,7 +127,7 @@ function Shell() {
                 page === "settings" ? (
                   <SettingsPage />
                 ) : (
-                  <WelcomePage onSetUpSolarOfThings={() => setTab("settings")} />
+                  <SetupPrompt onStart={() => setSetup("open")} />
                 )
               ) : watchpower ? (
                 page === "settings" ? (

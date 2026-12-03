@@ -45,10 +45,12 @@ pnpm tauri build    # build a release .app / .dmg
 
 Then, in the app:
 
-1. **Settings** → enter the Solar cloud account (user ID, password, station
-   and device ID, time zone), your location, and the Groq and Gemini API
-   keys. The password and API keys go into the macOS keychain, never onto
-   disk.
+1. **Setup** → a new install opens on a short setup. Pick **Solar of
+   Things**, sign in (user ID, password, station and device ID), then add your
+   location and the Groq and Gemini API keys. The password and API keys go into
+   the system's password store (Keychain on a Mac), never onto disk. All of it
+   can be changed later in **Settings**, which has a card each for the
+   inverter logins, location and AI keys.
 2. **Battery** → scan for the BMS and connect. The app reconnects to it
    automatically afterwards.
 3. **Automation** → turn it on. It starts in **dry run**, so it only says what
@@ -530,11 +532,17 @@ blocks the ESP32 on the local network).
 
 ### Sharing a build (for example with a WatchPower user)
 
-A new install opens on a welcome screen that asks which app the inverter uses.
-Picking **WatchPower** asks for the WatchPower username and password and then
-opens that inverter's dashboard. While only WatchPower is set up, Settings
-shows just the WatchPower login, with Solar of Things behind a **Set up**
-button.
+A new install opens on a short setup:
+
+1. **Inverter app**: WatchPower or Solar of Things.
+2. **Sign in**: the app checks the login works (for WatchPower it lists the
+   account's inverters; for Solar of Things it reads the inverter once).
+3. Solar of Things only: **Location** and **AI keys**, which the automation
+   needs. Both can be skipped and added later in Settings.
+
+WatchPower stops after signing in, since its dashboard needs neither. While
+only WatchPower is set up, Settings shows just the WatchPower login, with Solar
+of Things behind a **Set up** button.
 
 **Windows.** Every push to `main` or `dev` builds a Windows installer on
 GitHub Actions ([`.github/workflows/windows.yml`](.github/workflows/windows.yml)):
@@ -544,7 +552,7 @@ started by hand from the Actions tab. Download the `.exe` from the run's
 
 1. Run the installer. It isn't signed, so Windows SmartScreen warns first:
    press **More info → Run anyway**. This is needed once.
-2. On the welcome screen pick **WatchPower**, enter the login and **Save**.
+2. In the setup, pick **WatchPower** and sign in.
 
 **Mac.** Send the `.dmg` from `pnpm release:dev` or `pnpm release:prod`. On
 the other Mac:
@@ -553,7 +561,7 @@ the other Mac:
 2. The app isn't notarized by Apple, so the first launch is blocked. Open
    **System Settings → Privacy & Security** and press **Open Anyway** next to
    the app's name (or Control-click the app → **Open**). This is needed once.
-3. On the welcome screen pick **WatchPower**, enter the login and **Save**.
+3. In the setup, pick **WatchPower** and sign in.
 
 Limits of a shared build:
 
