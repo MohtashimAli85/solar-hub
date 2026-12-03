@@ -26,6 +26,7 @@ export function useAppSettings() {
     onSuccess: (next) => {
       queryClient.setQueryData(APP_SETTINGS_KEY, next);
       void queryClient.invalidateQueries({ queryKey: SOURCES_KEY });
+      void queryClient.invalidateQueries({ queryKey: ["watchpower", "outlook"] });
     },
   });
   return { settings, save };

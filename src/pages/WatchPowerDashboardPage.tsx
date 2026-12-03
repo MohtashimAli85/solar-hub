@@ -269,7 +269,7 @@ function PanelSizeForm({ sn, current, onDone }: { sn: string; current: number | 
   );
 }
 
-function SunSection({ sn }: { sn: string }) {
+function SunSection({ sn, onOpenSettings }: { sn: string; onOpenSettings: () => void }) {
   const query = useWatchpowerOutlook(sn);
   const refresh = useRefreshWatchpowerOutlook(sn);
   const [editing, setEditing] = useState(false);
@@ -283,6 +283,11 @@ function SunSection({ sn }: { sn: string }) {
           <CardTitle>Sun today</CardTitle>
           <CardDescription>The sun curve needs your location. Set it in Settings.</CardDescription>
         </CardHeader>
+        <CardContent>
+          <Button variant="outline" onClick={onOpenSettings}>
+            Set location
+          </Button>
+        </CardContent>
       </Card>
     );
   }
@@ -334,7 +339,7 @@ function clock(timestamp: string): string {
   return parsed.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-export function WatchPowerDashboardPage({ sn, name }: { sn: string; name: string }) {
+export function WatchPowerDashboardPage({ sn, name, onOpenSettings }: { sn: string; name: string; onOpenSettings: () => void }) {
   const query = useWatchpowerReading(sn);
   const refresh = useRefreshWatchpowerReading(sn);
   const [unchangedAt, setUnchangedAt] = useState<string | null>(null);
@@ -388,7 +393,7 @@ export function WatchPowerDashboardPage({ sn, name }: { sn: string; name: string
       ) : (
         <>
           <LiveCard reading={reading} />
-          <SunSection sn={sn} />
+          <SunSection sn={sn} onOpenSettings={onOpenSettings} />
           <div className="grid items-start gap-4 lg:grid-cols-2">
             <ModeCard reading={reading} />
             <EnergyCard reading={reading} />

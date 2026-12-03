@@ -9,22 +9,31 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input, Label } from "@/components/ui/input";
 import { useAppSettings } from "@/hooks/useAppSettings";
 import { SOURCES_KEY } from "@/hooks/useSources";
-import { findWatchpowerDevices, saveWatchpowerAccount } from "@/lib/tauri";
+import {
+  findWatchpowerDevices,
+  getAutomationConfig,
+  saveWatchpowerAccount,
+  setWatchpowerPanelWatts,
+  updateAutomationConfig,
+} from "@/lib/tauri";
 import type { WatchPowerDevice } from "@/lib/types";
 
 type Provider = "watchpower" | "solar_of_things";
-type Step = "provider" | "sign_in" | "location" | "ai" | "done";
+type Step = "provider" | "sign_in" | "location" | "panels" | "ai" | "done";
 
 const STEPS: Record<Provider, { id: Step; label: string }[]> = {
   watchpower: [
     { id: "provider", label: "Inverter app" },
     { id: "sign_in", label: "Sign in" },
+    { id: "location", label: "Location" },
+    { id: "panels", label: "Panels" },
     { id: "done", label: "Done" },
   ],
   solar_of_things: [
     { id: "provider", label: "Inverter app" },
     { id: "sign_in", label: "Sign in" },
     { id: "location", label: "Location" },
+    { id: "panels", label: "Panels" },
     { id: "ai", label: "AI" },
     { id: "done", label: "Done" },
   ],
@@ -148,6 +157,102 @@ function WatchPowerSignIn({ onBack, onConnected }: { onBack: () => void; onConne
   );
 }
 
+function parsePanelWatts(text: string): number | null | undefined {
+  if (text.trim() === "") return null;
+  const watts = Number(text);
+  return Number.isFinite(watts) && watts >= 1 && watts <= 100_000 ? Math.round(watts) : undefined;
+}
+
+function PanelsForm({
+  provider,
+  inverters,
+  onBack,
+  onNext,
+}: {
+  provider: Provider;
+  inverters: WatchPowerDevice[];
+  onBack: () => void;
+  onNext: (saved: boolean) => void;
+}) {
+  const queryClient = useQueryClient();
+  const fields =
+    provider === "watchpower"
+      ? inverters.map((device) => ({ key: device.sn, label: device.alias || device.sn }))
+      : [{ key: "solar_of_things", label: "Solar panels (W)" }];
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const parsed = fields.map((field) => parsePanelWatts(values[field.key] ?? ""));
+  const invalid = parsed.some((watts) => watts === undefined);
+  const empty = parsed.every((watts) => watts === null);
+
+  const submit = async () => {
+    if (invalid || empty) return;
+    setBusy(true);
+    setError(null);
+    try {
+      if (provider === "watchpower") {
+        for (const [index, field] of fields.entries()) {
+          const watts = parsed[index];
+          if (watts != null) await setWatchpowerPanelWatts(field.key, watts);
+        }
+        await queryClient.invalidateQueries({ queryKey: ["watchpower"] });
+      } else {
+        const config = await getAutomationConfig();
+        await updateAutomationConfig({ ...config, pv_array_watts: parsed[0] ?? config.pv_array_watts });
+        await queryClient.invalidateQueries({ queryKey: ["automation"] });
+        await queryClient.invalidateQueries({ queryKey: ["household"] });
+      }
+      onNext(true);
+    } catch (caught) {
+      setError(String(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form
+      className="space-y-5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+    >
+      <fieldset disabled={busy} className="grid gap-4 sm:grid-cols-2">
+        {fields.map((field) => (
+          <div key={field.key} className="space-y-1.5">
+            <Label htmlFor={`panels-${field.key}`}>{provider === "watchpower" ? `${field.label} (W)` : field.label}</Label>
+            <Input
+              id={`panels-${field.key}`}
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={100000}
+              step={50}
+              placeholder="5500"
+              value={values[field.key] ?? ""}
+              onChange={(event) => setValues({ ...values, [field.key]: event.target.value })}
+            />
+          </div>
+        ))}
+        <p className="text-xs text-muted-foreground sm:col-span-2">The total of all panels, e.g. 10 × 550 W = 5500 W.</p>
+      </fieldset>
+      {invalid ? <p className="text-sm text-destructive">Enter a number from 1 to 100,000 watts.</p> : null}
+      {error ? <p className="text-sm text-destructive">{error}</p> : null}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <BackButton onClick={onBack} />
+        <Button type="button" variant="ghost" disabled={busy} onClick={() => onNext(false)}>
+          Skip
+        </Button>
+        <Button type="submit" disabled={busy || invalid || empty}>
+          {busy ? <Loader2 className="animate-spin" /> : null} Continue
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 function SummaryRow({ done, children }: { done: boolean; children: ReactNode }) {
   const Icon = done ? CircleCheck : CircleDashed;
   return (
@@ -163,6 +268,7 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
   const [provider, setProvider] = useState<Provider | null>(null);
   const [step, setStep] = useState<Step>("provider");
   const [inverters, setInverters] = useState<WatchPowerDevice[]>([]);
+  const [panelsSaved, setPanelsSaved] = useState(false);
   const steps = STEPS[provider ?? "watchpower"];
   const saved = settings.data;
 
@@ -221,7 +327,7 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
               onBack={() => setStep("provider")}
               onConnected={(devices) => {
                 setInverters(devices);
-                setStep("done");
+                setStep("location");
               }}
             />
           </StepCard>
@@ -238,14 +344,38 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
           </StepCard>
         ) : null}
 
-        {step === "location" ? (
-          <StepCard title="Where is the house?" description="For sunrise, sunset and the weather forecast the automation plans with.">
-            <LocationForm required submitLabel="Continue" onSaved={() => setStep("ai")}>
+        {step === "location" && provider ? (
+          <StepCard
+            title="Where is the house?"
+            description={
+              provider === "watchpower"
+                ? "For sunrise, sunset and the weather forecast behind the sun curve."
+                : "For sunrise, sunset and the weather forecast behind the sun curve and the automation's plans."
+            }
+          >
+            <LocationForm required showTimeZone={provider === "solar_of_things"} submitLabel="Continue" onSaved={() => setStep("panels")}>
               <BackButton onClick={() => setStep("sign_in")} />
-              <Button variant="ghost" onClick={() => setStep("ai")}>
+              <Button variant="ghost" onClick={() => setStep("panels")}>
                 Skip
               </Button>
             </LocationForm>
+          </StepCard>
+        ) : null}
+
+        {step === "panels" && provider ? (
+          <StepCard
+            title="How big are the solar panels?"
+            description="Solar Hub uses this to work out how much sun to expect. You can change it later."
+          >
+            <PanelsForm
+              provider={provider}
+              inverters={inverters}
+              onBack={() => setStep("location")}
+              onNext={(saved) => {
+                if (saved) setPanelsSaved(true);
+                setStep(provider === "solar_of_things" ? "ai" : "done");
+              }}
+            />
           </StepCard>
         ) : null}
 
@@ -255,7 +385,7 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
             description="The automation asks an AI to check its plans. The dashboard works without these; you can add them later in Settings."
           >
             <AiKeysForm submitLabel="Continue" onSaved={() => setStep("done")}>
-              <BackButton onClick={() => setStep("location")} />
+              <BackButton onClick={() => setStep("panels")} />
               <Button variant="ghost" onClick={() => setStep("done")}>
                 Skip
               </Button>
@@ -274,12 +404,21 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
                       {device.alias || device.sn} · {device.status_name}
                     </SummaryRow>
                   ))}
+                  <SummaryRow done={saved?.latitude != null}>
+                    {saved?.latitude != null ? "Location set" : "No location yet. The sun curve needs it."}
+                  </SummaryRow>
+                  <SummaryRow done={panelsSaved}>
+                    {panelsSaved ? "Panel size saved" : "No panel size yet. The sun curve needs it."}
+                  </SummaryRow>
                 </ul>
               ) : (
                 <ul className="space-y-2">
                   <SummaryRow done>Connected to Solar of Things</SummaryRow>
                   <SummaryRow done={saved?.latitude != null}>
                     {saved?.latitude != null ? "Location set" : "No location yet. The automation needs it."}
+                  </SummaryRow>
+                  <SummaryRow done={panelsSaved}>
+                    {panelsSaved ? "Panel size saved" : "No panel size yet. It can be added later on the Devices tab."}
                   </SummaryRow>
                   <SummaryRow done={Boolean(saved?.has_groq_api_key || saved?.has_gemini_api_key)}>
                     {saved?.has_groq_api_key || saved?.has_gemini_api_key ? "AI key saved" : "No AI key yet. The automation needs one."}
