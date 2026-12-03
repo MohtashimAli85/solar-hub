@@ -3,8 +3,10 @@ use std::time::{Duration, Instant};
 
 use btleplug::api::{
     Central as _, CentralEvent, CentralState, CharPropFlags, Manager as _, Peripheral as _,
-    RetrievePeripheralsOptions, ScanFilter, WriteType,
+    ScanFilter, WriteType,
 };
+#[cfg(target_os = "macos")]
+use btleplug::api::RetrievePeripheralsOptions;
 use btleplug::platform::{Adapter, Manager, Peripheral, PeripheralId};
 use futures_util::TryFutureExt as _;
 use futures_util::StreamExt as _;
@@ -671,7 +673,7 @@ pub async fn reconnect_saved(state: &BatteryState, app: &AppHandle) -> Result<()
         }
     }
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "macos")]
     if let Ok(saved_uuid) = saved.id.parse::<uuid::Uuid>() {
         let central = get_central(state).await?;
         let retrieved = central
