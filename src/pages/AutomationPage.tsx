@@ -8,9 +8,6 @@ import { RoutineCard } from "@/components/automation/RoutineCard";
 import { Skeleton } from "@/components/automation/shared";
 import { TodayCard } from "@/components/automation/TodayCard";
 import { TonightCard } from "@/components/automation/TonightCard";
-import { HotplateSettings, GeyserSettings, ScooterSettings } from "@/components/automation/LoadsSettings";
-import { AppliancesCard } from "@/components/automation/AppliancesCard";
-import { WaterTankSettings } from "@/components/automation/WaterTankSettings";
 import { WeatherCard } from "@/components/automation/WeatherCard";
 import { useAutomation } from "@/hooks/useAutomation";
 
@@ -99,35 +96,9 @@ export function AutomationPage({ onOpenSettings }: { onOpenSettings: () => void 
             onTestNotification={() => automation.testNotification.mutate()}
           />
 
-          <WaterTankSettings
-            config={config}
-            saving={automation.saveConfig.isPending}
-            onSave={(next) => automation.saveConfig.mutate(next)}
-          />
-
-          <GeyserSettings
-            config={config}
-            saving={automation.saveConfig.isPending}
-            onSave={(next) => automation.saveConfig.mutate(next)}
-          />
-
-          <HotplateSettings
-            config={config}
-            saving={automation.saveConfig.isPending}
-            onSave={(next) => automation.saveConfig.mutate(next)}
-          />
-
-          <ScooterSettings
-            config={config}
-            saving={automation.saveConfig.isPending}
-            onSave={(next) => automation.saveConfig.mutate(next)}
-          />
-
-          <AppliancesCard
-            appliances={automation.status?.loads.appliances ?? []}
-            pending={automation.applianceForget.isPending}
-            onForget={(name) => automation.applianceForget.mutate(name)}
-          />
+          <p className="text-sm text-muted-foreground">
+            The geyser, water motor, scooter, hotplate and other appliances are set up on the Devices tab.
+          </p>
         </>
       )}
     </div>

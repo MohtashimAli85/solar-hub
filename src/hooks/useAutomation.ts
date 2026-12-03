@@ -14,7 +14,6 @@ import {
   markGeyserDone,
   switchGeyser,
   nameLoad,
-  forgetAppliance,
   markWaterDone,
   openRecordsFolder,
   readScooterNow,
@@ -83,6 +82,7 @@ export function useAutomation({ withInsights = false, decisionLimit = 0 } = {}) 
       queryClient.setQueryData(STATUS_KEY, (previous: AutomationStatus | undefined) =>
         previous ? { ...previous, enabled: config.enabled, dry_run: config.dry_run } : previous,
       );
+      void queryClient.invalidateQueries({ queryKey: ["household"] });
     },
   });
 
@@ -143,10 +143,6 @@ export function useAutomation({ withInsights = false, decisionLimit = 0 } = {}) 
     mutationFn: nameLoad,
     onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
   });
-  const applianceForget = useMutation({
-    mutationFn: forgetAppliance,
-    onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
-  });
   const hotplateFinish = useMutation({
     mutationFn: hotplateDone,
     onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
@@ -181,7 +177,6 @@ export function useAutomation({ withInsights = false, decisionLimit = 0 } = {}) 
     questionAnswer,
     loadEdit,
     loadName,
-    applianceForget,
     hotplateFinish,
     hotplateSkip,
   };

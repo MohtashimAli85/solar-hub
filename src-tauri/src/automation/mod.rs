@@ -241,6 +241,11 @@ impl AutomationState {
         mut config: AutomationConfig,
     ) -> Result<AutomationConfig, String> {
         config.clamp_for_ui();
+        let (household, ()) = crate::storage::update_household(app, |household| {
+            household.absorb(&config);
+            Ok(())
+        })?;
+        let config = household.apply(config);
         *self.config.lock().await = config.clone();
         crate::storage::save_automation_config(app, &config)?;
         self.set_status(|status| {

@@ -17,7 +17,8 @@ they are read-only and get their own dashboard (see
 | **Dashboard** | Battery %, charge/discharge rate with a readable time estimate ("15% in ~8 min · around 6:15 AM", "Full in ~2 h 50 min"), solar, house load, grid status, output-source and smart-load controls, a summary of what the automation is doing, the solar loads (water tank, geyser, scooter: what to switch on or off now), and electricity units taken from the grid, per meter. |
 | **Battery** | Pack health, cell voltages and balance, temperatures, protection flags and short trend charts from the BMS. |
 | **Inverter** | Live power flows (solar in, house load, grid), output source, device summary, advanced charger/cutoff settings and every raw field from the cloud. |
-| **Automation** | Tonight's plan and battery projection, the day rule, the household routine it has learned, the weather outlook, recent outages, a log of every decision and why, the CSV records folder, and all automation settings, including the water tank, geyser (and its ESP32 remote) and scooter. |
+| **Automation** | Tonight's plan and battery projection, the day rule, the household routine it has learned, the weather outlook, recent outages, a log of every decision and why, the CSV records folder, and the automation's own settings (night start, floors, smart load, oven boost). |
+| **Devices** | Everything in the house the app knows about: the inverter and battery (size, PV array, capacity), the loads it plans (geyser and its ESP32 remote, water motor, scooter, hotplate) and other appliances (kettle, iron…). Add, edit, switch off or remove each one. |
 | **Settings** | Solar cloud account, location, the Groq and Gemini API keys (both needed; Groq is tried first), and the WatchPower login. |
 
 The **Device** picker at the top of every page switches between the home
@@ -53,9 +54,11 @@ Then, in the app:
    inverter logins, location and AI keys.
 2. **Battery** → scan for the BMS and connect. The app reconnects to it
    automatically afterwards.
-3. **Automation** → turn it on. It starts in **dry run**, so it only says what
+3. **Devices** → check the inverter and battery sizes, and add the loads you
+   have (geyser, water motor, scooter, hotplate) and any other appliances.
+4. **Automation** → turn it on. It starts in **dry run**, so it only says what
    it *would* do.
-4. *(Optional)* **Settings → WatchPower** → enter the WatchPower app's
+5. *(Optional)* **Settings → WatchPower** → enter the WatchPower app's
    username and password, press **Check login** to see your inverters, then
    **Save** and pick one from **Device** at the top of the page.
 
@@ -87,6 +90,27 @@ read actions, so it never changes an inverter setting. Things to know:
 - The username is in `watchpower.json` in the app's data folder; the password
   is in the keychain. A Mac with no Solar of Things login opens straight on its
   first WatchPower inverter.
+
+## Devices
+
+The **Devices** tab is the one list of what's in the house. It's saved in
+`household.json` in the app's data folder, and the automation reads every
+household fact from it (inverter size, PV array, battery capacity, each load's
+power, hours and rules, the ESP32 address, the scooter's Bluetooth name).
+
+- **Add** a geyser, water motor, scooter or hotplate (one of each for now), or
+  any number of other appliances with their power and how long they run.
+- **Edit** a load by opening its card. The fields are the same as before;
+  they just live here now.
+- **Switch off** a load to have the app leave it alone without losing its
+  settings, or **remove** it.
+- Naming a load from the dashboard while it's on still works, and adds it to
+  the appliances here; the app learns how long it runs.
+
+The first time a version with this tab starts, it builds the list from the
+settings already saved, so an existing install keeps working exactly as before.
+A new install starts with just the inverter and battery. The dev app offers to
+**copy the devices** from the installed Solar Hub; it only reads them.
 
 ## Output modes
 
@@ -691,6 +715,9 @@ src-tauri/src/          Rust backend
   inverter/             Solar cloud client (live state, settings, history), grid
                         detection; watchpower.rs (read-only WatchPower client)
                         and sources.rs (the source/device list)
+  household.rs          the device list (Devices tab) and how it maps onto the
+                        automation settings; household/commands.rs adds, edits
+                        and removes devices
   energy/               electricity units: history → units per day and meter,
                         bill periods, energy CSV
   battery/              BLE / JBD BMS connection and parsing

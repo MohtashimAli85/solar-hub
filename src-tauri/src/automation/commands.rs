@@ -123,19 +123,10 @@ pub async fn answer_loads_question(state: State<'_, AutomationState>, yes: bool)
     Ok(state.status().await)
 }
 
-const LOAD_NAMES: [&str; 6] = ["water", "motor", "geyser", "hotplate", "scooter", "charger"];
-
 /// The family saying what the load that's on now really is.
 #[tauri::command]
 pub async fn name_load(state: State<'_, AutomationState>, name: String) -> Result<AutomationStatus, String> {
-    let name = name.trim().to_string();
-    if name.is_empty() || name.chars().count() > 40 {
-        return Err("Give it a short name, like kettle or iron.".into());
-    }
-    let lower = name.to_lowercase();
-    if LOAD_NAMES.iter().any(|load| lower.contains(load)) {
-        return Err("That's one of the loads the app plans: set it from that load's menu instead.".into());
-    }
+    let name = crate::household::check_appliance_name(&name)?;
     state.load_namings.lock().await.push(name);
     state.loads_touched();
     Ok(state.status().await)

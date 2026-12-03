@@ -12,9 +12,8 @@ import { hourLabel, SectionTitle } from "./shared";
 type NumericKey =
   | "check_interval_minutes"
   | "min_soc_percent"
-  | "capacity_ah"
+  | "day_low_soc"
   | "sunrise_buffer_hours"
-  | "pv_array_watts"
   | "oven_boost_amps"
   | "smart_load_drain_amps"
   | "smart_load_drain_minutes";
@@ -24,9 +23,8 @@ type Tuning = Pick<AutomationConfig, TuningKey>;
 const RANGES: Record<NumericKey, { min: number; max: number }> = {
   check_interval_minutes: { min: 1, max: 240 },
   min_soc_percent: { min: 0, max: 100 },
-  capacity_ah: { min: 1, max: 10_000 },
+  day_low_soc: { min: 0, max: 100 },
   sunrise_buffer_hours: { min: 0, max: 6 },
-  pv_array_watts: { min: 0, max: 100_000 },
   oven_boost_amps: { min: 0, max: 300 },
   smart_load_drain_amps: { min: 0, max: 300 },
   smart_load_drain_minutes: { min: 1, max: 60 },
@@ -45,9 +43,8 @@ function pickTuning(config: AutomationConfig): Tuning {
   return {
     check_interval_minutes: config.check_interval_minutes,
     min_soc_percent: config.min_soc_percent,
-    capacity_ah: config.capacity_ah,
+    day_low_soc: config.day_low_soc,
     sunrise_buffer_hours: config.sunrise_buffer_hours,
-    pv_array_watts: config.pv_array_watts,
     oven_boost_amps: config.oven_boost_amps,
     smart_load_drain_amps: config.smart_load_drain_amps,
     smart_load_drain_minutes: config.smart_load_drain_minutes,
@@ -102,7 +99,7 @@ export function AutomationSettingsForm({ config, saving, testing, onSave, onTest
   const errors = Object.fromEntries(
     (Object.keys(RANGES) as NumericKey[]).map((key) => [key, fieldError(key, form[key])]),
   ) as Record<NumericKey, string | null>;
-  const hasErrors = Object.values(errors).some(Boolean);
+  const hasErrors = Object.values(errors).some(Boolean) || form.day_low_soc < form.min_soc_percent;
   const dirty = draft != null && JSON.stringify(draft) !== JSON.stringify(saved);
 
   const save = () => {
@@ -120,7 +117,7 @@ export function AutomationSettingsForm({ config, saving, testing, onSave, onTest
           aria-expanded={open}
           className="flex w-full items-center justify-between gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md"
         >
-          <SectionTitle eyebrow="Tuning" title="When nights start, the floor and your battery" />
+          <SectionTitle eyebrow="Tuning" title="When nights start and how low the battery may go" />
           <ChevronDown className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")} />
         </button>
       </CardHeader>
@@ -163,20 +160,12 @@ export function AutomationSettingsForm({ config, saving, testing, onSave, onTest
               onChange={(value) => set("min_soc_percent", value)}
             />
             <NumberField
-              id="pv-array"
-              label="PV array (W)"
-              help="Panel size, for sharper sun projections. 0 = use the charge current instead."
-              value={form.pv_array_watts}
-              error={errors.pv_array_watts}
-              onChange={(value) => set("pv_array_watts", value)}
-            />
-            <NumberField
-              id="capacity"
-              label="Fallback capacity (Ah)"
-              help="Only used when the battery (BMS) isn't connected."
-              value={form.capacity_ah}
-              error={errors.capacity_ah}
-              onChange={(value) => set("capacity_ah", value)}
+              id="day-low-soc"
+              label="Lowest battery in the day (%)"
+              help="For the hotplate, geyser and scooter: the battery may go this low in the day only if the afternoon sun fills it again. Not below the floor."
+              value={form.day_low_soc}
+              error={errors.day_low_soc ?? (form.day_low_soc < form.min_soc_percent ? "Not below the floor" : null)}
+              onChange={(value) => set("day_low_soc", value)}
             />
             <NumberField
               id="oven-boost"

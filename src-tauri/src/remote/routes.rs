@@ -30,6 +30,7 @@ const DESKTOP_ONLY: &[&str] = &[
     "get_remote_status",
     "set_remote_enabled",
     "regenerate_remote_pin",
+    "copy_production_devices",
 ];
 
 #[derive(Clone)]
@@ -204,6 +205,23 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "edit_load" => to_json(auto::edit_load(app.clone(), app.state(), arg(args, "edit")?).await),
         "name_load" => to_json(auto::name_load(app.state(), arg(args, "name")?).await),
         "forget_appliance" => to_json(auto::forget_appliance(app.clone(), app.state(), arg(args, "name")?).await),
+        "get_household" => to_json(crate::household::commands::get_household(app.clone()).await),
+        "add_device" => to_json(
+            crate::household::commands::add_device(
+                app.clone(),
+                app.state(),
+                arg(args, "kind")?,
+                arg(args, "name")?,
+                arg(args, "appliance")?,
+            )
+            .await,
+        ),
+        "update_device" => {
+            to_json(crate::household::commands::update_device(app.clone(), app.state(), arg(args, "device")?).await)
+        }
+        "remove_device" => {
+            to_json(crate::household::commands::remove_device(app.clone(), app.state(), arg(args, "id")?).await)
+        }
         "answer_loads_question" => to_json(auto::answer_loads_question(app.state(), arg(args, "yes")?).await),
         "hotplate_done" => to_json(auto::hotplate_done(app.state()).await),
         "skip_hotplate_today" => to_json(auto::skip_hotplate_today(app.clone(), app.state()).await),

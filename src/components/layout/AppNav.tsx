@@ -1,16 +1,17 @@
-import { Battery, BrainCircuit, Gauge, Moon, Settings, Sun } from "lucide-react";
+import { Battery, BrainCircuit, Gauge, Moon, Plug, Settings, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Theme } from "@/hooks/useTheme";
 import { cn } from "@/lib/utils";
 import { SolarHubMark } from "./SolarHubMark";
 
-export type Tab = "dashboard" | "battery" | "inverter" | "automation" | "settings";
+export type Tab = "dashboard" | "battery" | "inverter" | "automation" | "devices" | "settings";
 
 export const TABS: { id: Tab; label: string; icon: typeof Gauge }[] = [
   { id: "dashboard", label: "Dashboard", icon: Gauge },
   { id: "battery", label: "Battery", icon: Battery },
   { id: "inverter", label: "Inverter", icon: Sun },
   { id: "automation", label: "Automation", icon: BrainCircuit },
+  { id: "devices", label: "Devices", icon: Plug },
   { id: "settings", label: "Settings", icon: Settings },
 ];
 

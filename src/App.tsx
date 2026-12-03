@@ -17,6 +17,7 @@ import { SetupPrompt, SetupWizard } from "@/components/setup/SetupWizard";
 const AutomationPage = lazy(() => import("@/pages/AutomationPage").then((m) => ({ default: m.AutomationPage })));
 const BatteryPage = lazy(() => import("@/pages/BatteryPage").then((m) => ({ default: m.BatteryPage })));
 const InverterPage = lazy(() => import("@/pages/InverterPage").then((m) => ({ default: m.InverterPage })));
+const DevicesPage = lazy(() => import("@/pages/DevicesPage").then((m) => ({ default: m.DevicesPage })));
 const SettingsPage = lazy(() => import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage })));
 const WatchPowerDashboardPage = lazy(() =>
   import("@/pages/WatchPowerDashboardPage").then((m) => ({ default: m.WatchPowerDashboardPage })),
@@ -141,6 +142,7 @@ function Shell() {
                   {page === "battery" ? <BatteryPage /> : null}
                   {page === "inverter" ? <InverterPage /> : null}
                   {page === "automation" ? <AutomationPage onOpenSettings={() => setTab("settings")} /> : null}
+                  {page === "devices" ? <DevicesPage /> : null}
                   {page === "settings" ? <SettingsPage /> : null}
                 </>
               )}
