@@ -578,6 +578,19 @@ started by hand from the Actions tab. Download the `.exe` from the run's
    press **More info → Run anyway**. This is needed once.
 2. In the setup, pick **WatchPower** and sign in.
 
+**Ubuntu.** The same pushes also build Linux packages on GitHub Actions
+([`.github/workflows/linux.yml`](.github/workflows/linux.yml)): a `.deb` and an
+`.AppImage`, for Ubuntu 22.04 or newer. Download them from the run's
+**Artifacts**. On the PC, either:
+
+- `sudo apt install ./Solar.Hub.Dev_0.1.0_amd64.deb` (use the downloaded
+  file's name), then open **Solar Hub Dev** from the apps menu, or
+- `chmod +x` the `.AppImage` and run it. Ubuntu 22.04 and later may first need
+  `sudo apt install libfuse2`.
+
+In the setup, pick **WatchPower** and sign in. The password goes to the
+desktop's keyring (GNOME Keyring on Ubuntu).
+
 **Mac.** Send the `.dmg` from `pnpm release:dev` or `pnpm release:prod`. On
 the other Mac:
 
@@ -593,7 +606,7 @@ Limits of a shared build:
   `rustup target add x86_64-apple-darwin` once and build with
   `pnpm release:dev --target universal-apple-darwin`.
 - Passwords go to the system's password store: Keychain on a Mac, Credential
-  Manager on Windows.
+  Manager on Windows, the keyring (Secret Service) on Linux.
 - The AI automation needs this repo's `agent/` folder and Node, so it only
   works on the Mac that built the app. The WatchPower dashboard doesn't need
   it.
