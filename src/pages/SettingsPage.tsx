@@ -2,6 +2,7 @@ import { PhoneAccessCard } from "@/components/settings/PhoneAccessCard";
 import { PhoneLinkCard } from "@/components/settings/PhoneLinkCard";
 import { RemindersCard } from "@/components/settings/RemindersCard";
 import { ExtraGroqKeys } from "@/components/settings/ExtraGroqKeys";
+import { WatchPowerAccountCard } from "@/components/settings/WatchPowerAccountCard";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label, Select } from "@/components/ui/input";
@@ -190,6 +191,8 @@ export function SettingsPage() {
           {error ? <p className="text-sm text-destructive">{error}</p> : null}
         </CardContent>
       </Card>
+
+      <WatchPowerAccountCard />
 
       <RemindersCard />
       {isDesktop ? <PhoneAccessCard /> : null}

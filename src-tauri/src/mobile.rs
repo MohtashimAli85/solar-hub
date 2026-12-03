@@ -8,9 +8,11 @@ use tauri::{AppHandle, State};
 use crate::battery::manager::{disconnect_device, spawn_reconnect_loop};
 use crate::battery::BatteryState;
 use crate::inverter::client::SolarCredentials;
+use crate::inverter::watchpower::{WatchPowerClient, WatchPowerCredentials};
 use crate::inverter::InverterState;
 use crate::storage::{
-    load_saved_ble_device, save_app_settings, save_saved_ble_device, save_solar_password, AppSettings, SavedBleDevice,
+    load_saved_ble_device, save_app_settings, save_saved_ble_device, save_solar_password, save_watchpower_password,
+    save_watchpower_user, AppSettings, SavedBleDevice,
 };
 
 const MAC_PORT: u16 = 8787;
@@ -75,6 +77,10 @@ pub async fn find_mac(preferred: Option<String>) -> Result<Option<String>, Strin
 pub struct PhoneSetup {
     settings: AppSettings,
     password: String,
+    #[serde(default)]
+    watchpower_user: String,
+    #[serde(default)]
+    watchpower_password: String,
     bms_name: Option<String>,
 }
 
@@ -82,12 +88,21 @@ pub struct PhoneSetup {
 pub async fn import_mac_setup(
     app: AppHandle,
     inverter: State<'_, InverterState>,
+    watchpower: State<'_, WatchPowerClient>,
     setup: PhoneSetup,
 ) -> Result<(), String> {
     save_app_settings(&app, &setup.settings)?;
     if !setup.password.is_empty() {
         save_solar_password(&setup.password)?;
     }
+    save_watchpower_user(&app, &setup.watchpower_user)?;
+    save_watchpower_password(&setup.watchpower_password)?;
+    watchpower
+        .set_credentials(WatchPowerCredentials {
+            user: setup.watchpower_user,
+            password: setup.watchpower_password,
+        })
+        .await;
     inverter
         .solar_client()
         .set_credentials(SolarCredentials {

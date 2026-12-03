@@ -1,6 +1,7 @@
 use automation::AutomationState;
 use battery::BatteryState;
 use inverter::client::{SolarClient, SolarCredentials};
+use inverter::watchpower::{WatchPowerClient, WatchPowerCredentials};
 use inverter::InverterState;
 use state::AppState;
 use tauri::Manager;
@@ -92,6 +93,7 @@ pub fn run() {
             }
             let battery = BatteryState::new();
             app.manage(InverterState::new(solar_client(&handle)));
+            app.manage(WatchPowerClient::new(WatchPowerCredentials::default()));
             app.manage(battery.clone());
             battery::manager::spawn_disconnect_watcher(battery, handle);
             Ok(())
@@ -119,6 +121,9 @@ pub fn run() {
             inverter::commands::set_max_utility_charge_current,
             inverter::commands::get_device_details,
             inverter::commands::get_solar_settings,
+            inverter::sources::get_sources,
+            inverter::sources::get_watchpower_reading,
+            inverter::sources::get_watchpower_account,
             mobile::find_mac,
             mobile::import_mac_setup,
             mobile::set_direct_mode,
@@ -157,6 +162,7 @@ pub fn run() {
             let scooter = scooter::ScooterState::new();
 
             app.manage(inverter.clone());
+            app.manage(WatchPowerClient::new(WatchPowerCredentials::default()));
             app.manage(battery.clone());
             app.manage(automation.clone());
             app.manage(notifier.clone());
@@ -208,6 +214,11 @@ pub fn run() {
             inverter::commands::get_device_details,
             inverter::commands::get_solar_settings,
             inverter::commands::update_solar_settings,
+            inverter::sources::get_sources,
+            inverter::sources::get_watchpower_reading,
+            inverter::sources::get_watchpower_account,
+            inverter::sources::save_watchpower_account,
+            inverter::sources::find_watchpower_devices,
             inverter::commands::extra_groq_key_count,
             inverter::commands::add_extra_groq_key,
             inverter::commands::remove_extra_groq_key,

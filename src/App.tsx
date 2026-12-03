@@ -3,7 +3,9 @@ import { Loader2 } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { useTheme } from "@/hooks/useTheme";
-import { BottomNav, MobileHeader, NavRail, Sidebar, type Tab } from "@/components/layout/AppNav";
+import { BottomNav, MobileHeader, NavRail, Sidebar, TABS, WATCHPOWER_TABS, type Tab } from "@/components/layout/AppNav";
+import { DeviceSwitcher } from "@/components/layout/DeviceSwitcher";
+import { useActiveDevice } from "@/hooks/useActiveDevice";
 import { DecisionBanner, LinkBanner } from "@/components/remote/LinkBanner";
 import { NowToasts } from "@/components/dashboard/NowStrip";
 import { PairScreen } from "@/components/remote/PairScreen";
@@ -14,6 +16,9 @@ const AutomationPage = lazy(() => import("@/pages/AutomationPage").then((m) => (
 const BatteryPage = lazy(() => import("@/pages/BatteryPage").then((m) => ({ default: m.BatteryPage })));
 const InverterPage = lazy(() => import("@/pages/InverterPage").then((m) => ({ default: m.InverterPage })));
 const SettingsPage = lazy(() => import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage })));
+const WatchPowerDashboardPage = lazy(() =>
+  import("@/pages/WatchPowerDashboardPage").then((m) => ({ default: m.WatchPowerDashboardPage })),
+);
 
 function PageFallback() {
   return <div className="h-40 animate-pulse rounded-xl border border-border bg-card motion-reduce:animate-none" />;
@@ -30,6 +35,10 @@ function Shell() {
   const [paired, setPaired] = useState(() => isDesktop || hasPhoneToken());
   const [refreshing, setRefreshing] = useState(false);
   const { theme, toggleTheme } = useTheme();
+  const active = useActiveDevice();
+  const watchpower = active.source === "watchpower" ? active : null;
+  const tabs = watchpower ? WATCHPOWER_TABS : TABS;
+  const page = tabs.some(({ id }) => id === tab) ? tab : "dashboard";
 
   useEffect(() => {
     if (isDesktop) return;
@@ -92,25 +101,36 @@ function Shell() {
         </Badge>
       ) : null}
       {isAndroidApp ? <DecisionBanner /> : null}
-      <Sidebar tab={tab} onSelect={setTab} theme={theme} onToggleTheme={toggleTheme} />
-      <NavRail tab={tab} onSelect={setTab} theme={theme} onToggleTheme={toggleTheme} />
+      <Sidebar tab={page} tabs={tabs} onSelect={setTab} theme={theme} onToggleTheme={toggleTheme} />
+      <NavRail tab={page} tabs={tabs} onSelect={setTab} theme={theme} onToggleTheme={toggleTheme} />
 
       <div className="flex min-w-0 flex-1 flex-col">
         <MobileHeader theme={theme} onToggleTheme={toggleTheme} />
         <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto p-4 md:p-5 lg:p-6">
           <div className="mx-auto w-full max-w-[1600px]">
             {isAndroidApp ? <LinkBanner /> : null}
+            <DeviceSwitcher />
             <Suspense fallback={<PageFallback />}>
-              {tab === "dashboard" ? <DashboardPage onOpenAutomation={() => setTab("automation")} /> : null}
-              {tab === "battery" ? <BatteryPage /> : null}
-              {tab === "inverter" ? <InverterPage /> : null}
-              {tab === "automation" ? <AutomationPage onOpenSettings={() => setTab("settings")} /> : null}
-              {tab === "settings" ? <SettingsPage /> : null}
+              {watchpower ? (
+                page === "settings" ? (
+                  <SettingsPage />
+                ) : (
+                  <WatchPowerDashboardPage key={watchpower.id} sn={watchpower.id} name={watchpower.name} />
+                )
+              ) : (
+                <>
+                  {page === "dashboard" ? <DashboardPage onOpenAutomation={() => setTab("automation")} /> : null}
+                  {page === "battery" ? <BatteryPage /> : null}
+                  {page === "inverter" ? <InverterPage /> : null}
+                  {page === "automation" ? <AutomationPage onOpenSettings={() => setTab("settings")} /> : null}
+                  {page === "settings" ? <SettingsPage /> : null}
+                </>
+              )}
             </Suspense>
           </div>
         </main>
-        <BottomNav tab={tab} onSelect={setTab} />
-        <NowToasts />
+        <BottomNav tab={page} tabs={tabs} onSelect={setTab} />
+        {watchpower ? null : <NowToasts />}
       </div>
     </div>
   );
