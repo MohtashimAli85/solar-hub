@@ -94,10 +94,32 @@ pub fn run() {
                 storage::init_secrets_file(dir.join("secrets.json"));
             }
             let battery = BatteryState::new();
-            app.manage(InverterState::new(solar_client(&handle)));
+            let client = solar_client(&handle);
+            let records_root = handle
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir())
+                .join("records");
+            let history = automation::history::HistoryStore::new(records_root);
+            let energy = energy::EnergyState::new(load_energy_config(&handle), history.clone());
+            let watchpower_energy = energy::watchpower::WatchPowerEnergy::new(&handle, history.root().to_path_buf());
+            let automation = AutomationState::new(
+                storage::load_effective_automation_config(&handle),
+                history,
+                storage::load_saved_days(&handle),
+            );
+            app.manage(InverterState::new(client.clone()));
             app.manage(WatchPowerClient::new(WatchPowerCredentials::default()));
             app.manage(battery.clone());
-            battery::manager::spawn_disconnect_watcher(battery, handle);
+            app.manage(automation);
+            app.manage(energy.clone());
+            app.manage(watchpower_energy.clone());
+            app.manage(site::SiteWeather::new());
+            app.manage(inverter::watchpower_history::WatchPowerHistory::new());
+            inverter::sources::spawn_watchpower_recorder(handle.clone());
+            battery::manager::spawn_disconnect_watcher(battery, handle.clone());
+            energy::runner::spawn(energy, client, handle.clone());
+            energy::watchpower::spawn(watchpower_energy, handle);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -123,9 +145,32 @@ pub fn run() {
             inverter::commands::set_max_utility_charge_current,
             inverter::commands::get_device_details,
             inverter::commands::get_solar_settings,
+            inverter::commands::update_solar_settings,
             inverter::sources::get_sources,
             inverter::sources::get_watchpower_reading,
             inverter::sources::get_watchpower_account,
+            inverter::sources::save_watchpower_account,
+            inverter::sources::set_watchpower_panel_watts,
+            inverter::sources::get_watchpower_outlook,
+            inverter::sources::get_watchpower_sun_loads,
+            inverter::sources::get_watchpower_appliances,
+            inverter::sources::add_watchpower_appliance,
+            inverter::sources::update_watchpower_appliance,
+            inverter::sources::remove_watchpower_appliance,
+            inverter::sources::find_watchpower_devices,
+            automation::commands::get_automation_config,
+            automation::commands::update_automation_config,
+            energy::commands::get_energy_summary,
+            energy::commands::set_bill_reading,
+            energy::commands::set_active_meter,
+            energy::commands::set_standby_watts,
+            energy::commands::assign_meter_range,
+            energy::commands::remove_meter_assignment,
+            energy::commands::save_meter_readings,
+            energy::commands::remove_meter_reading,
+            energy::commands::save_last_bill_units,
+            energy::commands::set_bill_rates,
+            energy::commands::set_meters,
             mobile::find_mac,
             mobile::import_mac_setup,
             mobile::set_direct_mode,
