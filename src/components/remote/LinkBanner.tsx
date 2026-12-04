@@ -18,6 +18,7 @@ function sinceLabel(iso: string | null) {
 export function LinkBanner() {
   const link = useLink();
 
+  if (link.mode === "local") return null;
   if (link.mode === "starting") {
     return (
       <div className="mb-4">

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { PairScreen } from "@/components/remote/PairScreen";
 import { PhoneAccessCard } from "@/components/settings/PhoneAccessCard";
 import { PhoneLinkCard } from "@/components/settings/PhoneLinkCard";
 import { RemindersCard } from "@/components/settings/RemindersCard";
@@ -7,6 +8,7 @@ import { WatchPowerAccountCard } from "@/components/settings/WatchPowerAccountCa
 import { SectionTitle } from "@/components/automation/shared";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useLink } from "@/hooks/useLink";
 import { useSources } from "@/hooks/useSources";
 import { isAndroidApp, isDesktop } from "@/lib/transport";
 
@@ -24,6 +26,8 @@ function SettingsCard({ title, description, children }: { title: string; descrip
 
 export function SettingsPage() {
   const [showSolar, setShowSolar] = useState(false);
+  const [pairing, setPairing] = useState(false);
+  const onItsOwn = useLink().mode === "local";
   const sources = useSources();
   const solarSource = sources.data?.find((source) => source.kind === "solar_of_things");
   const watchpowerSource = sources.data?.find((source) => source.kind === "watchpower");
@@ -52,6 +56,21 @@ export function SettingsPage() {
         <SolarOfThingsForm />
       </SettingsCard>
     );
+
+  if (pairing) {
+    return <PairScreen onPaired={() => setPairing(false)} onCancel={() => setPairing(false)} />;
+  }
+
+  const computerCard = (
+    <SettingsCard
+      title="Your computer"
+      description="Connect to Solar Hub on your computer to see its automation."
+    >
+      <Button variant="outline" onClick={() => setPairing(true)}>
+        Connect to your computer
+      </Button>
+    </SettingsCard>
+  );
 
   return (
     <div className="space-y-8">
@@ -87,7 +106,14 @@ export function SettingsPage() {
         </SettingsCard>
       </section>
 
-      {watchpowerOnly ? null : (
+      {onItsOwn ? (
+        <section className="space-y-4">
+          <SectionTitle eyebrow="App" title="Your computer" />
+          {computerCard}
+        </section>
+      ) : null}
+
+      {watchpowerOnly || onItsOwn ? null : (
         <>
           <section className="space-y-4">
             <SectionTitle eyebrow="Automation" title="What the automation plans with" />
@@ -107,7 +133,7 @@ export function SettingsPage() {
           </section>
         </>
       )}
-      {watchpowerOnly && isAndroidApp ? <PhoneLinkCard /> : null}
+      {watchpowerOnly && isAndroidApp && !onItsOwn ? <PhoneLinkCard /> : null}
     </div>
   );
 }

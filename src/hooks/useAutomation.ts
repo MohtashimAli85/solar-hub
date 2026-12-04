@@ -31,7 +31,7 @@ const DECISIONS_KEY = ["automation", "decisions"] as const;
 
 const CHECK_TIMEOUT_MS = 90_000;
 
-export function useAutomation({ withInsights = false, decisionLimit = 0 } = {}) {
+export function useAutomation({ withInsights = false, decisionLimit = 0, enabled = true } = {}) {
   const queryClient = useQueryClient();
   const [checkRequestedAt, setCheckRequestedAt] = useState<number | null>(null);
   const [lastStatusEventAt, setLastStatusEventAt] = useState(0);
@@ -41,6 +41,7 @@ export function useAutomation({ withInsights = false, decisionLimit = 0 } = {}) 
     queryKey: STATUS_KEY,
     queryFn: getAutomationStatus,
     refetchInterval: 10_000,
+    enabled,
   });
 
   const configQuery = useQuery({
@@ -52,17 +53,18 @@ export function useAutomation({ withInsights = false, decisionLimit = 0 } = {}) 
     queryKey: INSIGHTS_KEY,
     queryFn: getAutomationInsights,
     refetchInterval: 30_000,
-    enabled: withInsights,
+    enabled: enabled && withInsights,
   });
 
   const decisionsQuery = useQuery({
     queryKey: [...DECISIONS_KEY, decisionLimit],
     queryFn: () => getAutomationDecisions(decisionLimit),
     refetchInterval: 60_000,
-    enabled: decisionLimit > 0,
+    enabled: enabled && decisionLimit > 0,
   });
 
   useEffect(() => {
+    if (!enabled) return;
     let unlisten: UnlistenFn | undefined;
     listen<AutomationStatus>("automation://status", (event) => {
       setLastStatusEventAt(Date.now());
@@ -73,7 +75,7 @@ export function useAutomation({ withInsights = false, decisionLimit = 0 } = {}) 
       unlisten = fn;
     });
     return () => unlisten?.();
-  }, [queryClient]);
+  }, [queryClient, enabled]);
 
   const saveConfig = useMutation({
     mutationFn: (config: AutomationConfig) => updateAutomationConfig(config),

@@ -20,7 +20,7 @@ export function BatteryPage() {
   const [saved, setSaved] = useState<SavedBleDevice | null>(null);
   const history = useBatteryHistory(battery.snapshot);
   const link = useLink();
-  const canPickBattery = isDesktop || (isAndroidApp && link.mode === "direct");
+  const canPickBattery = isDesktop || (isAndroidApp && (link.mode === "direct" || link.mode === "local"));
 
   useEffect(() => {
     getSavedBmsDevice().then((device) => {

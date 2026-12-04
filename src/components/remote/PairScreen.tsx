@@ -11,7 +11,7 @@ function takePinFromUrl(): string | null {
   return match[1];
 }
 
-export function PairScreen({ onPaired }: { onPaired: () => void }) {
+export function PairScreen({ onPaired, onCancel }: { onPaired: () => void; onCancel?: () => void }) {
   const [pin, setPin] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -109,6 +109,11 @@ export function PairScreen({ onPaired }: { onPaired: () => void }) {
           <Button type="submit" variant="outline" className="w-full" disabled={searching || !address.trim()}>
             Use this address
           </Button>
+          {onCancel ? (
+            <Button type="button" variant="ghost" className="w-full" onClick={onCancel}>
+              Back
+            </Button>
+          ) : null}
         </form>
       </div>
     );
@@ -160,6 +165,11 @@ export function PairScreen({ onPaired }: { onPaired: () => void }) {
         <Button type="submit" className="w-full" size="lg" disabled={pending || pin.length !== 6}>
           {pending ? "Pairing…" : "Pair"}
         </Button>
+        {onCancel ? (
+          <Button type="button" variant="ghost" className="w-full" onClick={onCancel}>
+            Back
+          </Button>
+        ) : null}
       </form>
     </div>
   );

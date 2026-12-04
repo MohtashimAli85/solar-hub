@@ -108,7 +108,7 @@ pub fn run() {
                 history,
                 storage::load_saved_days(&handle),
             );
-            app.manage(InverterState::new(client.clone()));
+            app.manage(InverterState::new(client));
             app.manage(WatchPowerClient::new(WatchPowerCredentials::default()));
             app.manage(battery.clone());
             app.manage(automation);
@@ -116,10 +116,7 @@ pub fn run() {
             app.manage(watchpower_energy.clone());
             app.manage(site::SiteWeather::new());
             app.manage(inverter::watchpower_history::WatchPowerHistory::new());
-            inverter::sources::spawn_watchpower_recorder(handle.clone());
-            battery::manager::spawn_disconnect_watcher(battery, handle.clone());
-            energy::runner::spawn(energy, client, handle.clone());
-            energy::watchpower::spawn(watchpower_energy, handle);
+            battery::manager::spawn_disconnect_watcher(battery, handle);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -174,6 +171,7 @@ pub fn run() {
             mobile::find_mac,
             mobile::import_mac_setup,
             mobile::set_direct_mode,
+            mobile::start_local_services,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

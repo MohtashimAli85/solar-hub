@@ -47,7 +47,7 @@ const LOCAL_COMMANDS = new Set([
 
 type Handler = (event: { payload: unknown }) => void;
 
-export type Link = { mode: "mac" | "direct" | "starting"; offlineSince: string | null };
+export type Link = { mode: "mac" | "direct" | "starting" | "local"; offlineSince: string | null };
 
 const handlers = new Map<string, Set<Handler>>();
 const attached = new Set<string>();
@@ -58,7 +58,11 @@ let source: EventSource | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let probeTimer: ReturnType<typeof setTimeout> | undefined;
 let probeCount = 0;
-let link: Link = { mode: isAndroidApp ? "starting" : "mac", offlineSince: read(OFFLINE_KEY) };
+let localStarted = false;
+let link: Link = {
+  mode: isAndroidApp ? (hasPhoneToken() ? "starting" : "local") : "mac",
+  offlineSince: read(OFFLINE_KEY),
+};
 
 function read(key: string): string | null {
   try {
@@ -83,6 +87,10 @@ function macBase(): string {
 
 export function hasPhoneToken(): boolean {
   return read(TOKEN_KEY) != null;
+}
+
+export function isPhoneOnItsOwn(): boolean {
+  return isAndroidApp && link.mode === "local";
 }
 
 export function onPairingNeeded(listener: () => void): () => void {
@@ -223,6 +231,7 @@ function isNetworkError(error: unknown): boolean {
 export async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (isDesktop) return tauriInvoke<T>(command, args);
   if (!isAndroidApp) return httpInvoke<T>(command, args);
+  if (link.mode === "local") return tauriInvoke<T>(command, args);
 
   if (link.mode !== "direct") {
     try {
@@ -339,6 +348,13 @@ export async function startAndroidLink(): Promise<void> {
   await switchToDirect();
 }
 
+export async function startLocalMode(): Promise<void> {
+  if (!isAndroidApp || link.mode !== "local" || localStarted) return;
+  localStarted = true;
+  await tauriInvoke("start_local_services").catch(() => undefined);
+  await tauriInvoke("set_direct_mode", { on: true }).catch(() => undefined);
+}
+
 export async function listen<T>(event: string, handler: (event: { payload: T }) => void): Promise<UnlistenFn> {
   if (isDesktop) return tauriListen<T>(event, handler);
   const typed = handler as Handler;
@@ -348,7 +364,7 @@ export async function listen<T>(event: string, handler: (event: { payload: T }) 
     handlers.set(event, set);
   }
   set.add(typed);
-  if (isAndroidApp && link.mode === "direct") attachLocal(event);
+  if (isAndroidApp && (link.mode === "direct" || link.mode === "local")) attachLocal(event);
   attach(event);
   openEvents();
   return () => {

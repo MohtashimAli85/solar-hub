@@ -16,6 +16,9 @@ export const TABS: { id: Tab; label: string; icon: typeof Gauge }[] = [
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
+/** A phone on its own has no automation or household pages. */
+export const LOCAL_TABS = TABS.filter(({ id }) => id !== "automation" && id !== "devices");
+
 /** A WatchPower inverter has no battery, automation or advanced pages here. */
 export const WATCHPOWER_TABS = TABS.filter(({ id }) => id === "dashboard" || id === "devices" || id === "settings");
 

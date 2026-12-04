@@ -1,4 +1,5 @@
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
@@ -7,7 +8,10 @@ use tauri::{AppHandle, State};
 
 use crate::battery::manager::{disconnect_device, spawn_reconnect_loop};
 use crate::battery::BatteryState;
+use crate::energy::watchpower::WatchPowerEnergy;
+use crate::energy::{self, EnergyState};
 use crate::inverter::client::SolarCredentials;
+use crate::inverter::sources::spawn_watchpower_recorder;
 use crate::inverter::watchpower::{WatchPowerClient, WatchPowerCredentials};
 use crate::inverter::InverterState;
 use crate::storage::{
@@ -16,6 +20,8 @@ use crate::storage::{
 };
 
 const MAC_PORT: u16 = 8787;
+
+static LOCAL_SERVICES_STARTED: AtomicBool = AtomicBool::new(false);
 
 fn wifi_ip() -> Option<Ipv4Addr> {
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
@@ -121,6 +127,21 @@ pub async fn import_mac_setup(
         }
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn start_local_services(
+    app: AppHandle,
+    inverter: State<'_, InverterState>,
+    energy: State<'_, EnergyState>,
+    watchpower_energy: State<'_, WatchPowerEnergy>,
+) {
+    if LOCAL_SERVICES_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    spawn_watchpower_recorder(app.clone());
+    energy::runner::spawn(energy.inner().clone(), inverter.solar_client(), app.clone());
+    energy::watchpower::spawn(watchpower_energy.inner().clone(), app);
 }
 
 #[tauri::command]
