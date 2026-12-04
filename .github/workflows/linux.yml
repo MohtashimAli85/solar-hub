@@ -12,6 +12,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -53,3 +55,12 @@ jobs:
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/appimage/*.AppImage
           if-no-files-found: error
+
+      - name: Publish to the Dev build release
+        if: github.ref == 'refs/heads/dev'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp src-tauri/target/release/bundle/deb/*.deb solar-hub-dev-amd64.deb
+          cp src-tauri/target/release/bundle/appimage/*.AppImage solar-hub-dev-amd64.AppImage
+          .github/scripts/publish-dev-build.sh solar-hub-dev-amd64.deb solar-hub-dev-amd64.AppImage
