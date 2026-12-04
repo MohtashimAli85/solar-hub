@@ -43,6 +43,9 @@ pub struct MeasuredPv {
     pub watts: f64,
     /// The battery was full, so the inverter may have held the panels back.
     pub held_back: bool,
+    /// What the house drew from the grid at the same moment, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid_w: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -183,7 +186,12 @@ pub fn measured_today(samples: &[Sample], now: NaiveDateTime) -> Vec<MeasuredPv>
         .iter()
         .filter(|s| s.at.date() == now.date() && s.at <= now)
         .filter_map(|s| {
-            Some(MeasuredPv { at: s.at, watts: s.pv_w?.round(), held_back: s.soc.is_some_and(|soc| soc >= HELD_BACK_SOC) })
+            Some(MeasuredPv {
+                at: s.at,
+                watts: s.pv_w?.round(),
+                held_back: s.soc.is_some_and(|soc| soc >= HELD_BACK_SOC),
+                grid_w: None,
+            })
         })
         .collect()
 }

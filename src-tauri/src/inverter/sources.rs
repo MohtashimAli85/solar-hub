@@ -5,8 +5,10 @@
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
-use super::watchpower_history::WatchPowerHistory;
+use super::watchpower_history::{SolarPoint, WatchPowerHistory};
 use crate::automation::solar::MeasuredPv;
+use crate::energy::units::split_point;
+use crate::energy::watchpower::unit_points_from_samples;
 use crate::automation::loads::SunHour;
 use crate::household::{ApplianceSpec, Device, Household};
 use crate::site::{house_profile, solar_outlook, spare_sun, SiteWeather, SolarOutlook};
@@ -149,6 +151,14 @@ pub async fn set_watchpower_panel_watts(app: AppHandle, sn: String, watts: Optio
     save_watchpower_panel(&app, sn, watts)
 }
 
+/// Solar from a recorded point, plus what the grid gave on top, split the same
+/// way as the units card.
+fn measured_from(point: &SolarPoint) -> Option<MeasuredPv> {
+    let watts = point.pv_w?;
+    let grid_w = unit_points_from_samples(std::slice::from_ref(point)).first().map(|unit| split_point(unit).2.round());
+    Some(MeasuredPv { at: point.at, watts, held_back: false, grid_w })
+}
+
 async fn watchpower_outlook(
     app: &AppHandle,
     weather: &SiteWeather,
@@ -164,11 +174,7 @@ async fn watchpower_outlook(
         None => None,
     };
     let panel_watts = load_watchpower_panels(app).get(sn).copied();
-    let measured = history
-        .today(app, sn)
-        .into_iter()
-        .filter_map(|point| Some(MeasuredPv { at: point.at, watts: point.pv_w?, held_back: false }))
-        .collect();
+    let measured = history.today(app, sn).iter().filter_map(measured_from).collect();
     let mut outlook = solar_outlook(forecast.as_ref(), panel_watts, measured, now);
     outlook.location_set = location.is_some();
     outlook.fetched_at = weather.fetched_at().await.map(|at| at.with_timezone(&Local).naive_local());

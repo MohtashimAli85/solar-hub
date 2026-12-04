@@ -397,6 +397,7 @@ export interface MeasuredPv {
   at: LocalDateTime;
   watts: number;
   held_back: boolean;
+  grid_w?: number;
 }
 
 export interface WeatherSummary {
@@ -821,10 +822,10 @@ export interface ApplianceSpec {
 export type DeviceSpec =
   | { kind: "inverter"; max_watts: number; pv_array_watts: number }
   | { kind: "battery"; capacity_ah: number }
-  | { kind: "geyser"; [field: string]: unknown }
-  | { kind: "water_motor"; [field: string]: unknown }
-  | { kind: "scooter"; [field: string]: unknown }
-  | { kind: "hotplate"; [field: string]: unknown }
+  | { kind: "geyser";[field: string]: unknown }
+  | { kind: "water_motor";[field: string]: unknown }
+  | { kind: "scooter";[field: string]: unknown }
+  | { kind: "hotplate";[field: string]: unknown }
   | ({ kind: "appliance" } & ApplianceSpec);
 
 export interface HouseholdDevice {

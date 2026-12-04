@@ -205,6 +205,9 @@ async fn day_points(
         match client.day_history(sn, day).await {
             Ok(result) => {
                 energy.mark_tried(sn, day).await;
+                if let DayHistory::Samples(samples) = &result {
+                    history.merge(app, sn, samples);
+                }
                 cloud = Some(result);
             }
             Err(error) => {

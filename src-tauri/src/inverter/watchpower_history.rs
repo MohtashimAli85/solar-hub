@@ -119,6 +119,21 @@ impl WatchPowerHistory {
         }
     }
 
+    /// Adds the cloud's logged points for a day, so the record covers hours the app wasn't open.
+    pub fn merge(&self, app: &AppHandle, sn: &str, points: &[SolarPoint]) {
+        let mut memory = self.memory(app);
+        let today = Local::now().date_naive();
+        let mut added = false;
+        for point in points.iter().filter(|point| point.pv_w.is_some() || point.load_w.is_some()) {
+            added |= add_point(&mut memory.record, sn, *point, today);
+        }
+        if added {
+            if let Err(error) = save_watchpower_solar(app, &memory.record) {
+                tracing::warn!("couldn't save the WatchPower solar record: {error}");
+            }
+        }
+    }
+
     pub fn today(&self, app: &AppHandle, sn: &str) -> Vec<SolarPoint> {
         let memory = self.memory(app);
         points_on(&memory.record, sn, Local::now().date_naive())

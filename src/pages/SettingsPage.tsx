@@ -3,7 +3,11 @@ import { PairScreen } from "@/components/remote/PairScreen";
 import { PhoneAccessCard } from "@/components/settings/PhoneAccessCard";
 import { PhoneLinkCard } from "@/components/settings/PhoneLinkCard";
 import { RemindersCard } from "@/components/settings/RemindersCard";
-import { AiKeysForm, LocationForm, SolarOfThingsForm } from "@/components/settings/SettingsForms";
+import {
+  AiKeysForm,
+  LocationForm,
+  SolarOfThingsForm,
+} from "@/components/settings/SettingsForms";
 import { WatchPowerAccountCard } from "@/components/settings/WatchPowerAccountCard";
 import { SolarAccountRemove } from "@/components/settings/SolarAccountRemove";
 import { SectionTitle } from "@/components/automation/shared";
@@ -14,7 +18,15 @@ import { useLink } from "@/hooks/useLink";
 import { useSources } from "@/hooks/useSources";
 import { isAndroidApp, isDesktop } from "@/lib/transport";
 
-function SettingsCard({ title, description, children }: { title: string; description: ReactNode; children: ReactNode }) {
+function SettingsCard({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <Card>
       <CardHeader>
@@ -32,9 +44,14 @@ export function SettingsPage() {
   const onItsOwn = useLink().mode === "local";
   const computer = useComputerName();
   const sources = useSources();
-  const solarSource = sources.data?.find((source) => source.kind === "solar_of_things");
-  const watchpowerSource = sources.data?.find((source) => source.kind === "watchpower");
-  const watchpowerOnly = solarSource?.configured === false && watchpowerSource?.configured === true;
+  const solarSource = sources.data?.find(
+    (source) => source.kind === "solar_of_things",
+  );
+  const watchpowerSource = sources.data?.find(
+    (source) => source.kind === "watchpower",
+  );
+  const watchpowerOnly =
+    solarSource?.configured === false && watchpowerSource?.configured === true;
 
   const solarCard =
     watchpowerOnly && !showSolar ? (
@@ -81,14 +98,21 @@ export function SettingsPage() {
   return (
     <div className="space-y-8">
       <div>
-        <h1 className="text-xl font-bold tracking-tight sm:text-2xl">Settings</h1>
+        <h1 className="text-xl font-bold tracking-tight sm:text-2xl">
+          Settings
+        </h1>
         <p className="text-sm text-muted-foreground sm:text-base">
-          {watchpowerOnly ? "Your inverter login and location." : "Inverter logins, location, AI keys and phone access."}
+          {watchpowerOnly
+            ? "Your inverter login and location."
+            : "Inverter logins, location, AI keys and phone access."}
         </p>
       </div>
 
       <section className="space-y-4">
-        <SectionTitle eyebrow="Inverter" title="Where Solar Hub reads your system" />
+        <SectionTitle
+          eyebrow="Inverter"
+          title="Where Solar Hub reads your system"
+        />
         {watchpowerOnly ? (
           <>
             <WatchPowerAccountCard />
@@ -122,7 +146,10 @@ export function SettingsPage() {
       {watchpowerOnly || onItsOwn ? null : (
         <>
           <section className="space-y-4">
-            <SectionTitle eyebrow="Automation" title="What the automation plans with" />
+            <SectionTitle
+              eyebrow="Automation"
+              title="What the automation plans with"
+            />
             <SettingsCard
               title="AI keys"
               description="The automation asks an AI to check its plans. Keys are kept in the computer's password store."
@@ -139,6 +166,7 @@ export function SettingsPage() {
           </section>
         </>
       )}
+      {watchpowerOnly && isAndroidApp && !onItsOwn ? <PhoneLinkCard /> : null}
       {watchpowerOnly && isAndroidApp && !onItsOwn ? <PhoneLinkCard /> : null}
     </div>
   );
