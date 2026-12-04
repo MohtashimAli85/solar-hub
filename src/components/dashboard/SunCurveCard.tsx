@@ -152,7 +152,7 @@ export function SunCurveCard({
         ) : null}
       </div>
       <div className="min-h-44 flex-1" role="img" aria-label={`Expected solar output today against the real output so far. ${summary}.`}>
-        <ResponsiveContainer width="100%" height="100%">
+        <ResponsiveContainer width="100%" height="100%" minHeight={176}>
           <LineChart data={rows} margin={{ top: 8, right: 0, bottom: 0, left: 0 }}>
             <CartesianGrid vertical={false} stroke={VIZ.grid} />
             <XAxis

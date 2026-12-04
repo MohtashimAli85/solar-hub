@@ -7,12 +7,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use chrono::{NaiveDate, NaiveDateTime};
 use serde::Serialize;
 use serde_json::Value;
 use sha1::{Digest, Sha1};
 use tokio::sync::Mutex;
 
 use super::types::MAINS_PRESENT_VOLTS;
+use super::watchpower_history::SolarPoint;
 use super::InverterError;
 
 const API_BASE: &str = "https://android.shinemonitor.com/public/";
@@ -43,6 +45,8 @@ const STALE_AFTER_MINUTES: i64 = 15;
 /// Below this the inverter is reading an empty battery terminal, not a pack.
 const MIN_BATTERY_VOLTS: f64 = 5.0;
 const LOGGED_RESPONSE_CHARS: usize = 3000;
+const DAY_PAGE_SIZE: usize = 100;
+const DAY_MAX_PAGES: usize = 20;
 
 #[derive(Debug, Clone, Default)]
 pub struct WatchPowerCredentials {
@@ -420,6 +424,45 @@ impl WatchPowerClient {
         let reading = build_reading(device, groups, &params, controls, data_time, now);
         self.cache.lock().await.readings.insert(sn.to_string(), (Instant::now(), reading.clone()));
         Ok(reading)
+    }
+
+    /// One day of the inverter's logged data from the cloud (a read, like the
+    /// app's history chart). `Unavailable` means the cloud has nothing usable
+    /// for that day, so the caller should use its own recordings; an error means
+    /// the cloud couldn't be reached at all.
+    pub async fn day_history(&self, sn: &str, day: NaiveDate) -> Result<DayHistory, InverterError> {
+        let device = self
+            .devices()
+            .await?
+            .into_iter()
+            .find(|device| device.sn.eq_ignore_ascii_case(sn) || device.pn.eq_ignore_ascii_case(sn))
+            .ok_or_else(|| InverterError::Config(format!("No inverter with serial {sn} on this WatchPower account")))?;
+        let mut points = Vec::new();
+        let mut seen_rows = 0;
+        for page in 0..DAY_MAX_PAGES {
+            let action = day_history_action(&device.query(), day, page);
+            let dat = match self.call(&action).await {
+                Ok(dat) => dat,
+                Err(InverterError::Api(reason)) => {
+                    tracing::warn!("watchpower: day history unavailable: {reason}");
+                    return Ok(DayHistory::Unavailable);
+                }
+                Err(error) => return Err(error),
+            };
+            let Some(parsed) = parse_day_page(&dat) else {
+                return Ok(DayHistory::Unavailable);
+            };
+            seen_rows += parsed.rows;
+            let last_page = parsed.rows < DAY_PAGE_SIZE || parsed.total.is_some_and(|total| seen_rows >= total);
+            points.extend(parsed.points);
+            if last_page {
+                break;
+            }
+        }
+        points.sort_by_key(|point| point.at);
+        points.dedup_by_key(|point| point.at);
+        points.retain(|point| point.at.date() == day);
+        Ok(if points.is_empty() { DayHistory::Unavailable } else { DayHistory::Samples(points) })
     }
 
     /// The live data rarely carries the output and charger priority, so ask
@@ -946,6 +989,128 @@ pub fn classify_charger(label: &str) -> Option<u32> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum DayHistory {
+    Samples(Vec<SolarPoint>),
+    Unavailable,
+}
+
+fn day_history_action(query: &str, day: NaiveDate, page: usize) -> String {
+    format!(
+        "&action=queryDeviceDataOneDayPaging&{query}&date={}&page={page}&pagesize={DAY_PAGE_SIZE}",
+        day.format("%Y-%m-%d")
+    )
+}
+
+#[derive(Debug, PartialEq)]
+struct DayPage {
+    points: Vec<SolarPoint>,
+    rows: usize,
+    total: Option<usize>,
+}
+
+struct DayColumns {
+    time: usize,
+    load: (usize, f64),
+    grid: usize,
+    pv: Vec<(usize, f64)>,
+    discharge_a: Option<usize>,
+    battery_v: Option<usize>,
+}
+
+fn title_text(entry: &Value) -> String {
+    match entry {
+        Value::Object(map) => map.get("title").map(text).unwrap_or_default(),
+        other => text(other),
+    }
+    .to_lowercase()
+}
+
+fn power_scale(title: &str) -> f64 {
+    if title.contains("(kw)") || title.contains("[kw]") { 1000.0 } else { 1.0 }
+}
+
+fn any_word(title: &str, words: &[&str]) -> bool {
+    words.iter().any(|word| title.contains(word))
+}
+
+fn day_columns(titles: &[String]) -> Option<DayColumns> {
+    let positions = |keep: &dyn Fn(&str) -> bool| -> Vec<usize> {
+        titles.iter().enumerate().filter(|(_, title)| keep(title)).map(|(index, _)| index).collect()
+    };
+    let time = positions(&|title| title.contains("timestamp"))
+        .first()
+        .copied()
+        .or_else(|| positions(&|title| title == "time" || title == "date" || title.contains("date/time")).first().copied())
+        .or_else(|| positions(&|title| title.contains("time")).first().copied())?;
+    let not_power = ["voltage", "current", "frequency", "rated", "rating", "percent", "%", "apparent", "energy"];
+    let load = positions(&|title| title.contains("output active power"))
+        .first()
+        .copied()
+        .or_else(|| {
+            positions(&|title| title.contains("load") && any_word(title, &["power", "(w)", "(kw)"]) && !any_word(title, &not_power))
+                .first()
+                .copied()
+        })
+        .map(|index| (index, power_scale(&titles[index])))?;
+    let grid = positions(&|title| {
+        (title.contains("ac input voltage") || title.contains("grid voltage") || title.contains("mains voltage"))
+            && !any_word(title, &["range", "rated", "rating", "frequency", "high", "low"])
+    })
+    .first()
+    .copied()?;
+    let pv_all = positions(&|title| title.contains("pv") && title.contains("power") && !any_word(title, &not_power));
+    let pv_total: Vec<usize> = pv_all.iter().copied().filter(|index| titles[*index].contains("total")).collect();
+    let pv = if pv_total.is_empty() { pv_all } else { pv_total };
+    let pv = pv.into_iter().map(|index| (index, power_scale(&titles[index]))).collect();
+    let discharge_a = positions(&|title| title.contains("battery") && title.contains("discharge") && title.contains("current"))
+        .first()
+        .copied();
+    let battery_v = positions(&|title| {
+        title.contains("battery") && title.contains("voltage") && !any_word(title, &["rated", "rating", "cut", "back", "float", "bulk", "charge", "under", "low", "high", "stop"])
+    })
+    .first()
+    .copied();
+    Some(DayColumns { time, load, grid, pv, discharge_a, battery_v })
+}
+
+fn parse_row_time(value: &str) -> Option<NaiveDateTime> {
+    let value = value.trim();
+    ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M"]
+        .iter()
+        .find_map(|format| NaiveDateTime::parse_from_str(value, format).ok())
+}
+
+/// `queryDeviceDataOneDayPaging`: `dat.title[].title` names the columns and
+/// `dat.row[].field[]` holds each row's values in the same order. Columns are
+/// found by name; `None` when the time, output power or grid voltage column is
+/// missing.
+fn parse_day_page(dat: &Value) -> Option<DayPage> {
+    let titles: Vec<String> = dat.get("title")?.as_array()?.iter().map(title_text).collect();
+    let columns = day_columns(&titles)?;
+    let rows = dat.get("row").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let total = dat.get("total").and_then(number).map(|total| total as usize);
+    let points = rows
+        .iter()
+        .filter_map(|row| {
+            let fields = row.get("field")?.as_array()?;
+            let value = |index: usize| fields.get(index).and_then(number);
+            let at = parse_row_time(&text(fields.get(columns.time)?))?;
+            let load_w = value(columns.load.0).map(|watts| (watts * columns.load.1).max(0.0));
+            let grid_on = value(columns.grid).map(|volts| volts >= MAINS_PRESENT_VOLTS);
+            let pv_values: Vec<f64> = columns.pv.iter().filter_map(|(index, scale)| value(*index).map(|watts| watts * scale)).collect();
+            let pv_w = (!pv_values.is_empty()).then(|| pv_values.iter().sum::<f64>().max(0.0));
+            let discharge_w = columns
+                .discharge_a
+                .and_then(value)
+                .zip(columns.battery_v.and_then(value))
+                .map(|(amps, volts)| (amps * volts).max(0.0));
+            Some(SolarPoint { at, pv_w, load_w, grid_on, discharge_w })
+        })
+        .collect();
+    Some(DayPage { points, rows: rows.len(), total })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1159,6 +1324,84 @@ mod tests {
         assert_eq!(output.id, "bse_output_source_priority");
         assert_eq!(output.options[2], ("2".to_string(), "SBU priority".to_string()));
         assert!(control_for(&fields, &["charg", "priority"]).is_none());
+    }
+
+    fn day_page() -> Value {
+        json!({
+            "total": 3,
+            "page": 0,
+            "pagesize": 100,
+            "title": [
+                {"title": "Timestamp"},
+                {"title": "AC Input Voltage(V)"},
+                {"title": "AC Input Frequency(Hz)"},
+                {"title": "PV1 Input Power(W)"},
+                {"title": "PV2 Input Power(W)"},
+                {"title": "Output Active Power(W)"},
+                {"title": "Output Apparent Power(VA)"},
+                {"title": "Battery Voltage(V)"},
+                {"title": "Battery Discharge Current(A)"},
+                {"title": "Battery Charging Current(A)"}
+            ],
+            "row": [
+                {"field": ["2026-12-03 10:00:00", "231.2", "50.0", "800", "400", "950", "1000", "52.1", "0", "5"]},
+                {"field": ["2026-12-03 10:05:00", "0.0", "0.0", "0", "0", "600", "650", "50.0", "12", "0"]},
+                {"field": ["2026-12-03 10:10:00", "230.0", "50.0", "", "", "", "", "", "", ""]}
+            ]
+        })
+    }
+
+    #[test]
+    fn day_history_rows_are_read_by_column_title() {
+        let page = parse_day_page(&day_page()).unwrap();
+        assert_eq!((page.rows, page.total), (3, Some(3)));
+        let at = |minute: u32| chrono::NaiveDate::from_ymd_opt(2026, 12, 3).unwrap().and_hms_opt(10, minute, 0).unwrap();
+        assert_eq!(
+            page.points[0],
+            SolarPoint { at: at(0), pv_w: Some(1200.0), load_w: Some(950.0), grid_on: Some(true), discharge_w: Some(0.0) }
+        );
+        assert_eq!(
+            page.points[1],
+            SolarPoint { at: at(5), pv_w: Some(0.0), load_w: Some(600.0), grid_on: Some(false), discharge_w: Some(600.0) }
+        );
+        assert_eq!(page.points[2].load_w, None);
+        assert_eq!(page.points[2].pv_w, None);
+        assert_eq!(page.points[2].discharge_w, None);
+    }
+
+    #[test]
+    fn day_history_titles_match_loosely() {
+        let dat = json!({
+            "title": [{"title": "time"}, {"title": "Grid Voltage"}, {"title": "PV Input Total Power(kW)"}, {"title": "PV1 Input Power(W)"}, {"title": "Load Power(W)"}],
+            "row": [{"field": ["2026-12-03 10:00", "225", "1.5", "900", "700"]}]
+        });
+        let page = parse_day_page(&dat).unwrap();
+        assert_eq!(page.points[0].pv_w, Some(1500.0));
+        assert_eq!(page.points[0].load_w, Some(700.0));
+        assert_eq!(page.points[0].grid_on, Some(true));
+        assert_eq!(page.points[0].discharge_w, None);
+    }
+
+    #[test]
+    fn day_history_without_the_needed_columns_is_unusable() {
+        let no_load = json!({"title": [{"title": "Timestamp"}, {"title": "AC Input Voltage"}], "row": [{"field": ["2026-12-03 10:00:00", "230"]}]});
+        assert!(parse_day_page(&no_load).is_none());
+        let no_grid = json!({"title": [{"title": "Timestamp"}, {"title": "Output Active Power"}], "row": []});
+        assert!(parse_day_page(&no_grid).is_none());
+        assert!(parse_day_page(&Value::Null).is_none());
+        let empty = json!({"title": [{"title": "Timestamp"}, {"title": "AC Input Voltage"}, {"title": "Output Active Power"}], "row": []});
+        assert_eq!(parse_day_page(&empty).map(|page| page.points.len()), Some(0));
+    }
+
+    #[test]
+    fn day_history_is_a_paged_read_only_query() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        let action = day_history_action("pn=P&sn=S&devcode=2400&devaddr=1", day, 2);
+        assert_eq!(
+            action,
+            "&action=queryDeviceDataOneDayPaging&pn=P&sn=S&devcode=2400&devaddr=1&date=2026-12-03&page=2&pagesize=100"
+        );
+        assert_eq!(action_name(&action), "queryDeviceDataOneDayPaging");
     }
 
     #[test]

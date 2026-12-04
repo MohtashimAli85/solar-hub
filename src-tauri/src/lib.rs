@@ -157,6 +157,7 @@ pub fn run() {
                 .join(&handle.package_info().name);
             let history = automation::history::HistoryStore::new(records_root);
             let energy = energy::EnergyState::new(load_energy_config(&handle), history.clone());
+            let watchpower_energy = energy::watchpower::WatchPowerEnergy::new(&handle, history.root().to_path_buf());
             let automation =
                 AutomationState::new(automation_config, history, storage::load_saved_days(&handle));
             if let Ok(mut appliances) = automation.appliances.try_lock() {
@@ -171,6 +172,7 @@ pub fn run() {
             app.manage(automation.clone());
             app.manage(notifier.clone());
             app.manage(energy.clone());
+            app.manage(watchpower_energy.clone());
             app.manage(scooter.clone());
             app.manage(site_weather.clone());
             app.manage(inverter::watchpower_history::WatchPowerHistory::new());
@@ -194,6 +196,7 @@ pub fn run() {
 
             resume::spawn(handle.clone(), automation.clone(), energy.clone(), battery.clone(), client.clone());
             energy::runner::spawn(energy, client.clone(), handle.clone());
+            energy::watchpower::spawn(watchpower_energy, handle.clone());
             automation::runner::spawn(automation, client, battery, scooter, notifier, site_weather, handle.clone());
             Ok(())
         })
@@ -227,6 +230,11 @@ pub fn run() {
             inverter::sources::save_watchpower_account,
             inverter::sources::set_watchpower_panel_watts,
             inverter::sources::get_watchpower_outlook,
+            inverter::sources::get_watchpower_sun_loads,
+            inverter::sources::get_watchpower_appliances,
+            inverter::sources::add_watchpower_appliance,
+            inverter::sources::update_watchpower_appliance,
+            inverter::sources::remove_watchpower_appliance,
             inverter::sources::find_watchpower_devices,
             inverter::commands::extra_groq_key_count,
             inverter::commands::add_extra_groq_key,
@@ -269,6 +277,7 @@ pub fn run() {
             energy::commands::remove_meter_reading,
             energy::commands::save_last_bill_units,
             energy::commands::set_bill_rates,
+            energy::commands::set_meters,
             remote::commands::get_remote_status,
             remote::commands::set_remote_enabled,
             remote::commands::regenerate_remote_pin,

@@ -38,12 +38,21 @@ pub fn spawn(state: EnergyState, client: SolarClient, app: AppHandle) {
 
 async fn publish(state: &EnergyState, app: &AppHandle) {
     let summary = state.rebuild().await;
-    if let Some(meter) = state.due_switch(&summary).await {
-        if let Some(notifier) = app.try_state::<Notifier>() {
-            notifier.send(
-                &format!("Switch to Meter {meter}"),
-                &format!("Move the changeover to Meter {meter} now to keep both meters even this bill."),
-            );
+    if summary.configured_meters.len() > 1 {
+        if let Some(meter) = state.due_switch(&summary).await {
+            if let Some(notifier) = app.try_state::<Notifier>() {
+                let label = summary
+                    .configured_meters
+                    .iter()
+                    .find(|info| info.id == meter)
+                    .and_then(|info| info.name.clone())
+                    .unwrap_or_else(|| format!("Meter {meter}"));
+                let evenness = if summary.configured_meters.len() == 2 { "both meters" } else { "the meters" };
+                notifier.send(
+                    &format!("Switch to {label}"),
+                    &format!("Move the changeover to {label} now to keep {evenness} even this bill."),
+                );
+            }
         }
     }
     events::emit(app, events::ENERGY_UPDATED, summary);
@@ -122,6 +131,7 @@ async fn refresh(state: &EnergyState, client: &SolarClient, app: &AppHandle) {
     }
 
     let switches = state.records.meter_switches();
+    let default_meter = state.config().await.default_meter();
     let total = missing.len() as u32;
     for (index, day) in missing.iter().rev().enumerate() {
         state.set_backfill(Some(Backfill { done: index as u32, total })).await;
@@ -131,7 +141,7 @@ async fn refresh(state: &EnergyState, client: &SolarClient, app: &AppHandle) {
         match fetch_day(client, tz, *day).await {
             Ok(points) => {
                 let day_end = day.succ_opt().unwrap_or(*day).and_time(NaiveTime::MIN);
-                let (units, _) = compute_day(&points, &switches, *day, day_end);
+                let (units, _) = compute_day(&points, &switches, default_meter, *day, day_end);
                 let old_enough = (today - *day).num_days() > EMPTY_DAY_SAVE_AFTER_DAYS;
                 if units.has_data() || old_enough {
                     if let Err(error) = state.records.append_day(&units) {

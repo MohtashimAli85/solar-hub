@@ -37,8 +37,20 @@ pub enum InverterError {
     Api(String),
     #[error("solar auth error: {0}")]
     Auth(String),
-    #[error("network error: {0}")]
+    #[error("{}", network_message(.0))]
     Http(#[from] reqwest::Error),
     #[error("invalid time zone: {0}")]
     TimeZone(String),
+}
+
+fn network_message(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        "The inverter cloud took too long to answer. Check the internet connection and try again.".into()
+    } else if let Some(status) = error.status() {
+        format!("The inverter cloud answered with an error ({}). Try again in a few minutes.", status.as_u16())
+    } else if error.is_decode() || error.is_body() {
+        "The inverter cloud sent a reply Solar Hub couldn't read. Try again in a few minutes.".into()
+    } else {
+        "Couldn't reach the inverter cloud. Check the internet connection and try again.".into()
+    }
 }

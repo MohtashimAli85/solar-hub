@@ -4,7 +4,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { useTheme } from "@/hooks/useTheme";
 import { BottomNav, MobileHeader, NavRail, Sidebar, TABS, WATCHPOWER_TABS, type Tab } from "@/components/layout/AppNav";
-import { DeviceSwitcher } from "@/components/layout/DeviceSwitcher";
+import { DeviceSwitcher, useDeviceAutoPick } from "@/components/layout/DeviceSwitcher";
 import { useActiveDevice } from "@/hooks/useActiveDevice";
 import { useSources } from "@/hooks/useSources";
 import { DecisionBanner, LinkBanner } from "@/components/remote/LinkBanner";
@@ -19,6 +19,9 @@ const BatteryPage = lazy(() => import("@/pages/BatteryPage").then((m) => ({ defa
 const InverterPage = lazy(() => import("@/pages/InverterPage").then((m) => ({ default: m.InverterPage })));
 const DevicesPage = lazy(() => import("@/pages/DevicesPage").then((m) => ({ default: m.DevicesPage })));
 const SettingsPage = lazy(() => import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage })));
+const WatchPowerDevicesPage = lazy(() =>
+  import("@/pages/WatchPowerDevicesPage").then((m) => ({ default: m.WatchPowerDevicesPage })),
+);
 const WatchPowerDashboardPage = lazy(() =>
   import("@/pages/WatchPowerDashboardPage").then((m) => ({ default: m.WatchPowerDashboardPage })),
 );
@@ -48,6 +51,8 @@ function Shell() {
   const watchpower = active.source === "watchpower" ? active : null;
   const tabs = watchpower || needsSetup ? WATCHPOWER_TABS : TABS;
   const page = tabs.some(({ id }) => id === tab) ? tab : "dashboard";
+  const deviceSwitcher = needsSetup ? null : <DeviceSwitcher />;
+  useDeviceAutoPick(paired);
 
   useEffect(() => {
     if (isDesktop) return;
@@ -114,15 +119,19 @@ function Shell() {
         </Badge>
       ) : null}
       {isAndroidApp ? <DecisionBanner /> : null}
-      <Sidebar tab={page} tabs={tabs} onSelect={setTab} theme={theme} onToggleTheme={toggleTheme} />
+      <Sidebar tab={page} tabs={tabs} onSelect={setTab} theme={theme} onToggleTheme={toggleTheme} device={deviceSwitcher} />
       <NavRail tab={page} tabs={tabs} onSelect={setTab} theme={theme} onToggleTheme={toggleTheme} />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <MobileHeader theme={theme} onToggleTheme={toggleTheme} />
+        <MobileHeader
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          device={needsSetup ? null : <DeviceSwitcher className="min-w-0" triggerClassName="max-w-48" />}
+        />
         <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto p-4 md:p-5 lg:p-6">
           <div className="mx-auto w-full max-w-[1600px]">
             {isAndroidApp ? <LinkBanner /> : null}
-            {needsSetup ? null : <DeviceSwitcher />}
+            {needsSetup ? null : <DeviceSwitcher className="mb-4 hidden max-w-xs md:block lg:hidden" />}
             <Suspense fallback={<PageFallback />}>
               {needsSetup ? (
                 page === "settings" ? (
@@ -133,12 +142,15 @@ function Shell() {
               ) : watchpower ? (
                 page === "settings" ? (
                   <SettingsPage />
+                ) : page === "devices" ? (
+                  <WatchPowerDevicesPage />
                 ) : (
                   <WatchPowerDashboardPage
                     key={watchpower.id}
                     sn={watchpower.id}
                     name={watchpower.name}
                     onOpenSettings={() => setTab("settings")}
+                    onOpenDevices={() => setTab("devices")}
                   />
                 )
               ) : (

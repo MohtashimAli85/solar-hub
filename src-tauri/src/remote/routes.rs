@@ -32,6 +32,10 @@ const DESKTOP_ONLY: &[&str] = &[
     "regenerate_remote_pin",
     "copy_production_devices",
     "set_watchpower_panel_watts",
+    "add_watchpower_appliance",
+    "update_watchpower_appliance",
+    "remove_watchpower_appliance",
+    "set_meters",
 ];
 
 #[derive(Clone)]
@@ -198,6 +202,19 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
             )
             .await,
         ),
+        "get_watchpower_sun_loads" => to_json(
+            inverter::sources::get_watchpower_sun_loads(app.clone(), app.state(), app.state(), arg(args, "sn")?).await,
+        ),
+        "get_watchpower_appliances" => to_json(inverter::sources::get_watchpower_appliances(app.clone()).await),
+        "add_watchpower_appliance" => to_json(
+            inverter::sources::add_watchpower_appliance(app.clone(), arg(args, "name")?, arg(args, "appliance")?).await,
+        ),
+        "update_watchpower_appliance" => {
+            to_json(inverter::sources::update_watchpower_appliance(app.clone(), arg(args, "device")?).await)
+        }
+        "remove_watchpower_appliance" => {
+            to_json(inverter::sources::remove_watchpower_appliance(app.clone(), arg(args, "id")?).await)
+        }
         "get_watchpower_account" => to_json(inverter::sources::get_watchpower_account(app.clone()).await),
         "set_watchpower_panel_watts" => to_json(
             inverter::sources::set_watchpower_panel_watts(app.clone(), arg(args, "sn")?, arg(args, "watts")?).await,
@@ -245,35 +262,36 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "switch_geyser" => to_json(auto::switch_geyser(app.state(), arg(args, "watts")?).await),
         "toggle_geyser_element" => to_json(auto::toggle_geyser_element(app.state(), arg(args, "name")?).await),
 
-        "get_energy_summary" => to_json(en::get_energy_summary(app.state()).await),
-        "set_bill_reading" => to_json(en::set_bill_reading(app.clone(), app.state(), arg(args, "day")?, arg(args, "time")?).await),
-        "set_standby_watts" => to_json(en::set_standby_watts(app.clone(), app.state(), arg(args, "watts")?).await),
+        "get_energy_summary" => to_json(en::get_energy_summary(app.clone(), app.state(), app.state(), arg(args, "sn")?).await),
+        "set_bill_reading" => to_json(en::set_bill_reading(app.clone(), app.state(), app.state(), arg(args, "day")?, arg(args, "time")?, arg(args, "sn")?).await),
+        "set_standby_watts" => to_json(en::set_standby_watts(app.clone(), app.state(), app.state(), arg(args, "watts")?, arg(args, "sn")?).await),
         "assign_meter_range" => to_json(
-            en::assign_meter_range(app.clone(), app.state(), arg(args, "from")?, arg(args, "to")?, arg(args, "meter")?).await,
+            en::assign_meter_range(app.clone(), app.state(), app.state(), arg(args, "from")?, arg(args, "to")?, arg(args, "meter")?, arg(args, "sn")?).await,
         ),
-        "remove_meter_assignment" => to_json(en::remove_meter_assignment(app.clone(), app.state(), arg(args, "from")?).await),
+        "remove_meter_assignment" => to_json(en::remove_meter_assignment(app.clone(), app.state(), app.state(), arg(args, "from")?, arg(args, "sn")?).await),
         "save_meter_readings" => to_json(
             en::save_meter_readings(
                 app.clone(),
                 app.state(),
+                app.state(),
                 arg(args, "baseAt")?,
-                arg(args, "base1")?,
-                arg(args, "base2")?,
+                arg(args, "base")?,
                 arg(args, "at")?,
-                arg(args, "meter1")?,
-                arg(args, "meter2")?,
+                arg(args, "values")?,
+                arg(args, "sn")?,
             )
             .await,
         ),
         "save_last_bill_units" => {
-            to_json(en::save_last_bill_units(app.clone(), app.state(), arg(args, "start")?, arg(args, "meter1")?, arg(args, "meter2")?).await)
+            to_json(en::save_last_bill_units(app.clone(), app.state(), app.state(), arg(args, "start")?, arg(args, "values")?, arg(args, "sn")?).await)
         }
+        "set_meters" => to_json(en::set_meters(app.clone(), app.state(), app.state(), arg(args, "meters")?, arg(args, "sn")?).await),
         "set_bill_rates" => to_json(
-            en::set_bill_rates(app.clone(), app.state(), arg(args, "fpa")?, arg(args, "qtr")?, arg(args, "adjustment")?).await,
+            en::set_bill_rates(app.clone(), app.state(), app.state(), arg(args, "fpa")?, arg(args, "qtr")?, arg(args, "adjustment")?, arg(args, "sn")?).await,
         ),
-        "remove_meter_reading" => to_json(en::remove_meter_reading(app.clone(), app.state(), arg(args, "at")?).await),
+        "remove_meter_reading" => to_json(en::remove_meter_reading(app.clone(), app.state(), app.state(), arg(args, "at")?, arg(args, "sn")?).await),
         "set_active_meter" => {
-            to_json(en::set_active_meter(app.clone(), app.state(), arg(args, "meter")?, arg(args, "at")?).await)
+            to_json(en::set_active_meter(app.clone(), app.state(), app.state(), arg(args, "meter")?, arg(args, "at")?, arg(args, "sn")?).await)
         }
 
         _ => Ok(None),

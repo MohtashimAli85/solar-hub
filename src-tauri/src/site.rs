@@ -1,12 +1,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Timelike, Utc};
 use serde::Serialize;
 use tokio::sync::Mutex;
 
 use crate::automation::history::Sample;
-use crate::automation::loads;
+use crate::automation::loads::{self, SunHour};
 use crate::automation::solar::{self, MeasuredPv, PvPoint, PvShape};
 use crate::automation::weather::{self, Forecast};
 
@@ -55,6 +55,58 @@ pub fn solar_outlook(
         _ => Vec::new(),
     };
     SolarOutlook { sunrise, sunset, panel_watts, expected, measured, fetched_at: None, location_set: false }
+}
+
+const PROFILE_MIN_SAMPLES: usize = 3;
+
+pub fn house_profile(samples: &[(NaiveDateTime, f64)], now: NaiveDateTime, days: i64) -> [Option<f64>; 24] {
+    let today = now.date();
+    let from = today - ChronoDuration::days(days);
+    let mut sums = [(0.0_f64, 0_usize); 24];
+    for (at, watts) in samples {
+        if at.date() >= from && at.date() < today && watts.is_finite() {
+            let slot = &mut sums[at.hour() as usize];
+            slot.0 += watts.max(0.0);
+            slot.1 += 1;
+        }
+    }
+    sums.map(|(sum, count)| (count >= PROFILE_MIN_SAMPLES).then(|| sum / count as f64))
+}
+
+pub fn spare_sun(
+    expected: &[PvPoint],
+    profile: &[Option<f64>; 24],
+    live_house_w: Option<f64>,
+    now: NaiveDateTime,
+) -> Vec<SunHour> {
+    let mut groups: Vec<(u32, f64, usize)> = Vec::new();
+    for point in expected.iter().filter(|point| point.at.date() == now.date() && point.at.hour() >= now.hour()) {
+        match groups.last_mut() {
+            Some(group) if group.0 == point.at.hour() => {
+                group.1 += point.watts;
+                group.2 += 1;
+            }
+            _ => groups.push((point.at.hour(), point.watts, 1)),
+        }
+    }
+    while groups.last().is_some_and(|group| group.1 <= 0.0) {
+        groups.pop();
+    }
+    let live = live_house_w.filter(|watts| watts.is_finite()).map(|watts| watts.max(0.0));
+    groups
+        .into_iter()
+        .map(|(hour, total, count)| {
+            let current = hour == now.hour();
+            let learned = profile[hour as usize];
+            let house = if current { live.or(learned) } else { learned.or(live) };
+            SunHour {
+                at: if current { now } else { now.date().and_hms_opt(hour, 0, 0).expect("hour") },
+                sun_w: (total / count as f64).round(),
+                house_w: house.unwrap_or(0.0).round(),
+                loads_w: 0.0,
+            }
+        })
+        .collect()
 }
 
 pub fn same_place(a: (f64, f64), b: (f64, f64)) -> bool {
@@ -220,5 +272,64 @@ mod tests {
         let measured = vec![MeasuredPv { at: day().and_hms_opt(9, 0, 0).unwrap(), watts: 800.0, held_back: false }];
         let outlook = solar_outlook(None, None, measured.clone(), now());
         assert_eq!(outlook.measured, measured);
+    }
+
+    fn pv(hour: u32, minute: u32, watts: f64) -> PvPoint {
+        PvPoint { at: day().and_hms_opt(hour, minute, 0).unwrap(), watts }
+    }
+
+    #[test]
+    fn spare_sun_builds_hours_from_now_and_stops_at_dusk() {
+        let expected = vec![pv(9, 0, 500.0), pv(10, 0, 1000.0), pv(10, 30, 2000.0), pv(11, 0, 2500.0), pv(12, 0, 0.0), pv(13, 0, 0.0)];
+        let mut profile = [None; 24];
+        profile[10] = Some(300.0);
+        profile[11] = Some(400.0);
+        let at = day().and_hms_opt(10, 20, 0).unwrap();
+        let hours = spare_sun(&expected, &profile, Some(700.0), at);
+        assert_eq!(hours.len(), 2);
+        assert_eq!(hours[0], SunHour { at, sun_w: 1500.0, house_w: 700.0, loads_w: 0.0 });
+        assert_eq!(hours[1].at, day().and_hms_opt(11, 0, 0).unwrap());
+        assert_eq!((hours[1].sun_w, hours[1].house_w), (2500.0, 400.0));
+    }
+
+    #[test]
+    fn spare_sun_without_sun_or_load_is_quiet() {
+        let profile = [None; 24];
+        assert!(spare_sun(&[], &profile, Some(500.0), now()).is_empty());
+        assert!(spare_sun(&[pv(10, 0, 0.0)], &profile, None, now()).is_empty());
+        let hours = spare_sun(&[pv(10, 0, 800.0)], &profile, None, now());
+        assert_eq!(hours[0].house_w, 0.0);
+    }
+
+    #[test]
+    fn spare_sun_ignores_other_days_and_negative_load() {
+        let tomorrow = PvPoint { at: day().and_hms_opt(10, 0, 0).unwrap() + ChronoDuration::days(1), watts: 900.0 };
+        let hours = spare_sun(&[pv(10, 0, 800.0), tomorrow], &[None; 24], Some(-50.0), now());
+        assert_eq!(hours.len(), 1);
+        assert_eq!(hours[0].house_w, 0.0);
+    }
+
+    #[test]
+    fn house_profile_averages_each_hour_over_full_past_days() {
+        let at = |d: u32, h: u32, m: u32| NaiveDate::from_ymd_opt(2026, 12, d).unwrap().and_hms_opt(h, m, 0).unwrap();
+        let mut samples = vec![];
+        for d in [1, 2, 3] {
+            for m in [0, 20, 40] {
+                samples.push((at(d, 9, m), if d == 1 { 600.0 } else { 300.0 }));
+                samples.push((at(d, 14, m), 1000.0));
+            }
+        }
+        samples.push((at(3, 5, 0), 50.0));
+        samples.push((at(4, 9, 0), 9000.0));
+        samples.push((at(4, 9, 5), 9000.0));
+        samples.push((at(4, 9, 10), 9000.0));
+        let profile = house_profile(&samples, at(4, 12, 0), 7);
+        assert_eq!(profile[9], Some(400.0));
+        assert_eq!(profile[14], Some(1000.0));
+        assert_eq!(profile[5], None);
+        assert_eq!(profile[0], None);
+        let recent = house_profile(&samples, at(4, 12, 0), 2);
+        assert_eq!(recent[9], Some(300.0));
+        assert_eq!(recent[14], Some(1000.0));
     }
 }

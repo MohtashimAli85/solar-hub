@@ -8,19 +8,14 @@ import { Skeleton } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useEnergyUnits } from "@/hooks/useEnergyUnits";
 import { fmtNumber, fmtTime } from "@/lib/format";
-import type { BilledUnits, BillPeriod, DayUnits, EnergySummary, MeterAssignment, MeterBalance, MeterNumber, MeterReading, MetersNow } from "@/lib/types";
+import { METER_FILL, meterKwh, meterLabel } from "@/lib/meters";
+import { isDesktop } from "@/lib/transport";
+import type { BilledUnits, BillPeriod, DayUnits, EnergySummary, GridSplit, MeterAssignment, MeterBalance, MeterInfo, MeterNumber, MeterReading, MetersNow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-const GRID_FILL: Record<"1" | "2" | "none", string> = {
-  "1": "var(--viz-meter-1)",
-  "2": "var(--viz-meter-2)",
-  none: "var(--viz-unassigned)",
-};
 const SOLAR_FILL = "var(--viz-accent)";
 const BATTERY_FILL = "var(--viz-context-strong)";
 const READING_DAYS = Array.from({ length: 28 }, (_, index) => index + 1);
-const METERS = [1, 2] as const;
-const METER_KEY = { 1: "meter1_kwh", 2: "meter2_kwh" } as const;
 
 const FIELD =
   "h-7 rounded-md border border-border bg-background px-1.5 text-xs pointer-coarse:h-10 pointer-coarse:text-base tabular-nums text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -79,25 +74,28 @@ interface MeterCheck {
 }
 
 function meterCheck(summary: EnergySummary): MeterCheck | null {
-  const { meters, bill } = summary;
+  const { meters, bill, configured_meters: configured } = summary;
   if (!meters || !bill) return null;
   const { projected, so_far } = bill;
-  const remaining = (key: "meter1_kwh" | "meter2_kwh" | "unassigned_kwh") =>
-    projected ? Math.max(0, projected[key] - so_far[key]) * meters.factor : null;
-  const forecastOf = (meter: MeterNumber) => {
-    const rest = remaining(METER_KEY[meter]);
-    return rest == null ? null : meters[METER_KEY[meter]] + rest;
-  };
-  const forecast = { 1: forecastOf(1), 2: forecastOf(2) };
-  const forecastTotal =
-    forecast[1] != null && forecast[2] != null ? forecast[1] + forecast[2] + (remaining("unassigned_kwh") ?? 0) : null;
+  const single = configured.length === 1;
+  const remaining = (kwh: (split: GridSplit) => number) => (projected ? Math.max(0, kwh(projected) - kwh(so_far)) * meters.factor : null);
+  const forecasts = configured.map((meter) => {
+    const rest = remaining((split) => meterKwh(split, configured, meter.id));
+    return rest == null ? null : (meters.per_meter[String(meter.id)] ?? 0) + rest;
+  });
+  const unassignedRest = single ? 0 : remaining((split) => split.unassigned_kwh);
+  const forecastTotal = forecasts.every((forecast) => forecast != null)
+    ? (forecasts as number[]).reduce((total, forecast) => total + forecast, 0) + (unassignedRest ?? 0)
+    : null;
 
-  const used = { 1: meters.latest.meter1 - meters.start.meter1, 2: meters.latest.meter2 - meters.start.meter2 };
-  const suspectMeter = METERS.find((meter) => so_far[METER_KEY[meter]] < 0.05 && used[meter] >= so_far.unassigned_kwh + 1);
-  const suspect = suspectMeter ? { meter: suspectMeter, used: used[suspectMeter] } : null;
+  const used = (id: number) => (meters.latest.values[String(id)] ?? 0) - (meters.start.values[String(id)] ?? 0);
+  const suspectMeter = single
+    ? undefined
+    : configured.find((meter) => (so_far.per_meter[String(meter.id)] ?? 0) < 0.05 && used(meter.id) >= so_far.unassigned_kwh + 1);
+  const suspect = suspectMeter ? { meter: suspectMeter.id, used: used(suspectMeter.id) } : null;
 
   const hours = (Date.parse(meters.latest.at) - Date.parse(meters.start.at)) / 3_600_000;
-  const extraKwh = used[1] + used[2] - meters.counted_kwh;
+  const extraKwh = configured.reduce((total, meter) => total + used(meter.id), 0) - meters.counted_kwh;
   const watts = Math.round(Math.min(100, Math.max(0, summary.standby_w + (extraKwh * 1000) / hours)));
   const suggestedWatts =
     suspect == null && hours >= 72 && Math.abs(meters.factor - 1) >= 0.03 && watts !== summary.standby_w ? watts : null;
@@ -105,9 +103,9 @@ function meterCheck(summary: EnergySummary): MeterCheck | null {
   return { meters, forecastTotal, suspect, extraKwh, hours, suggestedWatts };
 }
 
-export function UnitsCard() {
-  const { summary, saveReading, saveStandby, switchMeter, assignRange, removeAssignment, saveReadings, removeReading, saveBillUnits } =
-    useEnergyUnits();
+export function UnitsCard({ sn }: { sn?: string }) {
+  const { summary, saveReading, saveStandby, switchMeter, assignRange, removeAssignment, saveReadings, removeReading, saveBillUnits, saveMeters } =
+    useEnergyUnits(sn);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editor, setEditor] = useState<Editor>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
@@ -118,7 +116,9 @@ export function UnitsCard() {
 
   const check = meterCheck(summary);
   const latestReading = summary.latest_reading;
-  const unassigned = summary.bill?.so_far.unassigned_kwh ?? 0;
+  const meters = summary.configured_meters;
+  const multi = meters.length > 1;
+  const unassigned = multi ? (summary.bill?.so_far.unassigned_kwh ?? 0) : 0;
 
   const openEditor = (next: Exclude<Editor, null>) => {
     setSettingsOpen(true);
@@ -127,7 +127,7 @@ export function UnitsCard() {
   };
 
   const settingsSummary = [
-    latestReading ? `Meters checked ${dayMonth(latestReading.at)}` : "Meters not checked yet",
+    latestReading ? `${multi ? "Meters" : "Meter"} checked ${dayMonth(latestReading.at)}` : `${multi ? "Meters" : "Meter"} not checked yet`,
     unassigned >= 0.005 ? `${unitsLabel(unassigned)} not on a meter` : null,
     `read on the ${ordinal(summary.bill_reading_day)}`,
     `inverter ${fmtNumber(summary.standby_w, 0)} W`,
@@ -150,18 +150,20 @@ export function UnitsCard() {
       </div>
 
       {!summary.configured ? (
-        <p className="px-4 sm:px-5 py-6 text-sm text-muted-foreground">Add your Solar of Things login in Settings to count units.</p>
+        <p className="px-4 sm:px-5 py-6 text-sm text-muted-foreground">{sn ? "Add your WatchPower login in Settings to count units." : "Add your Solar of Things login in Settings to count units."}</p>
       ) : (
         <>
-          <PlanBand
-            summary={summary}
-            check={check}
-            pending={switchMeter.isPending}
-            error={switchMeter.error ? String(switchMeter.error) : null}
-            onSwitch={(meter, at) => switchMeter.mutateAsync({ meter, at })}
-          />
+          {multi ? (
+            <PlanBand
+              summary={summary}
+              check={check}
+              pending={switchMeter.isPending}
+              error={switchMeter.error ? String(switchMeter.error) : null}
+              onSwitch={(meter, at) => switchMeter.mutateAsync({ meter, at })}
+            />
+          ) : null}
           <div className="grid grid-cols-1 lg:grid-cols-3 lg:divide-x">
-            <TodayColumn summary={summary} />
+            <TodayColumn summary={summary} solarOnly={sn !== undefined} />
             <BillsColumn
               summary={summary}
               check={check}
@@ -169,13 +171,14 @@ export function UnitsCard() {
               billUnits={{
                 pending: saveBillUnits.isPending,
                 error: saveBillUnits.error ? String(saveBillUnits.error) : null,
-                onSave: (meter1, meter2) => saveBillUnits.mutateAsync({ meter1, meter2 }),
+                onSave: (values) => saveBillUnits.mutateAsync({ values }),
               }}
             />
-            <RecentColumn days={summary.recent_days} billStart={summary.bill?.start ?? null} />
+            <RecentColumn days={summary.recent_days} meters={meters} billStart={summary.bill?.start ?? null} />
           </div>
           <AttentionStrip
             summary={summary}
+            meters={meters}
             check={check}
             pending={assignRange.isPending}
             error={assignRange.error && editor !== "assign" ? String(assignRange.error) : null}
@@ -204,25 +207,29 @@ export function UnitsCard() {
                     billStart={summary.bill?.start ?? null}
                     opening={summary.opening_reading}
                     latest={summary.latest_reading}
+                    meters={meters}
                     pending={saveReadings.isPending || removeReading.isPending}
                     error={saveReadings.error ? String(saveReadings.error) : removeReading.error ? String(removeReading.error) : null}
-                    onSave={(baseAt, base1, base2, at, meter1, meter2) => saveReadings.mutateAsync({ baseAt, base1, base2, at, meter1, meter2 })}
+                    onSave={(baseAt, base, at, values) => saveReadings.mutateAsync({ baseAt, base, at, values })}
                     onRemove={(at) => removeReading.mutate(at)}
                   />
                 </SettingRow>
-                <SettingRow label="Past units" hint="Which meter the grid was on">
-                  <AssignPast
-                    open={editor === "assign"}
-                    onOpenChange={(open) => setEditor(open ? "assign" : null)}
-                    billStart={summary.bill?.start ?? null}
-                    assignments={summary.assignments}
-                    unassigned={unassigned}
-                    pending={assignRange.isPending || removeAssignment.isPending}
-                    error={assignRange.error ? String(assignRange.error) : removeAssignment.error ? String(removeAssignment.error) : null}
-                    onAssign={(from, to, meter) => assignRange.mutateAsync({ from, to, meter })}
-                    onRemove={(from) => removeAssignment.mutate(from)}
-                  />
-                </SettingRow>
+                {multi ? (
+                  <SettingRow label="Past units" hint="Which meter the grid was on">
+                    <AssignPast
+                      meters={meters}
+                      open={editor === "assign"}
+                      onOpenChange={(open) => setEditor(open ? "assign" : null)}
+                      billStart={summary.bill?.start ?? null}
+                      assignments={summary.assignments}
+                      unassigned={unassigned}
+                      pending={assignRange.isPending || removeAssignment.isPending}
+                      error={assignRange.error ? String(assignRange.error) : removeAssignment.error ? String(removeAssignment.error) : null}
+                      onAssign={(from, to, meter) => assignRange.mutateAsync({ from, to, meter })}
+                      onRemove={(from) => removeAssignment.mutate(from)}
+                    />
+                  </SettingRow>
+                ) : null}
                 <SettingRow label="Reading day" hint="When the meters are read">
                   <ReadingPicker
                     day={summary.bill_reading_day}
@@ -232,6 +239,16 @@ export function UnitsCard() {
                     onSave={(day, time) => saveReading.mutate({ day, time })}
                   />
                 </SettingRow>
+                {isDesktop ? (
+                  <SettingRow label="Meters" hint="How many, and what to call them">
+                    <MeterSetup
+                      meters={meters}
+                      pending={saveMeters.isPending}
+                      error={saveMeters.error ? String(saveMeters.error) : null}
+                      onSave={(next) => saveMeters.mutateAsync(next)}
+                    />
+                  </SettingRow>
+                ) : null}
                 <SettingRow label="Inverter's own draw" hint="Grid power its log doesn't show">
                   <div className="space-y-2">
                     <StandbyField
@@ -241,6 +258,7 @@ export function UnitsCard() {
                       onSave={(watts) => saveStandby.mutate(watts)}
                     />
                     <CalibrationHint
+                      meters={meters}
                       check={check}
                       gapHours={summary.bill ? summary.bill.elapsed_hours - summary.bill.log_hours : 0}
                       pending={saveStandby.isPending}
@@ -251,8 +269,9 @@ export function UnitsCard() {
                 </SettingRow>
               </dl>
               <p className="mt-5 max-w-3xl border-t pt-3 text-micro leading-relaxed text-muted-foreground">
-                Counted from the inverter's 5-minute log: the house load that solar and the battery didn't cover while the grid was on, plus
-                the inverter's own draw from the grid. Loads not wired through the inverter, and grid charging of the battery, aren't counted.
+                {sn
+                  ? "Counted from the inverter's log: the house load that solar didn't cover while the grid was on, plus the inverter's own draw from the grid. Loads not wired through the inverter aren't counted."
+                  : "Counted from the inverter's 5-minute log: the house load that solar and the battery didn't cover while the grid was on, plus the inverter's own draw from the grid. Loads not wired through the inverter, and grid charging of the battery, aren't counted."}{" "}
                 Meter readings rescale the counts to match what the meters really show.
               </p>
             </AccordionContent>
@@ -283,11 +302,11 @@ function ErrorText({ error }: { error: string | null }) {
   ) : null;
 }
 
-function ReadingPair({ label, reading }: { label: string; reading: MeterReading | undefined }) {
+function ReadingPair({ label, reading, meters }: { label: string; reading: MeterReading | undefined; meters: MeterInfo[] }) {
   return (
     <span className="inline-flex flex-col">
       <span className="text-micro text-muted-foreground">{label}</span>
-      <span className="font-medium tabular-nums text-foreground">{reading ? `${reading.meter1} · ${reading.meter2}` : "–"}</span>
+      <span className="font-medium tabular-nums text-foreground">{reading ? meters.map((meter) => reading.values[String(meter.id)] ?? 0).join(" · ") : "–"}</span>
     </span>
   );
 }
@@ -296,6 +315,7 @@ function MeterReadings({
   open,
   onOpenChange,
   billStart,
+  meters,
   opening,
   latest,
   pending,
@@ -306,20 +326,21 @@ function MeterReadings({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   billStart: string | null;
+  meters: MeterInfo[];
   opening: MeterReading | null;
   latest: MeterReading | null;
   pending: boolean;
   error: string | null;
-  onSave: (baseAt: string, base1: number, base2: number, at: string, meter1: number, meter2: number) => Promise<unknown>;
+  onSave: (baseAt: string, base: Record<number, number>, at: string, values: Record<number, number>) => Promise<unknown>;
   onRemove: (at: string) => void;
 }) {
+  const textOf = (reading: MeterReading | null) =>
+    Object.fromEntries(meters.map((meter) => [meter.id, reading ? String(reading.values[String(meter.id)] ?? 0) : ""]));
   const initial = () => ({
     baseAt: (opening?.at ?? billStart ?? "").slice(0, 16),
-    base1: opening ? String(opening.meter1) : "",
-    base2: opening ? String(opening.meter2) : "",
+    base: textOf(opening),
     at: latest ? latest.at.slice(0, 16) : localInputValue(new Date()),
-    meter1: latest ? String(latest.meter1) : "",
-    meter2: latest ? String(latest.meter2) : "",
+    values: textOf(latest),
   });
   const [draft, setDraft] = useState(initial);
   const [wasOpen, setWasOpen] = useState(open);
@@ -327,23 +348,26 @@ function MeterReadings({
     setWasOpen(open);
     if (open) setDraft(initial());
   }
-  const values = [draft.base1, draft.base2, draft.meter1, draft.meter2].map((text) => (text.trim() === "" ? NaN : Number(text)));
-  const ready = draft.baseAt !== "" && draft.at !== "" && values.every((value) => Number.isFinite(value) && value >= 0);
-  const backwards = ready && (values[2] < values[0] || values[3] < values[1]);
+  const multi = meters.length > 1;
+  const numberOf = (text: string | undefined) => (text == null || text.trim() === "" ? NaN : Number(text));
+  const baseNumbers = meters.map((meter) => numberOf(draft.base[meter.id]));
+  const latestNumbers = meters.map((meter) => numberOf(draft.values[meter.id]));
+  const ready = draft.baseAt !== "" && draft.at !== "" && [...baseNumbers, ...latestNumbers].every((value) => Number.isFinite(value) && value >= 0);
+  const backwards = ready && latestNumbers.some((value, index) => value < baseNumbers[index]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!ready || backwards) return;
-    const [base1, base2, meter1, meter2] = values;
+    const pairs = (numbers: number[]) => Object.fromEntries(meters.map((meter, index) => [meter.id, numbers[index]]));
     try {
-      await onSave(draft.baseAt, base1, base2, draft.at, meter1, meter2);
+      await onSave(draft.baseAt, pairs(baseNumbers), draft.at, pairs(latestNumbers));
       onOpenChange(false);
     } catch {
       return;
     }
   };
 
-  const input = (key: "base1" | "base2" | "meter1" | "meter2", label: string) => (
+  const input = (group: "base" | "values", id: number, label: string) => (
     <input
       type="number"
       inputMode="decimal"
@@ -351,19 +375,22 @@ function MeterReadings({
       step="any"
       aria-label={label}
       className={cn(FIELD, "w-24 pointer-coarse:w-28")}
-      value={draft[key]}
-      onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
+      value={draft[group][id]}
+      onChange={(event) => setDraft({ ...draft, [group]: { ...draft[group], [id]: event.target.value } })}
     />
   );
 
   if (open) {
     return (
       <form onSubmit={submit} className="space-y-3">
-        <div className="grid w-fit grid-cols-[auto_auto_auto_auto] items-center gap-x-3 gap-y-2">
+        <div className="grid w-fit items-center gap-x-3 gap-y-2" style={{ gridTemplateColumns: `repeat(${meters.length + 2}, auto)` }}>
           <span />
           <span className="text-micro font-medium uppercase tracking-wide">Taken</span>
-          <span className="text-micro font-medium uppercase tracking-wide">Meter 1</span>
-          <span className="text-micro font-medium uppercase tracking-wide">Meter 2</span>
+          {meters.map((meter) => (
+            <span key={meter.id} className="text-micro font-medium uppercase tracking-wide">
+              {meterLabel(meters, meter.id)}
+            </span>
+          ))}
           <span>Bill's meter photo</span>
           <input
             type="datetime-local"
@@ -372,19 +399,21 @@ function MeterReadings({
             value={draft.baseAt}
             onChange={(event) => setDraft({ ...draft, baseAt: event.target.value })}
           />
-          {input("base1", "Meter 1 in the bill's photo")}
-          {input("base2", "Meter 2 in the bill's photo")}
+          {meters.map((meter) => (
+            <span key={meter.id}>{input("base", meter.id, `${meterLabel(meters, meter.id)} in the bill's photo`)}</span>
+          ))}
           <span>Latest</span>
           <input
             type="datetime-local"
-            aria-label="When you read the meters"
+            aria-label={multi ? "When you read the meters" : "When you read the meter"}
             className={FIELD}
             value={draft.at}
             max={localInputValue(new Date())}
             onChange={(event) => setDraft({ ...draft, at: event.target.value })}
           />
-          {input("meter1", "Meter 1 at the latest reading")}
-          {input("meter2", "Meter 2 at the latest reading")}
+          {meters.map((meter) => (
+            <span key={meter.id}>{input("values", meter.id, `${meterLabel(meters, meter.id)} at the latest reading`)}</span>
+          ))}
         </div>
         <p className="max-w-lg text-micro leading-snug">
           A “Pro-Rata” bill's Present Reading is an estimate for the reading date. Use the number on the meter in the bill's photo, and the
@@ -413,11 +442,11 @@ function MeterReadings({
     <div className="space-y-2">
       {latest ? (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <ReadingPair label={opening ? readingMoment(opening.at) : "Bill's meter photo"} reading={opening ?? undefined} />
+          <ReadingPair label={opening ? readingMoment(opening.at) : "Bill's meter photo"} reading={opening ?? undefined} meters={meters} />
           <span aria-hidden className="text-muted-foreground">
             →
           </span>
-          <ReadingPair label={readingMoment(latest.at)} reading={latest} />
+          <ReadingPair label={readingMoment(latest.at)} reading={latest} meters={meters} />
           <span className="flex items-center gap-1">
             <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(true)} disabled={!billStart}>
               Edit
@@ -429,7 +458,7 @@ function MeterReadings({
         </div>
       ) : (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <span>Type in what both meters show, and the counts are corrected to match.</span>
+          <span>{multi ? "Type in what both meters show, and the counts are corrected to match." : "Type in what the meter shows, and the counts are corrected to match."}</span>
           <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(true)} disabled={!billStart}>
             Enter readings
           </Button>
@@ -441,6 +470,7 @@ function MeterReadings({
 }
 
 function AssignPast({
+  meters,
   open,
   onOpenChange,
   billStart,
@@ -451,6 +481,7 @@ function AssignPast({
   onAssign,
   onRemove,
 }: {
+  meters: MeterInfo[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
   billStart: string | null;
@@ -463,7 +494,7 @@ function AssignPast({
 }) {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
-  const [meter, setMeter] = useState<MeterNumber>(2);
+  const [meter, setMeter] = useState<MeterNumber>(meters[1]?.id ?? meters[0].id);
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
@@ -490,11 +521,11 @@ function AssignPast({
         <ul className="space-y-1">
           {assignments.map((assignment) => (
             <li key={assignment.from} className="flex flex-wrap items-center gap-2 tabular-nums">
-              <span className="size-2 shrink-0 rounded-full" style={{ background: GRID_FILL[String(assignment.meter) as "1" | "2"] }} aria-hidden />
+              <span className="size-2 shrink-0 rounded-full" style={{ background: METER_FILL[String(assignment.meter)] }} aria-hidden />
               <span className="text-foreground">
                 {readingMoment(assignment.from)} – {readingMoment(assignment.to)}
               </span>
-              <span>on Meter {assignment.meter}</span>
+              <span>on {meterLabel(meters, assignment.meter)}</span>
               <button type="button" disabled={pending} onClick={() => onRemove(assignment.from)} className={cn(TEXT_BUTTON, "hover:text-destructive")}>
                 Remove
               </button>
@@ -515,8 +546,11 @@ function AssignPast({
           <label className="inline-flex items-center gap-1.5">
             the grid was on
             <select className={FIELD} value={meter} onChange={(event) => setMeter(Number(event.target.value) as MeterNumber)}>
-              <option value={1}>Meter 1</option>
-              <option value={2}>Meter 2</option>
+              {meters.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {meterLabel(meters, option.id)}
+                </option>
+              ))}
             </select>
           </label>
           <Button type="submit" size="sm" disabled={pending || !from || !to}>
@@ -646,13 +680,88 @@ function StandbyField({
   );
 }
 
+const MAX_METERS = 4;
+
+function MeterSetup({
+  meters,
+  pending,
+  error,
+  onSave,
+}: {
+  meters: MeterInfo[];
+  pending: boolean;
+  error: string | null;
+  onSave: (meters: MeterInfo[]) => Promise<unknown>;
+}) {
+  const initial = () => meters.map((meter) => meter.name ?? "");
+  const [names, setNames] = useState(initial);
+  const [shown, setShown] = useState(meters);
+  if (meters !== shown) {
+    setShown(meters);
+    setNames(initial());
+  }
+  const draft: MeterInfo[] = names.map((name, index) => ({ id: index + 1, name: name.trim() === "" ? null : name.trim() }));
+  const changed = draft.length !== meters.length || draft.some((meter, index) => meter.id !== meters[index].id || meter.name !== meters[index].name);
+  const removed = meters.filter((meter) => meter.id > draft.length);
+
+  const setCount = (count: number) => setNames(Array.from({ length: count }, (_, index) => names[index] ?? ""));
+
+  return (
+    <div className="space-y-2">
+      <label className="inline-flex items-center gap-2">
+        Electricity meters
+        <select className={FIELD} value={names.length} disabled={pending} onChange={(event) => setCount(Number(event.target.value))}>
+          {Array.from({ length: MAX_METERS }, (_, index) => index + 1).map((count) => (
+            <option key={count} value={count}>
+              {count}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        {names.map((name, index) => (
+          <input
+            key={index}
+            type="text"
+            maxLength={24}
+            aria-label={`Name of meter ${index + 1}`}
+            placeholder={`Meter ${index + 1}`}
+            className={cn(FIELD, "w-28 pointer-coarse:w-32")}
+            value={name}
+            disabled={pending}
+            onChange={(event) => setNames(names.map((current, at) => (at === index ? event.target.value : current)))}
+          />
+        ))}
+      </div>
+      {removed.length > 0 ? (
+        <p className="leading-snug">
+          {removed.length === 1 ? `${meterLabel(meters, removed[0].id)}'s` : "Their"} past units stay in the records.
+        </p>
+      ) : null}
+      {changed ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" size="sm" disabled={pending} onClick={() => void onSave(draft).catch(() => undefined)}>
+            Save meters
+          </Button>
+          <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={() => setNames(initial())}>
+            Cancel
+          </Button>
+        </div>
+      ) : null}
+      <ErrorText error={error} />
+    </div>
+  );
+}
+
 function CalibrationHint({
+  meters,
   check,
   gapHours,
   pending,
   onUse,
   onFixReadings,
 }: {
+  meters: MeterInfo[];
   check: MeterCheck | null;
   gapHours: number;
   pending: boolean;
@@ -660,14 +769,14 @@ function CalibrationHint({
   onFixReadings: () => void;
 }) {
   if (!check) {
-    return <p className="max-w-md leading-snug">Enter meter readings and the app will tell you whether this needs changing.</p>;
+    return <p className="max-w-md leading-snug">Enter {meters.length > 1 ? "meter readings" : "a meter reading"} and the app will tell you whether this needs changing.</p>;
   }
   if (check.suspect) {
     return (
       <p className="flex max-w-md items-start gap-1.5 leading-snug">
         <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
         <span>
-          Leave this as it is for now — Meter {check.suspect.meter}'s readings don't line up with the log yet.{" "}
+          Leave this as it is for now — {meterLabel(meters, check.suspect.meter)}'s readings don't line up with the log yet.{" "}
           <button type="button" onClick={onFixReadings} className={TEXT_BUTTON}>
             Check the readings
           </button>
@@ -679,18 +788,18 @@ function CalibrationHint({
     return (
       <p className="flex items-center gap-1.5">
         <CircleCheck className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden />
-        The app matches your meters.
+        {meters.length > 1 ? "The app matches your meters." : "The app matches your meter."}
       </p>
     );
   }
   if (check.suggestedWatts == null) {
-    return <p className="max-w-md leading-snug">The app is off from your meters, but it's too early to tell why. Check again after a few more days.</p>;
+    return <p className="max-w-md leading-snug">The app is off from your {meters.length > 1 ? "meters" : "meter"}, but it's too early to tell why. Check again after a few more days.</p>;
   }
   const more = check.extraKwh > 0;
   return (
     <div className="max-w-md space-y-2 leading-snug">
       <p>
-        Your meters show <span className="font-medium text-foreground">{unitsLabel(Math.abs(check.extraKwh))}</span> {more ? "more" : "fewer"}{" "}
+        Your {meters.length > 1 ? "meters show" : "meter shows"} <span className="font-medium text-foreground">{unitsLabel(Math.abs(check.extraKwh))}</span> {more ? "more" : "fewer"}{" "}
         than the app counted since {dayMonth(check.meters.start.at)}. About{" "}
         <span className="font-medium text-foreground">{check.suggestedWatts} W</span> would close the gap
         {gapHours >= 1 ? ` — some of it may be the ${fmtNumber(gapHours, 1)} h missing from the log` : ""}.
@@ -763,7 +872,8 @@ function Digit({ digit, dim = false, fraction = false }: { digit: string; dim?: 
   );
 }
 
-function TodayColumn({ summary }: { summary: EnergySummary }) {
+function TodayColumn({ summary, solarOnly }: { summary: EnergySummary; solarOnly: boolean }) {
+  const meters = summary.configured_meters;
   const today = summary.today;
   const yesterday = summary.yesterday;
   return (
@@ -778,7 +888,7 @@ function TodayColumn({ summary }: { summary: EnergySummary }) {
           <p className="mt-4 text-sm tabular-nums">
             The house used <span className="font-semibold">{unitsLabel(today.house_kwh)}</span>
           </p>
-          <ShareBar day={today} />
+          <ShareBar day={today} meters={meters} solarOnly={solarOnly} />
         </>
       ) : summary.error ? (
         <p className="mt-2 text-sm text-muted-foreground">Today's numbers show up once the inverter cloud answers.</p>
@@ -792,7 +902,7 @@ function TodayColumn({ summary }: { summary: EnergySummary }) {
         {yesterday && yesterday.house_kwh > 0 ? (
           <>
             Yesterday <span className="font-semibold text-foreground">{unitsLabel(yesterday.grid_kwh)}</span> from the grid ·{" "}
-            {fmtUnits(Math.max(0, yesterday.house_kwh - yesterday.grid_kwh))} from solar and the battery
+            {fmtUnits(Math.max(0, yesterday.house_kwh - yesterday.grid_kwh))} {solarOnly ? "from solar" : "from solar and the battery"}
           </>
         ) : (
           "Yesterday isn't in the records yet."
@@ -802,16 +912,20 @@ function TodayColumn({ summary }: { summary: EnergySummary }) {
   );
 }
 
-function ShareBar({ day }: { day: DayUnits }) {
+function ShareBar({ day, meters, solarOnly }: { day: DayUnits; meters: MeterInfo[]; solarOnly: boolean }) {
+  const multi = meters.length > 1;
   const grid = [
-    { label: "Grid · Meter 1", kwh: day.meter1_kwh, fill: GRID_FILL["1"] },
-    { label: "Grid · Meter 2", kwh: day.meter2_kwh, fill: GRID_FILL["2"] },
-    { label: "Grid · not assigned", kwh: day.unassigned_kwh, fill: GRID_FILL.none },
+    ...meters.map((meter) => ({
+      label: multi ? `Grid · ${meterLabel(meters, meter.id)}` : "Grid",
+      kwh: meterKwh(day, meters, meter.id),
+      fill: METER_FILL[String(meter.id)],
+    })),
+    ...(multi ? [{ label: "Grid · not assigned", kwh: day.unassigned_kwh, fill: METER_FILL.none }] : []),
   ].filter((part) => part.kwh >= 0.005);
   const parts = [
-    ...(grid.length > 0 ? grid : [{ label: "Grid", kwh: 0, fill: GRID_FILL.none }]),
+    ...(grid.length > 0 ? grid : [{ label: "Grid", kwh: 0, fill: METER_FILL.none }]),
     { label: "Solar", kwh: day.solar_kwh, fill: SOLAR_FILL },
-    { label: "Battery", kwh: day.battery_kwh, fill: BATTERY_FILL },
+    ...(solarOnly && day.battery_kwh <= 0 ? [] : [{ label: "Battery", kwh: day.battery_kwh, fill: BATTERY_FILL }]),
   ];
   const sum = parts.reduce((total, part) => total + part.kwh, 0);
   const total = sum > 0 ? sum : 1;
@@ -838,11 +952,13 @@ function ShareBar({ day }: { day: DayUnits }) {
 }
 
 function MeterSwitcher({
+  meters,
   active,
   pending,
   error,
   onSwitch,
 }: {
+  meters: MeterInfo[];
   active: MeterNumber | null;
   pending: boolean;
   error: string | null;
@@ -880,16 +996,16 @@ function MeterSwitcher({
           value={active != null ? [String(active)] : []}
           onValueChange={(next) => {
             const meter = Number(next[0]);
-            if (meter === 1 || meter === 2) begin(meter);
+            if (meters.some((option) => option.id === meter)) begin(meter);
           }}
           disabled={pending}
           spacing={0.5}
           className="rounded-md border border-border p-0.5"
         >
-          {METERS.map((meter) => (
-            <ToggleGroupItem key={meter} value={String(meter)} size="sm" className="h-auto gap-1.5 rounded px-2.5 py-1 font-medium">
-              <span className="size-2 rounded-full" style={{ background: GRID_FILL[String(meter) as "1" | "2"] }} aria-hidden />
-              Meter {meter}
+          {meters.map((meter) => (
+            <ToggleGroupItem key={meter.id} value={String(meter.id)} size="sm" className="h-auto gap-1.5 rounded px-2.5 py-1 font-medium">
+              <span className="size-2 rounded-full" style={{ background: METER_FILL[String(meter.id)] }} aria-hidden />
+              {meterLabel(meters, meter.id)}
             </ToggleGroupItem>
           ))}
         </ToggleGroup>
@@ -897,7 +1013,7 @@ function MeterSwitcher({
       {target != null ? (
         <form onSubmit={submit} className="flex flex-wrap items-center gap-2 text-xs sm:justify-end">
           <label className="inline-flex items-center gap-1.5">
-            Switched to Meter {target} at
+            Switched to {target != null ? meterLabel(meters, target) : ""} at
             <input type="time" value={time} max={openedAt} onChange={(event) => setTime(event.target.value)} className={FIELD} />
           </label>
           <Button type="submit" size="sm" disabled={pending}>
@@ -930,12 +1046,13 @@ function PlanBand({
   error: string | null;
   onSwitch: (meter: MeterNumber, at: string | null) => Promise<unknown>;
 }) {
-  const { balance, bill, active_meter: active } = summary;
-  const used = (meter: MeterNumber) => (check ? check.meters[METER_KEY[meter]] : (bill?.so_far[METER_KEY[meter]] ?? 0));
+  const { balance, bill, active_meter: active, configured_meters: meters } = summary;
+  const used = (meter: MeterNumber) => (check ? check.meters.per_meter[String(meter)] : bill?.so_far.per_meter[String(meter)]) ?? 0;
   return (
     <div className="space-y-4 border-b px-4 sm:px-5 py-4">
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
         <PlanHeadline
+          meters={meters}
           balance={balance}
           active={active}
           since={summary.active_since}
@@ -944,9 +1061,9 @@ function PlanBand({
           pending={pending}
           onSwitched={(meter) => void onSwitch(meter, null)}
         />
-        <MeterSwitcher active={active} pending={pending} error={error} onSwitch={onSwitch} />
+        <MeterSwitcher meters={meters} active={active} pending={pending} error={error} onSwitch={onSwitch} />
       </div>
-      {bill ? <MeterBars bill={bill} used={used} balance={balance} active={active} /> : null}
+      {bill ? <MeterBars meters={meters} bill={bill} used={used} balance={balance} active={active} /> : null}
     </div>
   );
 }
@@ -967,6 +1084,7 @@ function roughWait(at: string): string {
 }
 
 function PlanHeadline({
+  meters,
   balance,
   active,
   since,
@@ -975,6 +1093,7 @@ function PlanHeadline({
   pending,
   onSwitched,
 }: {
+  meters: MeterInfo[];
   balance: MeterBalance | null;
   active: MeterNumber | null;
   since: string | null;
@@ -986,7 +1105,8 @@ function PlanHeadline({
   if (active == null) {
     return <p className="text-sm text-muted-foreground">Tap the meter the changeover switch is on, and this will say when to swap.</p>;
   }
-  const onSince = since ? `On Meter ${active} since ${sinceLabel(since)}` : null;
+  const name = (id: number) => meterLabel(meters, id);
+  const onSince = since ? `On ${name(active)} since ${sinceLabel(since)}` : null;
   if (!balance || !end) {
     return (
       <div className="space-y-1">
@@ -998,16 +1118,19 @@ function PlanHeadline({
   const to = balance.switch_to;
   const due = to != null && balance.switch_at != null && new Date(balance.switch_at) <= new Date();
   const headline =
-    to == null ? `Stay on Meter ${active} until the reading` : due ? `Switch to Meter ${to} now` : `Switch to Meter ${to} ${switchMoment(balance.switch_at!)}`;
-  const even = Math.abs(balance.meter1_kwh - balance.meter2_kwh) < 1;
+    to == null ? `Stay on ${name(active)} until the reading` : due ? `Switch to ${name(to)} now` : `Switch to ${name(to)} ${switchMoment(balance.switch_at!)}`;
+  const finish = (id: number) => balance.per_meter[String(id)] ?? 0;
+  const ends = meters.map((meter) => finish(meter.id));
+  const even = Math.max(...ends) - Math.min(...ends) < 1;
+  const others = meters.filter((meter) => meter.id !== active);
   const detail =
     to == null
       ? even
-        ? `both meters end near ${unitsLabel((balance.meter1_kwh + balance.meter2_kwh) / 2)} on ${dayMonth(end)}`
-        : `Meter ${3 - active} is already ahead, so Meter ${active} takes the rest of the bill`
+        ? `${meters.length === 2 ? "both meters" : "all meters"} end near ${unitsLabel(ends.reduce((total, kwh) => total + kwh, 0) / ends.length)} on ${dayMonth(end)}`
+        : `${others.length === 1 ? `${name(others[0].id)} is` : "the other meters are"} already ahead, so ${name(active)} takes the rest of the bill`
       : due
-        ? `Meter ${active} has its share; Meter ${to} takes the rest, about ${unitsLabel(balance[METER_KEY[to]] - used(to))}`
-        : `stay for ~${unitsLabel(balance[METER_KEY[active]] - used(active))} more (${roughWait(balance.switch_at!)}), then Meter ${to} takes the rest`;
+        ? `${name(active)} has its share; ${name(to)} takes the rest, about ${unitsLabel(finish(to) - used(to))}`
+        : `stay for ~${unitsLabel(finish(active) - used(active))} more (${roughWait(balance.switch_at!)}), then ${name(to)} takes the rest`;
   const subline = [onSince, detail].filter(Boolean).join(" · ");
   return (
     <div className="min-w-0 space-y-1" role="status">
@@ -1018,7 +1141,7 @@ function PlanHeadline({
       <p className="pl-6 text-xs tabular-nums text-muted-foreground">{subline.charAt(0).toUpperCase() + subline.slice(1)}</p>
       {due && to != null ? (
         <Button type="button" size="sm" variant="outline" className="mt-1 ml-6" disabled={pending} onClick={() => onSwitched(to)}>
-          I've switched to Meter {to}
+          I've switched to {meterLabel(meters, to)}
         </Button>
       ) : null}
     </div>
@@ -1028,19 +1151,21 @@ function PlanHeadline({
 const BAR_ROW = "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 sm:grid-cols-[8rem_minmax(0,1fr)_7.5rem]";
 
 function MeterBars({
+  meters,
   bill,
   used,
   balance,
   active,
 }: {
+  meters: MeterInfo[];
   bill: BillPeriod;
   used: (meter: MeterNumber) => number;
   balance: MeterBalance | null;
   active: MeterNumber | null;
 }) {
-  const finish = (meter: MeterNumber) => (balance ? balance[METER_KEY[meter]] : null);
+  const finish = (meter: MeterNumber) => (balance ? (balance.per_meter[String(meter)] ?? 0) : null);
   const target = balance?.target_kwh ?? null;
-  const scale = Math.max(1, target ?? 0, ...METERS.map((meter) => Math.max(used(meter), finish(meter) ?? 0))) * 1.05;
+  const scale = Math.max(1, target ?? 0, ...meters.map((meter) => Math.max(used(meter.id), finish(meter.id) ?? 0))) * 1.05;
   const share = (kwh: number) => Math.min(100, (Math.max(0, kwh) / scale) * 100);
   const pct = (kwh: number) => `${share(kwh)}%`;
   const endLabel = dayMonth(bill.end);
@@ -1063,19 +1188,20 @@ function MeterBars({
           </div>
         </div>
       ) : null}
-      {METERS.map((meter) => {
-        const fill = GRID_FILL[String(meter) as "1" | "2"];
+      {meters.map(({ id: meter }) => {
+        const fill = METER_FILL[String(meter)];
         const now = used(meter);
         const end = finish(meter);
+        const name = meterLabel(meters, meter);
         const planned = end != null && end - now >= 0.05;
-        const label = `Meter ${meter}: ${unitsLabel(now)} so far${planned ? `, about ${unitsLabel(end)} by ${endLabel} on the plan` : ""}${
+        const label = `${name}: ${unitsLabel(now)} so far${planned ? `, about ${unitsLabel(end)} by ${endLabel} on the plan` : ""}${
           target != null ? `; an even share is ${unitsLabel(target)}` : ""
         }`;
         return (
           <div key={meter} className={BAR_ROW}>
             <span className="order-1 inline-flex items-center gap-2 text-muted-foreground">
               <span className="size-2 shrink-0 rounded-full" style={{ background: fill }} aria-hidden />
-              Meter {meter}
+              {name}
               {meter === active ? <span className="text-micro">· on now</span> : null}
             </span>
             <span className="order-2 text-right sm:order-3">
@@ -1103,16 +1229,16 @@ function BillsColumn({
   summary: EnergySummary;
   check: MeterCheck | null;
   onCheckReadings: () => void;
-  billUnits: { pending: boolean; error: string | null; onSave: (meter1: number, meter2: number) => Promise<unknown> };
+  billUnits: { pending: boolean; error: string | null; onSave: (values: Record<number, number>) => Promise<unknown> };
 }) {
   return (
     <div className="space-y-5 border-t px-4 sm:px-5 py-4 lg:border-t-0">
       {summary.bill ? (
-        <CurrentBill period={summary.bill} check={check} onCheckReadings={onCheckReadings} />
+        <CurrentBill period={summary.bill} meters={summary.configured_meters} check={check} onCheckReadings={onCheckReadings} />
       ) : (
         <p className="text-sm text-muted-foreground">Set the reading day below to start counting this bill.</p>
       )}
-      {summary.previous_bill ? <LastBill period={summary.previous_bill} billed={summary.previous_billed} {...billUnits} /> : null}
+      {summary.previous_bill ? <LastBill meters={summary.configured_meters} period={summary.previous_bill} billed={summary.previous_billed} {...billUnits} /> : null}
     </div>
   );
 }
@@ -1128,8 +1254,18 @@ function SectionHeading({ title, period }: { title: string; period: BillPeriod }
   );
 }
 
-function CurrentBill({ period, check, onCheckReadings }: { period: BillPeriod; check: MeterCheck | null; onCheckReadings: () => void }) {
-  const total = check ? check.meters.meter1_kwh + check.meters.meter2_kwh : period.so_far.grid_kwh;
+function CurrentBill({
+  period,
+  meters,
+  check,
+  onCheckReadings,
+}: {
+  period: BillPeriod;
+  meters: MeterInfo[];
+  check: MeterCheck | null;
+  onCheckReadings: () => void;
+}) {
+  const total = check ? meters.reduce((sum, meter) => sum + (check.meters.per_meter[String(meter.id)] ?? 0), 0) : period.so_far.grid_kwh;
   const forecastTotal = check ? check.forecastTotal : (period.projected?.grid_kwh ?? null);
 
   return (
@@ -1148,18 +1284,18 @@ function CurrentBill({ period, check, onCheckReadings }: { period: BillPeriod; c
         <>
           <p className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs tabular-nums text-muted-foreground">
             <CircleCheck className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden />
-            Checked with your meters {readingMoment(check.meters.latest.at)}
+            Checked with your {meters.length > 1 ? "meters" : "meter"} {readingMoment(check.meters.latest.at)}
             <button type="button" onClick={onCheckReadings} className={TEXT_BUTTON}>
               Update
             </button>
           </p>
-          <MetersVsLog period={period} meters={check.meters} />
+          <MetersVsLog period={period} configured={meters} meters={check.meters} />
         </>
       ) : (
         <p className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
           Estimated from the inverter's log ·
           <button type="button" onClick={onCheckReadings} className={TEXT_BUTTON}>
-            Check against your meters
+            Check against your {meters.length > 1 ? "meters" : "meter"}
           </button>
         </p>
       )}
@@ -1167,14 +1303,19 @@ function CurrentBill({ period, check, onCheckReadings }: { period: BillPeriod; c
   );
 }
 
-function MetersVsLog({ period, meters }: { period: BillPeriod; meters: MetersNow }) {
+function MetersVsLog({ period, configured, meters }: { period: BillPeriod; configured: MeterInfo[]; meters: MetersNow }) {
   const log = period.so_far;
+  const multi = configured.length > 1;
   const rows = [
-    { label: "Meter 1", fill: GRID_FILL["1"], meter: meters.meter1_kwh, log: log.meter1_kwh },
-    { label: "Meter 2", fill: GRID_FILL["2"], meter: meters.meter2_kwh, log: log.meter2_kwh },
-    ...(log.unassigned_kwh >= 0.005 ? [{ label: "Not on a meter", fill: GRID_FILL.none, meter: null, log: log.unassigned_kwh }] : []),
+    ...configured.map((meter) => ({
+      label: meterLabel(configured, meter.id),
+      fill: METER_FILL[String(meter.id)],
+      meter: meters.per_meter[String(meter.id)] ?? 0,
+      log: meterKwh(log, configured, meter.id),
+    })),
+    ...(multi && log.unassigned_kwh >= 0.005 ? [{ label: "Not on a meter", fill: METER_FILL.none, meter: null, log: log.unassigned_kwh }] : []),
   ];
-  const meterTotal = meters.meter1_kwh + meters.meter2_kwh;
+  const meterTotal = configured.reduce((total, meter) => total + (meters.per_meter[String(meter.id)] ?? 0), 0);
   const gap = meterTotal - log.grid_kwh;
   return (
     <div className="mt-3">
@@ -1185,7 +1326,7 @@ function MetersVsLog({ period, meters }: { period: BillPeriod; meters: MetersNow
               <span className="sr-only">Meter</span>
             </th>
             <th scope="col" className="pb-1 text-right font-normal">
-              Meters
+              {multi ? "Meters" : "Meter"}
             </th>
             <th scope="col" className="pb-1 text-right font-normal">
               Inverter log
@@ -1217,7 +1358,7 @@ function MetersVsLog({ period, meters }: { period: BillPeriod; meters: MetersNow
       {Math.abs(gap) >= 0.05 && meterTotal > 0 ? (
         <p className="mt-1.5 text-xs tabular-nums text-muted-foreground">
           The inverter log is {unitsLabel(Math.abs(gap))} ({fmtNumber((Math.abs(gap) / meterTotal) * 100, 0)}%) {gap > 0 ? "under" : "over"} the
-          meters
+          {multi ? " meters" : " meter"}
         </p>
       ) : null}
     </div>
@@ -1225,28 +1366,30 @@ function MetersVsLog({ period, meters }: { period: BillPeriod; meters: MetersNow
 }
 
 function LastBill({
+  meters,
   period,
   billed: bill,
   pending,
   error,
   onSave,
 }: {
+  meters: MeterInfo[];
   period: BillPeriod;
   billed: BilledUnits | null;
   pending: boolean;
   error: string | null;
-  onSave: (meter1: number, meter2: number) => Promise<unknown>;
+  onSave: (values: Record<number, number>) => Promise<unknown>;
 }) {
-  const billed = bill ? { 1: bill.meter1, 2: bill.meter2 } : null;
+  const billed = bill ? Object.fromEntries(meters.map((meter) => [meter.id, bill.values[String(meter.id)] ?? 0])) : null;
   const counted = period.so_far.grid_kwh;
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState({ meter1: "", meter2: "" });
-  const values = [draft.meter1, draft.meter2].map((text) => (text.trim() === "" ? NaN : Number(text)));
+  const [draft, setDraft] = useState<Record<number, string>>({});
+  const values = meters.map((meter) => ((draft[meter.id] ?? "").trim() === "" ? NaN : Number(draft[meter.id])));
   const ready = values.every((value) => Number.isFinite(value) && value >= 0);
   const missing = period.days_total - period.days_with_data;
 
   const begin = () => {
-    setDraft({ meter1: billed ? String(billed[1]) : "", meter2: billed ? String(billed[2]) : "" });
+    setDraft(Object.fromEntries(meters.map((meter) => [meter.id, billed ? String(billed[meter.id]) : ""])));
     setEditing(true);
   };
 
@@ -1254,14 +1397,14 @@ function LastBill({
     event.preventDefault();
     if (!ready) return;
     try {
-      await onSave(values[0], values[1]);
+      await onSave(Object.fromEntries(meters.map((meter, index) => [meter.id, values[index]])));
       setEditing(false);
     } catch {
       return;
     }
   };
 
-  const total = billed ? billed[1] + billed[2] : counted;
+  const total = billed ? meters.reduce((sum, meter) => sum + billed[meter.id], 0) : counted;
   const off = billed && total > 0 ? (total - counted) / total : null;
 
   return (
@@ -1269,28 +1412,29 @@ function LastBill({
       <SectionHeading title="Last bill" period={period} />
       <p className="mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-1 tabular-nums">
         <span className="text-base font-semibold">{unitsLabel(total)}</span>
-        {billed ? <span className="text-xs text-muted-foreground">Meter 1 {fmtUnits(billed[1])} · Meter 2 {fmtUnits(billed[2])}</span> : null}
+        {billed && meters.length > 1 ? (
+          <span className="text-xs text-muted-foreground">
+            {meters.map((meter) => `${meterLabel(meters, meter.id)} ${fmtUnits(billed[meter.id])}`).join(" · ")}
+          </span>
+        ) : null}
       </p>
       {editing ? (
         <form onSubmit={submit} className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span>Units on the bill</span>
-          {METERS.map((meter) => {
-            const key = meter === 1 ? "meter1" : "meter2";
-            return (
-              <label key={meter} className="inline-flex items-center gap-1.5">
-                Meter {meter}
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  min={0}
-                  step="any"
-                  className={cn(FIELD, "w-20 pointer-coarse:w-24")}
-                  value={draft[key]}
-                  onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
-                />
-              </label>
-            );
-          })}
+          {meters.map((meter) => (
+            <label key={meter.id} className="inline-flex items-center gap-1.5">
+              {meterLabel(meters, meter.id)}
+              <input
+                type="number"
+                inputMode="decimal"
+                min={0}
+                step="any"
+                className={cn(FIELD, "w-20 pointer-coarse:w-24")}
+                value={draft[meter.id] ?? ""}
+                onChange={(event) => setDraft({ ...draft, [meter.id]: event.target.value })}
+              />
+            </label>
+          ))}
           <Button type="submit" size="sm" disabled={pending || !ready}>
             Save
           </Button>
@@ -1351,6 +1495,7 @@ interface AttentionItem {
 
 function AttentionStrip({
   summary,
+  meters,
   check,
   pending,
   error,
@@ -1359,6 +1504,7 @@ function AttentionStrip({
   onCheckReadings,
 }: {
   summary: EnergySummary;
+  meters: MeterInfo[];
   check: MeterCheck | null;
   pending: boolean;
   error: string | null;
@@ -1367,7 +1513,7 @@ function AttentionStrip({
   onCheckReadings: () => void;
 }) {
   const items: AttentionItem[] = [];
-  const unassigned = summary.bill?.so_far.unassigned_kwh ?? 0;
+  const unassigned = meters.length > 1 ? (summary.bill?.so_far.unassigned_kwh ?? 0) : 0;
   const suspect = check?.suspect;
   if (unassigned >= 0.005) {
     const window = summary.bill ? unassignedWindow(summary.bill.start, summary.assignments) : null;
@@ -1377,13 +1523,13 @@ function AttentionStrip({
         <>
           <span className="font-medium text-foreground">{unitsLabel(unassigned)}</span> in the log aren't on a meter yet
           {window ? ` (${readingMoment(window.from)} – ${readingMoment(window.to)})` : ""}
-          {suspect ? ` — Meter ${suspect.meter} rose ${unitsLabel(suspect.used)} this bill, so they're probably Meter ${suspect.meter}'s` : ""}
+          {suspect ? ` — ${meterLabel(meters, suspect.meter)} rose ${unitsLabel(suspect.used)} this bill, so they're probably ${meterLabel(meters, suspect.meter)}'s` : ""}
         </>
       ),
       actions:
         suspect && window
           ? [
-              { label: `Assign to Meter ${suspect.meter}`, onClick: () => onQuickAssign(window.from, window.to, suspect.meter) },
+              { label: `Assign to ${meterLabel(meters, suspect.meter)}`, onClick: () => onQuickAssign(window.from, window.to, suspect.meter) },
               { label: "Other…", onClick: onAssign },
             ]
           : [{ label: "Assign", onClick: onAssign }],
@@ -1391,7 +1537,7 @@ function AttentionStrip({
   } else if (suspect) {
     items.push({
       key: "suspect",
-      text: `Meter ${suspect.meter} rose ${unitsLabel(suspect.used)} this bill but the log has almost nothing on it — the last-bill reading may be an estimate`,
+      text: `${meterLabel(meters, suspect.meter)} rose ${unitsLabel(suspect.used)} this bill but the log has almost nothing on it — the last-bill reading may be an estimate`,
       actions: [{ label: "Fix readings", onClick: onCheckReadings }],
     });
   }
@@ -1440,16 +1586,21 @@ interface ChartRow {
   day: DayUnits;
   partial: boolean;
   month: string | null;
-  m1: number;
-  m2: number;
-  none: number;
+  kwh: Record<string, number>;
 }
 
-const SEGMENTS: { key: "none" | "m2" | "m1"; fill: "1" | "2" | "none"; label: string }[] = [
-  { key: "none", fill: "none", label: "Not assigned" },
-  { key: "m2", fill: "2", label: "Meter 2" },
-  { key: "m1", fill: "1", label: "Meter 1" },
-];
+interface Segment {
+  key: string;
+  fill: string;
+  label: string;
+}
+
+function segmentsOf(meters: MeterInfo[]): Segment[] {
+  return [
+    ...(meters.length > 1 ? [{ key: "none", fill: "none", label: "Not assigned" }] : []),
+    ...[...meters].reverse().map((meter) => ({ key: String(meter.id), fill: String(meter.id), label: meterLabel(meters, meter.id) })),
+  ];
+}
 
 function DayTick({ x, y, payload, rows, todayKey }: { x?: number | string; y?: number | string; payload?: { value: string }; rows: ChartRow[]; todayKey?: string }) {
   const row = rows.find((item) => item.date === payload?.value);
@@ -1469,7 +1620,8 @@ function DayTick({ x, y, payload, rows, todayKey }: { x?: number | string; y?: n
   );
 }
 
-function RecentColumn({ days, billStart }: { days: DayUnits[]; billStart: string | null }) {
+function RecentColumn({ days, meters, billStart }: { days: DayUnits[]; meters: MeterInfo[]; billStart: string | null }) {
+  const segments = segmentsOf(meters);
   const peak = Math.max(0.5, ...days.map((day) => day.grid_kwh));
   const step = chartStep(peak);
   const top = Math.ceil(peak / step) * step;
@@ -1487,12 +1639,13 @@ function RecentColumn({ days, billStart }: { days: DayUnits[]; billStart: string
       day,
       partial: day.date === todayKey,
       month: index === 0 || date.getDate() === 1 ? date.toLocaleDateString("en-GB", { month: "short" }) : null,
-      m1: hasData ? day.meter1_kwh : 0,
-      m2: hasData ? day.meter2_kwh : 0,
-      none: hasData ? day.unassigned_kwh : 0,
+      kwh: Object.fromEntries([
+        ...meters.map((meter) => [String(meter.id), hasData ? meterKwh(day, meters, meter.id) : 0]),
+        ["none", hasData && meters.length > 1 ? day.unassigned_kwh : 0],
+      ]),
     };
   });
-  const present = [...SEGMENTS].reverse().filter((segment) => rows.some((row) => row[segment.key] >= 0.005));
+  const present = [...segments].reverse().filter((segment) => rows.some((row) => row.kwh[segment.key] >= 0.005));
 
   return (
     <div className="border-t px-4 sm:px-5 py-4 lg:border-t-0">
@@ -1530,7 +1683,7 @@ function RecentColumn({ days, billStart }: { days: DayUnits[]; billStart: string
                 if (!active || !row) return null;
                 const { day } = row;
                 const date = parseDay(day.date).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
-                const parts = SEGMENTS.filter((segment) => row[segment.key] >= 0.005).reverse();
+                const parts = segments.filter((segment) => row.kwh[segment.key] >= 0.005).reverse();
                 return (
                   <ChartTooltipBox>
                     <p className="font-medium">
@@ -1548,8 +1701,8 @@ function RecentColumn({ days, billStart }: { days: DayUnits[]; billStart: string
                         {parts.length > 1
                           ? parts.map((segment) => (
                               <p key={segment.key} className="flex items-center gap-1.5 text-muted-foreground">
-                                <span className="size-2 rounded-xs" style={{ background: GRID_FILL[segment.fill] }} aria-hidden />
-                                {segment.label} <span className="text-foreground">{fmtUnits(row[segment.key])}</span>
+                                <span className="size-2 rounded-xs" style={{ background: METER_FILL[segment.fill] }} aria-hidden />
+                                {segment.label} <span className="text-foreground">{fmtUnits(row.kwh[segment.key])}</span>
                               </p>
                             ))
                           : null}
@@ -1559,8 +1712,8 @@ function RecentColumn({ days, billStart }: { days: DayUnits[]; billStart: string
                 );
               }}
             />
-            {SEGMENTS.map((segment) => (
-              <Bar key={segment.key} dataKey={segment.key} stackId="grid" fill={GRID_FILL[segment.fill]} isAnimationActive={false}>
+            {segments.map((segment) => (
+              <Bar key={segment.key} dataKey={(row: ChartRow) => row.kwh[segment.key]} stackId="grid" fill={METER_FILL[segment.fill]} isAnimationActive={false}>
                 {rows.map((row) => (
                   <Cell key={row.date} fillOpacity={row.partial ? 0.55 : 1} />
                 ))}
@@ -1571,7 +1724,7 @@ function RecentColumn({ days, billStart }: { days: DayUnits[]; billStart: string
       </div>
       <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-micro text-muted-foreground">
         {present.map((segment) => (
-          <Legend key={segment.key} fill={GRID_FILL[segment.fill]} label={segment.label} />
+          <Legend key={segment.key} fill={METER_FILL[segment.fill]} label={segment.label} />
         ))}
         {billInView ? (
           <span className="inline-flex items-center gap-1.5">

@@ -3,6 +3,7 @@ pub mod records;
 pub mod runner;
 pub mod tariff;
 pub mod units;
+pub mod watchpower;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -16,8 +17,8 @@ use crate::automation::history::HistoryStore;
 use records::EnergyRecords;
 use tariff::{expected_bill, savings, BillEstimate, BillRates, PeriodSavings, PeriodUsage};
 use units::{
-    bill_period, compute_day, counted_since, meter_balance, meters_now, split_day, BillPeriod, DayUnits, HourUnits, MeterAssignment,
-    BilledUnits, MeterBalance, MeterReading, MetersNow, Reading, UnitPoint,
+    bill_period, compute_day, counted_since, meter_balance, meters_now, per_meter, split_day, BillPeriod, DayUnits, HourUnits, MeterAssignment,
+    BilledUnits, MeterBalance, MeterReading, MetersNow, PerMeter, Reading, UnitPoint, MAX_METERS,
 };
 
 const RECENT_DAYS: i64 = 14;
@@ -40,7 +41,18 @@ fn default_standby_w() -> f64 {
     14.0
 }
 
+fn legacy_meters() -> Vec<MeterInfo> {
+    (1..=2).map(|id| MeterInfo { id, name: None }).collect()
+}
+
 pub const MAX_STANDBY_W: f64 = 100.0;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MeterInfo {
+    pub id: u8,
+    #[serde(default)]
+    pub name: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct EnergyConfig {
@@ -52,6 +64,8 @@ pub struct EnergyConfig {
     pub standby_w: f64,
     #[serde(default)]
     pub rates: BillRates,
+    #[serde(default = "legacy_meters")]
+    pub meters: Vec<MeterInfo>,
 }
 
 impl Default for EnergyConfig {
@@ -61,6 +75,7 @@ impl Default for EnergyConfig {
             bill_reading_time: default_reading_time(),
             standby_w: default_standby_w(),
             rates: BillRates::default(),
+            meters: vec![MeterInfo { id: 1, name: None }],
         }
     }
 }
@@ -70,6 +85,26 @@ pub fn parse_reading_time(text: &str) -> Option<NaiveTime> {
 }
 
 impl EnergyConfig {
+    pub fn meter_ids(&self) -> Vec<u8> {
+        let mut ids: Vec<u8> = Vec::new();
+        for meter in &self.meters {
+            if (1..=MAX_METERS as u8).contains(&meter.id) && !ids.contains(&meter.id) {
+                ids.push(meter.id);
+            }
+        }
+        if ids.is_empty() {
+            ids.push(1);
+        }
+        ids
+    }
+
+    pub fn default_meter(&self) -> Option<u8> {
+        match self.meter_ids().as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        }
+    }
+
     pub fn reading(&self) -> Reading {
         Reading {
             day: self.bill_reading_day.clamp(1, 28),
@@ -112,6 +147,7 @@ pub struct EnergySummary {
     pub error: Option<String>,
     pub backfill: Option<Backfill>,
     pub records_dir: String,
+    pub configured_meters: Vec<MeterInfo>,
 }
 
 struct Live {
@@ -273,6 +309,8 @@ impl EnergyState {
     pub async fn rebuild(&self) -> EnergySummary {
         let config = self.config().await;
         let reading = config.reading();
+        let meter_ids = config.meter_ids();
+        let default_meter = config.default_meter();
         let standby_w = config.standby_w.clamp(0.0, MAX_STANDBY_W);
         let switches = self.records.meter_switches();
         let assignments = self.records.meter_assignments();
@@ -281,7 +319,7 @@ impl EnergyState {
         let live = self.live.lock().await;
         let now = local_now(live.tz);
         let today = now.date();
-        let today_report = (live.today == Some(today)).then(|| compute_day(&live.today_points, &switches, today, now));
+        let today_report = (live.today == Some(today)).then(|| compute_day(&live.today_points, &switches, default_meter, today, now));
         let current_start = reading.period_start(now);
         let previous_start = reading.previous_period_start(now);
         let splits: BTreeMap<NaiveDate, units::DaySplit> = [previous_start, current_start]
@@ -293,9 +331,9 @@ impl EnergyState {
                     live.reading_days.get(&start.date())?
                 };
                 let day_end = (start.date().and_time(NaiveTime::MIN) + Duration::days(1)).min(now);
-                let split = split_day(points, &switches, start, now)
-                    .with_standby(standby_w)
-                    .with_assignments(start, day_end, first_switch, &assignments);
+                let split = split_day(points, &switches, default_meter, start, now)
+                    .with_standby(standby_w, default_meter)
+                    .with_assignments(start, day_end, first_switch, &assignments, default_meter);
                 Some((start.date(), split))
             })
             .collect();
@@ -305,9 +343,9 @@ impl EnergyState {
             let points = if day == today && live.today == Some(today) { &live.today_points } else { live.reading_days.get(&day)? };
             let day_end = (day.and_time(NaiveTime::MIN) + Duration::days(1)).min(now);
             Some(
-                split_day(points, &switches, at, now)
-                    .with_standby(standby_w)
-                    .with_assignments(at, day_end, first_switch, &assignments),
+                split_day(points, &switches, default_meter, at, now)
+                    .with_standby(standby_w, default_meter)
+                    .with_assignments(at, day_end, first_switch, &assignments, default_meter),
             )
         };
         let base_split = base_reading.and_then(|base| split_at(base.at));
@@ -329,13 +367,13 @@ impl EnergyState {
             .filter(|day| day.date < today)
             .map(|day| {
                 let start = day.date.and_time(NaiveTime::MIN);
-                day.with_standby(standby_w).with_assignments((start, start + Duration::days(1)), first_switch, &assignments)
+                day.with_standby(standby_w, default_meter).with_assignments((start, start + Duration::days(1)), first_switch, &assignments, default_meter)
             })
             .collect();
         let (today_units, today_hourly) = match today_report {
             Some((units, hourly)) => {
                 let start = today.and_time(NaiveTime::MIN);
-                (Some(units.with_standby(standby_w).with_assignments((start, now), first_switch, &assignments)), hourly)
+                (Some(units.with_standby(standby_w, default_meter).with_assignments((start, now), first_switch, &assignments, default_meter)), hourly)
             }
             None => (None, Vec::new()),
         };
@@ -349,9 +387,11 @@ impl EnergyState {
             .map(|date| days.iter().find(|day| day.date == date).cloned().unwrap_or_else(|| DayUnits::empty(date)))
             .collect();
         let active_meter = active.map(|switch| switch.meter);
-        let bill = bill_period(&days, &splits, current_start, now, active_meter);
+        let projecting = active_meter.or(default_meter);
+        let bill = bill_period(&days, &splits, current_start, now, projecting);
         let meters = base_reading.zip(latest_reading).and_then(|(base, latest)| {
             meters_now(
+                &meter_ids,
                 base,
                 latest,
                 &bill.so_far,
@@ -365,20 +405,25 @@ impl EnergyState {
         let history: Vec<PeriodUsage> = period_starts
             .iter()
             .map(|&start| {
-                let period = if start == current_start { bill.clone() } else { bill_period(&days, &splits, start, now, active_meter) };
+                let period = if start == current_start { bill.clone() } else { bill_period(&days, &splits, start, now, projecting) };
                 let split = period.so_far;
-                let (meter1, meter2, is_billed) = match (billed_for(start), &meters) {
-                    (Some(bill), _) => (bill.meter1, bill.meter2, true),
-                    (None, Some(meters)) if start == current_start => (meters.meter1_kwh, meters.meter2_kwh, false),
-                    _ => (split.meter1_kwh + split.unassigned_kwh / 2.0, split.meter2_kwh + split.unassigned_kwh / 2.0, false),
+                let (units, is_billed) = match (billed_for(start), &meters) {
+                    (Some(bill), _) => (bill.units, true),
+                    (None, Some(meters)) if start == current_start => (meters.meters_kwh, false),
+                    _ => {
+                        let mut units = [0.0; MAX_METERS];
+                        for id in &meter_ids {
+                            units[usize::from(*id) - 1] = split.meter(*id) + split.unassigned_kwh / meter_ids.len() as f64;
+                        }
+                        (units, false)
+                    }
                 };
                 PeriodUsage {
                     start,
                     end: period.end,
                     partial: start == current_start,
                     billed: is_billed,
-                    meter1,
-                    meter2,
+                    units,
                     house_kwh: period.house_kwh,
                     grid_kwh: split.grid_kwh,
                     coverage: if period.elapsed_hours > 0.0 { (period.log_hours / period.elapsed_hours).min(1.0) } else { 0.0 },
@@ -387,20 +432,24 @@ impl EnergyState {
             .skip_while(|usage| usage.house_kwh <= 0.0 && !usage.billed)
             .collect();
         let rates = config.rates;
-        let balance = meter_balance(&bill, active_meter, now, meters.as_ref());
+        let balance = meter_balance(&bill, &meter_ids, active_meter, now, meters.as_ref());
         let expected_units = match (&balance, &bill.projected) {
-            (Some(plan), _) => Some(((plan.meter1_kwh, plan.meter2_kwh), "plan")),
+            (Some(plan), _) => Some((plan.meters_kwh, "plan")),
             (None, Some(projected)) => {
                 let factor = meters.as_ref().map_or(1.0, |meters| meters.factor);
-                let rest = |key: fn(&units::GridSplit) -> f64| (key(projected) - key(&bill.so_far)).max(0.0) * factor;
-                let (now1, now2) = history.last().map_or((0.0, 0.0), |usage| (usage.meter1, usage.meter2));
-                let unassigned = rest(|split| split.unassigned_kwh) / 2.0;
-                Some(((now1 + rest(|split| split.meter1_kwh) + unassigned, now2 + rest(|split| split.meter2_kwh) + unassigned), "pace"))
+                let rest = |key: &dyn Fn(&units::GridSplit) -> f64| (key(projected) - key(&bill.so_far)).max(0.0) * factor;
+                let now_units: PerMeter = history.last().map_or([0.0; MAX_METERS], |usage| usage.units);
+                let unassigned = rest(&|split| split.unassigned_kwh) / meter_ids.len() as f64;
+                let mut expected = [0.0; MAX_METERS];
+                for id in &meter_ids {
+                    expected[usize::from(*id) - 1] = per_meter(&now_units, *id) + rest(&|split| split.meter(*id)) + unassigned;
+                }
+                Some((expected, "pace"))
             }
             _ => None,
         };
-        let expected = expected_units.and_then(|(units, basis)| expected_bill(&history, units, basis, &rates));
-        let savings = savings(&history, &rates);
+        let expected = expected_units.and_then(|(units, basis)| expected_bill(&history, &meter_ids, units, basis, &rates));
+        let savings = savings(&history, &meter_ids, &rates);
         let summary = EnergySummary {
             configured,
             today: today_units,
@@ -417,7 +466,7 @@ impl EnergyState {
             expected_bill: expected,
             savings,
             bill: Some(bill),
-            previous_bill: Some(bill_period(&days, &splits, previous_start, now, active_meter)),
+            previous_bill: Some(bill_period(&days, &splits, previous_start, now, projecting)),
             bill_reading_day: reading.day,
             bill_reading_time: reading.time.format(READING_TIME_FORMAT).to_string(),
             standby_w,
@@ -428,6 +477,10 @@ impl EnergyState {
             error,
             backfill,
             records_dir: self.records_dir.clone(),
+            configured_meters: meter_ids
+                .iter()
+                .map(|id| config.meters.iter().find(|meter| meter.id == *id).cloned().unwrap_or(MeterInfo { id: *id, name: None }))
+                .collect(),
         };
         *self.summary.lock().await = Some(summary.clone());
         summary
@@ -449,13 +502,28 @@ mod tests {
         let old: EnergyConfig = serde_json::from_str(r#"{"bill_reading_day": 12}"#).unwrap();
         assert_eq!(old.bill_reading_time, "11:57");
         assert_eq!(old.standby_w, 14.0);
-        let odd = EnergyConfig { bill_reading_day: 31, bill_reading_time: "noon".into(), standby_w: 0.0, rates: BillRates::default() };
+        let odd = EnergyConfig { bill_reading_day: 31, bill_reading_time: "noon".into(), standby_w: 0.0, rates: BillRates::default(), meters: Vec::new() };
         assert_eq!(odd.reading(), Reading { day: 28, time: NaiveTime::MIN });
     }
 
     #[test]
+    fn a_stored_config_without_meters_keeps_the_two_meter_home_and_a_new_one_has_one() {
+        let stored: EnergyConfig = serde_json::from_str(r#"{"bill_reading_day": 12}"#).unwrap();
+        assert_eq!(stored.meter_ids(), vec![1, 2]);
+        assert_eq!(stored.default_meter(), None);
+        let fresh = EnergyConfig::default();
+        assert_eq!(fresh.meter_ids(), vec![1]);
+        assert_eq!(fresh.default_meter(), Some(1));
+        let three: EnergyConfig = serde_json::from_str(r#"{"meters": [{"id": 1}, {"id": 2, "name": "Upstairs"}, {"id": 3}]}"#).unwrap();
+        assert_eq!(three.meter_ids(), vec![1, 2, 3]);
+        assert_eq!(three.meters[1].name.as_deref(), Some("Upstairs"));
+        let round: EnergyConfig = serde_json::from_str(&serde_json::to_string(&fresh).unwrap()).unwrap();
+        assert_eq!(round, fresh);
+    }
+
+    #[test]
     fn the_opening_reading_is_the_one_nearest_the_bill_start() {
-        let reading = |at: NaiveDateTime, meter2: f64| MeterReading { at, meter1: 0.0, meter2 };
+        let reading = |at: NaiveDateTime, meter2: f64| MeterReading::pair(at, 0.0, meter2);
         let start = at(11, 57) - Duration::days(7);
         let previous = start - Duration::days(30);
         let readings = [
@@ -464,10 +532,10 @@ mod tests {
             reading(at(10, 38), 1892.0),
         ];
         let (opening, latest) = bill_readings(&readings, start, previous, at(12, 0));
-        assert_eq!(opening.map(|r| r.meter2), Some(1872.26));
-        assert_eq!(latest.map(|r| r.meter2), Some(1892.0));
+        assert_eq!(opening.map(|r| r.meter(2)), Some(1872.26));
+        assert_eq!(latest.map(|r| r.meter(2)), Some(1892.0));
         let (opening, latest) = bill_readings(&readings[..2], start, previous, at(12, 0));
-        assert_eq!(opening.map(|r| r.meter2), Some(1872.26));
+        assert_eq!(opening.map(|r| r.meter(2)), Some(1872.26));
         assert_eq!(latest, None, "a lone opening reading has nothing to compare with");
     }
 

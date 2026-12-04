@@ -10,91 +10,103 @@ import {
   setBillRates,
   saveMeterReadings,
   setActiveMeter,
+  setMeters,
   setBillReading,
   setStandbyWatts,
 } from "@/lib/tauri";
-import type { EnergySummary, MeterNumber } from "@/lib/types";
+import type { EnergySummary, MeterInfo, MeterNumber } from "@/lib/types";
 
-const SUMMARY_KEY = ["energy", "summary"] as const;
+export function energyEventName(sn?: string): string {
+  if (sn === undefined) return "energy://updated";
+  return `energy://updated/watchpower/${sn.replace(/[^A-Za-z0-9_-]/g, "_")}`;
+}
 
-export function useEnergyUnits() {
+export function useEnergyUnits(sn?: string) {
   const queryClient = useQueryClient();
+  const summaryKey = ["energy", "summary", sn ?? "solar_of_things"] as const;
 
   const summaryQuery = useQuery({
-    queryKey: SUMMARY_KEY,
-    queryFn: getEnergySummary,
+    queryKey: summaryKey,
+    queryFn: () => getEnergySummary(sn),
     refetchInterval: 5 * 60_000,
   });
 
   useEffect(() => {
     let unlisten: UnlistenFn | undefined;
-    listen<EnergySummary>("energy://updated", (event) => {
-      queryClient.setQueryData(SUMMARY_KEY, event.payload);
+    const key = ["energy", "summary", sn ?? "solar_of_things"];
+    let active = true;
+    listen<EnergySummary>(energyEventName(sn), (event) => {
+      queryClient.setQueryData(key, event.payload);
     }).then((fn) => {
-      unlisten = fn;
+      if (active) unlisten = fn;
+      else fn();
     });
-    return () => unlisten?.();
-  }, [queryClient]);
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [queryClient, sn]);
 
-  const store = (summary: EnergySummary) => queryClient.setQueryData(SUMMARY_KEY, summary);
+  const store = (summary: EnergySummary) => queryClient.setQueryData(summaryKey, summary);
 
   const saveReading = useMutation({
-    mutationFn: ({ day, time }: { day: number; time: string }) => setBillReading(day, time),
+    mutationFn: ({ day, time }: { day: number; time: string }) => setBillReading(day, time, sn),
     onSuccess: store,
   });
 
   const saveStandby = useMutation({
-    mutationFn: (watts: number) => setStandbyWatts(watts),
+    mutationFn: (watts: number) => setStandbyWatts(watts, sn),
     onSuccess: store,
   });
 
   const switchMeter = useMutation({
-    mutationFn: ({ meter, at }: { meter: MeterNumber; at: string | null }) => setActiveMeter(meter, at),
+    mutationFn: ({ meter, at }: { meter: MeterNumber; at: string | null }) => setActiveMeter(meter, at, sn),
     onSuccess: store,
   });
 
   const assignRange = useMutation({
-    mutationFn: ({ from, to, meter }: { from: string; to: string; meter: MeterNumber }) => assignMeterRange(from, to, meter),
+    mutationFn: ({ from, to, meter }: { from: string; to: string; meter: MeterNumber }) => assignMeterRange(from, to, meter, sn),
     onSuccess: store,
   });
 
   const removeAssignment = useMutation({
-    mutationFn: (from: string) => removeMeterAssignment(from),
+    mutationFn: (from: string) => removeMeterAssignment(from, sn),
     onSuccess: store,
   });
 
   const saveReadings = useMutation({
     mutationFn: ({
       baseAt,
-      base1,
-      base2,
+      base,
       at,
-      meter1,
-      meter2,
+      values,
     }: {
       baseAt: string | null;
-      base1: number;
-      base2: number;
+      base: Record<number, number>;
       at: string | null;
-      meter1: number;
-      meter2: number;
-    }) => saveMeterReadings(baseAt, base1, base2, at, meter1, meter2),
+      values: Record<number, number>;
+    }) => saveMeterReadings(baseAt, base, at, values, sn),
     onSuccess: store,
   });
 
   const saveBillUnits = useMutation({
-    mutationFn: ({ start = null, meter1, meter2 }: { start?: string | null; meter1: number; meter2: number }) =>
-      saveLastBillUnits(start, meter1, meter2),
+    mutationFn: ({ start = null, values }: { start?: string | null; values: Record<number, number> }) =>
+      saveLastBillUnits(start, values, sn),
+    onSuccess: store,
+  });
+
+  const saveMeters = useMutation({
+    mutationFn: (meters: MeterInfo[]) => setMeters(meters, sn),
     onSuccess: store,
   });
 
   const saveRates = useMutation({
-    mutationFn: ({ fpa, qtr, adjustment }: { fpa: number; qtr: number; adjustment: number }) => setBillRates(fpa, qtr, adjustment),
+    mutationFn: ({ fpa, qtr, adjustment }: { fpa: number; qtr: number; adjustment: number }) => setBillRates(fpa, qtr, adjustment, sn),
     onSuccess: store,
   });
 
   const removeReading = useMutation({
-    mutationFn: (at: string) => removeMeterReading(at),
+    mutationFn: (at: string) => removeMeterReading(at, sn),
     onSuccess: store,
   });
 
@@ -109,6 +121,7 @@ export function useEnergyUnits() {
     saveReadings,
     removeReading,
     saveBillUnits,
+    saveMeters,
     saveRates,
   };
 }
