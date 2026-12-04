@@ -3,6 +3,7 @@ import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select } from "@/components/ui/input";
 import { DEFAULT_TIME_ZONE, useAppSettings } from "@/hooks/useAppSettings";
+import { useCanEdit } from "@/hooks/useCanEdit";
 import { getInverterSnapshot } from "@/lib/tauri";
 import { isDesktop } from "@/lib/transport";
 import { TZ_PRESETS } from "@/lib/types";
@@ -57,11 +58,12 @@ function FormFooter({
   error: string | null;
   children?: ReactNode;
 }) {
+  const canEdit = useCanEdit();
   return (
     <div className="space-y-3">
       {error ? <p className="text-sm break-words text-destructive">{error}</p> : null}
       {message && !error ? <p className="text-sm text-muted-foreground">{message}</p> : null}
-      {isDesktop ? (
+      {canEdit ? (
         <div className="flex flex-wrap items-center justify-end gap-2">
           {children}
           <Button type="submit" disabled={busy || disabled}>
@@ -86,6 +88,7 @@ function Field({ id, label, help, children }: { id: string; label: string; help?
 }
 
 export function SolarOfThingsForm({ submitLabel = "Save", onSaved, children, verify = false }: FormProps & { verify?: boolean }) {
+  const canEdit = useCanEdit();
   const { settings, busy, message, error, run } = useFormSave(onSaved);
   const [draft, setDraft] = useState<Pick<AppSettings, "user_id" | "station_id" | "device_id"> | null>(null);
   const [password, setPassword] = useState("");
@@ -122,7 +125,7 @@ export function SolarOfThingsForm({ submitLabel = "Save", onSaved, children, ver
         void submit();
       }}
     >
-      <fieldset disabled={!isDesktop || busy} className="grid gap-4 disabled:opacity-70 sm:grid-cols-2">
+      <fieldset disabled={!canEdit || busy} className="grid gap-4 disabled:opacity-70 sm:grid-cols-2">
         <Field id="sot-user" label="User ID (email)">
           <Input id="sot-user" autoComplete="username" value={form.user_id} onChange={(event) => set({ user_id: event.target.value })} />
         </Field>
@@ -158,6 +161,7 @@ function parseCoordinate(value: string, limit: number): number | null | undefine
 }
 
 export function LocationForm({ submitLabel = "Save", onSaved, children, required = false, showTimeZone = true }: FormProps & { required?: boolean; showTimeZone?: boolean }) {
+  const canEdit = useCanEdit();
   const { settings, busy, message, error, run } = useFormSave(onSaved);
   const [draft, setDraft] = useState<{ latitude: string; longitude: string; time_zone: string } | null>(null);
   const form = draft ?? {
@@ -190,7 +194,7 @@ export function LocationForm({ submitLabel = "Save", onSaved, children, required
         void submit();
       }}
     >
-      <fieldset disabled={!isDesktop || busy} className="grid gap-4 disabled:opacity-70 sm:grid-cols-2">
+      <fieldset disabled={!canEdit || busy} className="grid gap-4 disabled:opacity-70 sm:grid-cols-2">
         <Field id="latitude" label="Latitude">
           <Input id="latitude" inputMode="decimal" placeholder="31.5204" value={form.latitude} onChange={(event) => setLatitude(event.target.value)} />
         </Field>
@@ -221,6 +225,7 @@ export function LocationForm({ submitLabel = "Save", onSaved, children, required
 }
 
 export function AiKeysForm({ submitLabel = "Save", onSaved, children, showExtraKeys = false }: FormProps & { showExtraKeys?: boolean }) {
+  const canEdit = useCanEdit();
   const { settings, busy, message, error, run } = useFormSave(onSaved);
   const [groq, setGroq] = useState("");
   const [gemini, setGemini] = useState("");
@@ -240,7 +245,7 @@ export function AiKeysForm({ submitLabel = "Save", onSaved, children, showExtraK
         void submit();
       }}
     >
-      <fieldset disabled={!isDesktop || busy} className="grid gap-4 disabled:opacity-70 sm:grid-cols-2">
+      <fieldset disabled={!canEdit || busy} className="grid gap-4 disabled:opacity-70 sm:grid-cols-2">
         <Field id="groq-key" label="Groq API key" help="Free at console.groq.com. Tried first.">
           <Input
             id="groq-key"

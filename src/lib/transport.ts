@@ -10,6 +10,7 @@ export const isDesktop = isTauri && !isAndroidApp;
 
 const TOKEN_KEY = "solar-hub-phone-token";
 const MAC_KEY = "solar-hub-mac-address";
+const COMPUTER_KEY = "solar-hub-computer-kind";
 const OFFLINE_KEY = "solar-hub-mac-offline-since";
 const CACHE_PREFIX = "solar-hub-cache:";
 const RETRY_MS = 3_000;
@@ -85,6 +86,35 @@ function macBase(): string {
   return isAndroidApp ? (read(MAC_KEY) ?? "") : "";
 }
 
+type ComputerKind = "mac" | "windows" | "linux";
+
+const KIND_WORDS: Record<ComputerKind, string> = { mac: "Mac", windows: "PC", linux: "computer" };
+
+function isComputerKind(value: unknown): value is ComputerKind {
+  return value === "mac" || value === "windows" || value === "linux";
+}
+
+function computerKind(): ComputerKind | null {
+  if (isDesktop) {
+    if (/Mac/i.test(navigator.userAgent)) return "mac";
+    return /Windows/i.test(navigator.userAgent) ? "windows" : "linux";
+  }
+  const stored = read(COMPUTER_KEY);
+  return isAndroidApp && isComputerKind(stored) ? stored : null;
+}
+
+function rememberComputer(body: unknown) {
+  const kind = (body as { computer?: unknown } | null)?.computer;
+  write(COMPUTER_KEY, isComputerKind(kind) ? kind : null);
+}
+
+export function computerWord({ determiner, capital = false }: { determiner?: "the" | "this" | "your"; capital?: boolean } = {}): string {
+  const kind = computerKind();
+  const word = kind ? KIND_WORDS[kind] : "computer";
+  const text = determiner ? `${determiner} ${word}` : word;
+  return capital ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+}
+
 export function hasPhoneToken(): boolean {
   return read(TOKEN_KEY) != null;
 }
@@ -138,6 +168,7 @@ async function fetchMac(path: string, init?: RequestInit): Promise<Response> {
 export function unpairPhone() {
   clearTimeout(probeTimer);
   write(MAC_KEY, null);
+  write(COMPUTER_KEY, null);
   requirePairing();
 }
 
@@ -147,6 +178,7 @@ export async function checkPhoneSession(): Promise<boolean> {
     requirePairing();
     return false;
   }
+  if (response.ok) rememberComputer(await response.json().catch(() => null));
   return response.ok;
 }
 
@@ -182,8 +214,9 @@ export async function pairPhone(pin: string): Promise<void> {
   if (!response.ok) {
     throw new Error((await response.text()) || `Pairing failed (${response.status}).`);
   }
-  const { token } = (await response.json()) as { token: string };
-  write(TOKEN_KEY, token);
+  const body = (await response.json()) as { token: string };
+  write(TOKEN_KEY, body.token);
+  rememberComputer(body);
   if (isAndroidApp) {
     await switchToMac();
   } else {
@@ -244,7 +277,7 @@ export async function invoke<T>(command: string, args?: Record<string, unknown>)
   if (LOCAL_COMMANDS.has(command)) return tauriInvoke<T>(command, args);
   const cached = readCache<T>(command, args);
   if (cached !== undefined) return cached;
-  throw "The Mac is offline, so this isn't available right now.";
+  throw `${computerWord({ determiner: "the", capital: true })} is offline, so this isn't available right now.`;
 }
 
 function attach(name: string) {
@@ -319,7 +352,7 @@ async function probeMac() {
   try {
     if (await checkPhoneSession()) return void (await switchToMac());
   } catch {
-    // Mac still unreachable at the last address
+    // computer still unreachable at the last address
   }
   if (probeCount % FULL_SCAN_EVERY === 0 && (await findMac().catch(() => null))) {
     try {

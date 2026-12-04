@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { useAppSettings } from "@/hooks/useAppSettings";
+import { useLink } from "@/hooks/useLink";
 import { SOURCES_KEY } from "@/hooks/useSources";
 import {
   findWatchpowerDevices,
@@ -272,7 +273,9 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
   const [inverters, setInverters] = useState<WatchPowerDevice[]>([]);
   const [panelsSaved, setPanelsSaved] = useState(false);
   const [panelValues, setPanelValues] = useState<Record<string, string>>({});
-  const steps = STEPS[provider ?? "watchpower"];
+  const onItsOwn = useLink().mode === "local";
+  const steps = STEPS[provider ?? "watchpower"].filter((entry) => !onItsOwn || entry.id !== "ai");
+  const afterPanels: Step = provider === "solar_of_things" && !onItsOwn ? "ai" : "done";
   const saved = settings.data;
 
   return (
@@ -378,7 +381,7 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
               onBack={() => setStep("location")}
               onNext={(saved) => {
                 setPanelsSaved(saved);
-                setStep(provider === "solar_of_things" ? "ai" : "done");
+                setStep(afterPanels);
               }}
             />
           </StepCard>
@@ -425,14 +428,18 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
                   <SummaryRow done={panelsSaved}>
                     {panelsSaved ? "Panel size saved" : "No panel size yet. It can be added later on the Devices tab."}
                   </SummaryRow>
-                  <SummaryRow done={Boolean(saved?.has_groq_api_key || saved?.has_gemini_api_key)}>
-                    {saved?.has_groq_api_key || saved?.has_gemini_api_key ? "AI key saved" : "No AI key yet. The automation needs one."}
-                  </SummaryRow>
-                  <SummaryRow done={false}>The automation is off until you turn it on in the Automation tab.</SummaryRow>
+                  {onItsOwn ? null : (
+                    <>
+                      <SummaryRow done={Boolean(saved?.has_groq_api_key || saved?.has_gemini_api_key)}>
+                        {saved?.has_groq_api_key || saved?.has_gemini_api_key ? "AI key saved" : "No AI key yet. The automation needs one."}
+                      </SummaryRow>
+                      <SummaryRow done={false}>The automation is off until you turn it on in the Automation tab.</SummaryRow>
+                    </>
+                  )}
                 </ul>
               )}
               <div className="flex flex-wrap items-center justify-end gap-2">
-                <BackButton onClick={() => setStep(provider === "solar_of_things" ? "ai" : "panels")} />
+                <BackButton onClick={() => setStep(afterPanels === "ai" ? "ai" : "panels")} />
                 <Button onClick={onFinish}>
                   Open dashboard <ArrowRight />
                 </Button>

@@ -5,14 +5,15 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { HOME_DEVICE, setActiveDevice } from "@/hooks/useActiveDevice";
+import { useCanEdit } from "@/hooks/useCanEdit";
 import { SOURCES_KEY } from "@/hooks/useSources";
 import { findWatchpowerDevices, getWatchpowerAccount, saveWatchpowerAccount } from "@/lib/tauri";
-import { isDesktop } from "@/lib/transport";
 import type { WatchPowerDevice } from "@/lib/types";
 
 const ACCOUNT_KEY = ["watchpower", "account"] as const;
 
 export function WatchPowerAccountCard() {
+  const canEdit = useCanEdit();
   const queryClient = useQueryClient();
   const account = useQuery({ queryKey: ACCOUNT_KEY, queryFn: getWatchpowerAccount });
   const [user, setUser] = useState<string | null>(null);
@@ -81,7 +82,7 @@ export function WatchPowerAccountCard() {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        <fieldset disabled={!isDesktop || busy} className="grid gap-4 disabled:opacity-70 sm:grid-cols-2">
+        <fieldset disabled={!canEdit || busy} className="grid gap-4 disabled:opacity-70 sm:grid-cols-2">
           <div className="space-y-1.5">
             <Label>Username</Label>
             <Input value={userValue} onChange={(event) => setUser(event.target.value)} />
@@ -96,7 +97,7 @@ export function WatchPowerAccountCard() {
             />
           </div>
         </fieldset>
-        {isDesktop ? (
+        {canEdit ? (
           <div className="flex flex-wrap gap-2">
             <Button onClick={save} disabled={busy || !userValue}>
               <Save /> Save

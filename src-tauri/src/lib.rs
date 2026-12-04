@@ -12,6 +12,7 @@ use tracing_appender::non_blocking::WorkerGuard;
 
 pub mod automation;
 pub mod battery;
+pub mod computer;
 pub mod energy;
 pub mod events;
 pub mod geyser;

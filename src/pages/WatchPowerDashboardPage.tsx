@@ -9,6 +9,7 @@ import { SunCurveCard } from "@/components/dashboard/SunCurveCard";
 import { UnitsCard } from "@/components/dashboard/UnitsCard";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
+import { useCanEdit } from "@/hooks/useCanEdit";
 import {
   useRefreshWatchpowerOutlook,
   useRefreshWatchpowerReading,
@@ -18,7 +19,6 @@ import {
   useWatchpowerSunLoads,
 } from "@/hooks/useSources";
 import { fmtDuration, fmtNumber, fmtTime } from "@/lib/format";
-import { isDesktop } from "@/lib/transport";
 import { OUTPUT_MODES } from "@/lib/types";
 import type { WatchPowerParamGroup, WatchPowerReading } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -332,6 +332,7 @@ function SunSection({ sn, onOpenSettings }: { sn: string; onOpenSettings: () => 
   const query = useWatchpowerOutlook(sn);
   const refresh = useRefreshWatchpowerOutlook(sn);
   const [editing, setEditing] = useState(false);
+  const canEdit = useCanEdit();
   const outlook = query.data;
   if (!outlook) return query.isLoading ? <SunSkeleton /> : null;
 
@@ -351,7 +352,7 @@ function SunSection({ sn, onOpenSettings }: { sn: string; onOpenSettings: () => 
     );
   }
 
-  if (outlook.panel_watts == null && !isDesktop) {
+  if (outlook.panel_watts == null && !canEdit) {
     return (
       <Card>
         <CardHeader>
@@ -366,7 +367,7 @@ function SunSection({ sn, onOpenSettings }: { sn: string; onOpenSettings: () => 
     return <PanelSizeForm sn={sn} current={outlook.panel_watts} onDone={() => setEditing(false)} />;
   }
 
-  const panelButton = isDesktop ? (
+  const panelButton = canEdit ? (
     <Button variant="ghost" size="sm" onClick={() => setEditing(true)}>
       Panel size: {fmtNumber(outlook.panel_watts, 0)} W
     </Button>

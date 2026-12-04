@@ -4,9 +4,11 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
+import { useComputerName } from "@/hooks/useComputerName";
 import { useRemoteAccess } from "@/hooks/useRemoteAccess";
 
 export function PhoneAccessCard() {
+  const computer = useComputerName();
   const { status, error, toggle, regeneratePin } = useRemoteAccess();
   const [copied, setCopied] = useState(false);
   const url = status?.urls[0] ?? null;
@@ -33,7 +35,7 @@ export function PhoneAccessCard() {
               <Smartphone className="size-4" /> Phone access
             </CardTitle>
             <CardDescription>
-              Open Solar Hub on a phone or tablet on the same Wi-Fi. This Mac must stay on with the app open.
+              Open Solar Hub on a phone or tablet on the same Wi-Fi. {computer({ determiner: "this", capital: true })} must stay on with the app open.
             </CardDescription>
           </div>
           <Switch
@@ -67,7 +69,7 @@ export function PhoneAccessCard() {
                     </Button>
                   </div>
                 ) : (
-                  <p className="text-sm text-muted-foreground">Could not find this Mac's Wi-Fi address. Check that Wi-Fi is on.</p>
+                  <p className="text-sm text-muted-foreground">Could not find {computer({ determiner: "this" })}'s Wi-Fi address. Check that Wi-Fi is on.</p>
                 )}
               </div>
               <div className="space-y-1">
@@ -92,7 +94,7 @@ export function PhoneAccessCard() {
               </div>
               <p className="text-xs text-muted-foreground">
                 Scan the code with the phone camera, or open the address and type the PIN. Passwords, API keys and
-                Bluetooth pairing can only be changed here on the Mac.
+                Bluetooth pairing can only be changed here on {computer({ determiner: "the" })}.
               </p>
             </div>
           </div>

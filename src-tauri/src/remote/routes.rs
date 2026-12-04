@@ -97,7 +97,7 @@ struct PairBody {
 
 async fn pair(State(ctx): State<Ctx>, Json(body): Json<PairBody>) -> Response {
     match ctx.remote.pair(&ctx.app, body.pin.trim()).await {
-        Ok(token) => Json(json!({ "token": token })).into_response(),
+        Ok(token) => Json(json!({ "token": token, "computer": crate::computer::kind() })).into_response(),
         Err(PairError::WrongPin) => (StatusCode::UNAUTHORIZED, "That PIN is not right.").into_response(),
         Err(PairError::Locked(seconds)) => (
             StatusCode::TOO_MANY_REQUESTS,
@@ -110,7 +110,7 @@ async fn pair(State(ctx): State<Ctx>, Json(body): Json<PairBody>) -> Response {
 
 async fn session(State(ctx): State<Ctx>, headers: HeaderMap) -> Response {
     if ctx.remote.is_authorized(bearer(&headers)).await {
-        Json(json!({ "ok": true })).into_response()
+        Json(json!({ "ok": true, "computer": crate::computer::kind() })).into_response()
     } else {
         unauthorized()
     }
