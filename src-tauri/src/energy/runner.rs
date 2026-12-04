@@ -122,6 +122,7 @@ async fn refresh(state: &EnergyState, client: &SolarClient, app: &AppHandle) {
     }
 
     let switches = state.records.meter_switches();
+    let default_meter = state.config().await.default_meter();
     let total = missing.len() as u32;
     for (index, day) in missing.iter().rev().enumerate() {
         state.set_backfill(Some(Backfill { done: index as u32, total })).await;
@@ -131,7 +132,7 @@ async fn refresh(state: &EnergyState, client: &SolarClient, app: &AppHandle) {
         match fetch_day(client, tz, *day).await {
             Ok(points) => {
                 let day_end = day.succ_opt().unwrap_or(*day).and_time(NaiveTime::MIN);
-                let (units, _) = compute_day(&points, &switches, *day, day_end);
+                let (units, _) = compute_day(&points, &switches, default_meter, *day, day_end);
                 let old_enough = (today - *day).num_days() > EMPTY_DAY_SAVE_AFTER_DAYS;
                 if units.has_data() || old_enough {
                     if let Err(error) = state.records.append_day(&units) {

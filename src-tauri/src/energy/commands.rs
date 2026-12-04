@@ -94,6 +94,18 @@ async fn save(app: &AppHandle, target: &Target, config: EnergyConfig) -> Result<
     Ok(summary)
 }
 
+async fn check_meter(state: &EnergyState, meter: u8) -> Result<(), String> {
+    let ids = state.config().await.meter_ids();
+    if ids.contains(&meter) {
+        return Ok(());
+    }
+    let names: Vec<String> = ids.iter().map(|id| format!("meter {id}")).collect();
+    Err(match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("Pick {} or {last}.", rest.join(", ")),
+        _ => "Pick your meter.".into(),
+    })
+}
+
 #[tauri::command]
 pub async fn set_active_meter(
     app: AppHandle,
@@ -105,9 +117,7 @@ pub async fn set_active_meter(
 ) -> Result<EnergySummary, String> {
     let target = target(&app, &state, &watchpower, sn).await?;
     let state = &target.state;
-    if !matches!(meter, 1 | 2) {
-        return Err("Pick meter 1 or meter 2.".into());
-    }
+    check_meter(state, meter).await?;
     let last = state.records.meter_switches().last().map(|switch| switch.at);
     let when = switch_time(state.now().await, last, at.as_deref())?;
     state
@@ -137,9 +147,7 @@ pub async fn assign_meter_range(
 ) -> Result<EnergySummary, String> {
     let target = target(&app, &state, &watchpower, sn).await?;
     let state = &target.state;
-    if !matches!(meter, 1 | 2) {
-        return Err("Pick meter 1 or meter 2.".into());
-    }
+    check_meter(state, meter).await?;
     let (from, to) = (parse_moment(&from)?, parse_moment(&to)?);
     if from >= to {
         return Err("The start has to be before the end.".into());
@@ -219,8 +227,8 @@ pub async fn save_meter_readings(
             state.records.remove_reading(old.at)?;
         }
     }
-    state.records.add_reading(MeterReading { at: base_at, meter1: base1, meter2: base2 })?;
-    state.records.add_reading(MeterReading { at, meter1, meter2 })?;
+    state.records.add_reading(MeterReading::pair(base_at, base1, base2))?;
+    state.records.add_reading(MeterReading::pair(at, meter1, meter2))?;
     state.wake.notify_one();
     let summary = state.rebuild().await;
     events::emit(&app, &target.event, summary.clone());
@@ -249,7 +257,7 @@ pub async fn save_last_bill_units(
         Some(text) => parse_moment(text)?,
         None => state.config().await.reading().previous_period_start(now),
     };
-    state.records.set_billed_units(BilledUnits { start, meter1, meter2 })?;
+    state.records.set_billed_units(BilledUnits::pair(start, meter1, meter2))?;
     let summary = state.rebuild().await;
     events::emit(&app, &target.event, summary.clone());
     Ok(summary)

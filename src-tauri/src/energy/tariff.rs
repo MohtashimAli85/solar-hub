@@ -1,5 +1,8 @@
 use chrono::NaiveDateTime;
+use serde::ser::{SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
+
+use super::units::{per_meter, PerMeter, MAX_METERS};
 
 /// IESCO A-1(a) residential, S.R.O. 279(I)/2026, for the house's two
 /// single-phase connections. Checked against the Jul–Sep 2026 bills.
@@ -40,7 +43,7 @@ impl Default for BillRates {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
 pub struct MeterBill {
     pub units: f64,
     pub fpa_units: f64,
@@ -108,8 +111,7 @@ pub struct PeriodUsage {
     pub end: NaiveDateTime,
     pub partial: bool,
     pub billed: bool,
-    pub meter1: f64,
-    pub meter2: f64,
+    pub units: PerMeter,
     pub house_kwh: f64,
     pub grid_kwh: f64,
     pub coverage: f64,
@@ -118,11 +120,24 @@ pub struct PeriodUsage {
 impl PeriodUsage {
     /// What the meters would have read with no solar or battery: the whole house
     /// load from the grid, split between the meters as it really was.
-    fn without_solar(&self) -> (f64, f64) {
+    fn without_solar(&self, meters: &[u8]) -> PerMeter {
         let covered = (self.house_kwh - self.grid_kwh).max(0.0);
-        let total = self.meter1 + self.meter2;
-        let share = if total > 0.0 { self.meter1 / total } else { 0.5 };
-        (self.meter1 + covered * share, self.meter2 + covered * (1.0 - share))
+        let total = meters.iter().fold(0.0, |total, id| total + per_meter(&self.units, *id));
+        let mut without = self.units;
+        let mut left = 1.0;
+        for (position, id) in meters.iter().enumerate() {
+            let Some(index) = id.checked_sub(1).map(usize::from).filter(|index| *index < MAX_METERS) else { continue };
+            let share = if position + 1 == meters.len() {
+                left
+            } else if total > 0.0 {
+                self.units[index] / total
+            } else {
+                1.0 / meters.len() as f64
+            };
+            left -= share;
+            without[index] = self.units[index] + covered * share;
+        }
+        without
     }
 }
 
@@ -141,38 +156,38 @@ pub struct PeriodSavings {
     pub saved: f64,
 }
 
-fn protected_at(units: &[(f64, f64)], index: usize, meter: usize) -> bool {
+fn protected_at(units: &[PerMeter], index: usize, meter: u8) -> bool {
     let from = index.saturating_sub(PROTECTED_MONTHS - 1);
-    units[from..=index].iter().all(|pair| if meter == 1 { pair.0 } else { pair.1 } <= PROTECTED_LIMIT_UNITS)
+    units[from..=index].iter().all(|period| per_meter(period, meter) <= PROTECTED_LIMIT_UNITS)
 }
 
-fn bills_for(units: &[(f64, f64)], index: usize, rates: &BillRates) -> f64 {
-    let fpa = index.checked_sub(2).map_or((0.0, 0.0), |back| units[back]);
-    let (meter1, meter2) = units[index];
-    meter_bill(meter1, fpa.0, protected_at(units, index, 1), rates).total
-        + meter_bill(meter2, fpa.1, protected_at(units, index, 2), rates).total
+fn bills_for(units: &[PerMeter], index: usize, meters: &[u8], rates: &BillRates) -> f64 {
+    let fpa = index.checked_sub(2).map_or([0.0; MAX_METERS], |back| units[back]);
+    meters.iter().fold(0.0, |total, id| {
+        total + meter_bill(per_meter(&units[index], *id), per_meter(&fpa, *id), protected_at(units, index, *id), rates).total
+    })
 }
 
-/// Both meters' bills each period, as they were and as they would have been
+/// Every meter's bills each period, as they were and as they would have been
 /// without solar and the battery. `periods` runs oldest first; the FPA and the
 /// protected check look back over the periods before.
-pub fn savings(periods: &[PeriodUsage], rates: &BillRates) -> Vec<PeriodSavings> {
-    let actual: Vec<(f64, f64)> = periods.iter().map(|period| (period.meter1, period.meter2)).collect();
-    let without: Vec<(f64, f64)> = periods.iter().map(PeriodUsage::without_solar).collect();
+pub fn savings(periods: &[PeriodUsage], meters: &[u8], rates: &BillRates) -> Vec<PeriodSavings> {
+    let actual: Vec<PerMeter> = periods.iter().map(|period| period.units).collect();
+    let without: Vec<PerMeter> = periods.iter().map(|period| period.without_solar(meters)).collect();
     periods
         .iter()
         .enumerate()
         .map(|(index, period)| {
-            let bill = bills_for(&actual, index, rates);
-            let bill_without = bills_for(&without, index, rates);
+            let bill = bills_for(&actual, index, meters, rates);
+            let bill_without = bills_for(&without, index, meters, rates);
             PeriodSavings {
                 start: period.start,
                 end: period.end,
                 partial: period.partial,
                 billed: period.billed,
                 coverage: period.coverage,
-                units: actual[index].0 + actual[index].1,
-                units_without: without[index].0 + without[index].1,
+                units: meters.iter().fold(0.0, |total, id| total + per_meter(&actual[index], *id)),
+                units_without: meters.iter().fold(0.0, |total, id| total + per_meter(&without[index], *id)),
                 bill,
                 bill_without,
                 saved: bill_without - bill,
@@ -181,15 +196,33 @@ pub fn savings(periods: &[PeriodUsage], rates: &BillRates) -> Vec<PeriodSavings>
         .collect()
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BillEstimate {
     pub start: NaiveDateTime,
     pub end: NaiveDateTime,
     /// "plan" when the units assume the switch plan is followed, else "pace".
     pub basis: &'static str,
-    pub meter1: MeterBill,
-    pub meter2: MeterBill,
+    pub bills: Vec<(u8, MeterBill)>,
     pub total: f64,
+}
+
+impl BillEstimate {
+    pub fn meter(&self, id: u8) -> MeterBill {
+        self.bills.iter().find(|(meter, _)| *meter == id).map(|(_, bill)| *bill).unwrap_or_default()
+    }
+}
+
+impl Serialize for BillEstimate {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = serializer.serialize_struct("BillEstimate", 6)?;
+        out.serialize_field("start", &self.start)?;
+        out.serialize_field("end", &self.end)?;
+        out.serialize_field("basis", self.basis)?;
+        out.serialize_field("meter1", &self.meter(1))?;
+        out.serialize_field("meter2", &self.meter(2))?;
+        out.serialize_field("total", &self.total)?;
+        out.end()
+    }
 }
 
 /// The running bill's expected amount from each meter's expected units, with
@@ -197,25 +230,22 @@ pub struct BillEstimate {
 /// with the running period.
 pub fn expected_bill(
     history: &[PeriodUsage],
-    expected: (f64, f64),
+    meters: &[u8],
+    expected: PerMeter,
     basis: &'static str,
     rates: &BillRates,
 ) -> Option<BillEstimate> {
     let current = history.last()?;
-    let mut units: Vec<(f64, f64)> = history.iter().map(|period| (period.meter1, period.meter2)).collect();
+    let mut units: Vec<PerMeter> = history.iter().map(|period| period.units).collect();
     let index = units.len() - 1;
     units[index] = expected;
-    let fpa = index.checked_sub(2).map_or((0.0, 0.0), |back| units[back]);
-    let meter1 = meter_bill(expected.0, fpa.0, protected_at(&units, index, 1), rates);
-    let meter2 = meter_bill(expected.1, fpa.1, protected_at(&units, index, 2), rates);
-    Some(BillEstimate {
-        start: current.start,
-        end: current.end,
-        basis,
-        meter1,
-        meter2,
-        total: meter1.total + meter2.total,
-    })
+    let fpa = index.checked_sub(2).map_or([0.0; MAX_METERS], |back| units[back]);
+    let bills: Vec<(u8, MeterBill)> = meters
+        .iter()
+        .map(|id| (*id, meter_bill(per_meter(&expected, *id), per_meter(&fpa, *id), protected_at(&units, index, *id), rates)))
+        .collect();
+    let total = bills.iter().fold(0.0, |total, (_, bill)| total + bill.total);
+    Some(BillEstimate { start: current.start, end: current.end, basis, bills, total })
 }
 
 #[cfg(test)]
@@ -265,8 +295,7 @@ mod tests {
             end: start,
             partial: false,
             billed: true,
-            meter1,
-            meter2,
+            units: [meter1, meter2, 0.0, 0.0],
             house_kwh: house,
             grid_kwh: grid,
             coverage: 1.0,
@@ -277,7 +306,7 @@ mod tests {
     fn savings_put_the_covered_units_back_on_the_meters() {
         let rates = BillRates::default();
         let periods = [period(7, 78.0, 57.0, 400.0, 135.0)];
-        let result = savings(&periods, &rates);
+        let result = savings(&periods, &[1, 2], &rates);
         assert!(near(result[0].units_without, 400.0, 1e-9));
         assert!(near(result[0].bill, meter_bill(78.0, 0.0, true, &rates).total + meter_bill(57.0, 0.0, true, &rates).total, 1e-6));
         let without1 = 78.0 + 265.0 * 78.0 / 135.0;
@@ -287,9 +316,39 @@ mod tests {
 
     #[test]
     fn a_month_over_200_keeps_the_meter_unprotected_for_six_months() {
-        let units = [(250.0, 50.0), (50.0, 50.0), (50.0, 50.0), (50.0, 50.0), (50.0, 50.0), (50.0, 50.0), (50.0, 50.0)];
+        let units = [[250.0, 50.0, 0.0, 0.0], [50.0, 50.0, 0.0, 0.0], [50.0, 50.0, 0.0, 0.0], [50.0, 50.0, 0.0, 0.0], [50.0, 50.0, 0.0, 0.0], [50.0, 50.0, 0.0, 0.0], [50.0, 50.0, 0.0, 0.0]];
         assert!(!protected_at(&units, 5, 1));
         assert!(protected_at(&units, 6, 1));
         assert!(protected_at(&units, 5, 2));
+    }
+
+    #[test]
+    fn one_meter_makes_one_bill() {
+        let rates = BillRates::default();
+        let mut one = period(7, 78.0, 0.0, 400.0, 135.0);
+        one.units = [135.0, 0.0, 0.0, 0.0];
+        let result = savings(&[one], &[1], &rates);
+        assert!(near(result[0].bill, meter_bill(135.0, 0.0, true, &rates).total, 1e-9));
+        assert!(near(result[0].units, 135.0, 1e-9));
+        assert!(near(result[0].units_without, 400.0, 1e-9));
+        let estimate = expected_bill(&[one], &[1], [90.0, 0.0, 0.0, 0.0], "pace", &rates).unwrap();
+        assert_eq!(estimate.bills.len(), 1);
+        assert!(near(estimate.total, meter_bill(90.0, 0.0, true, &rates).total, 1e-9));
+    }
+
+    #[test]
+    fn three_meters_are_billed_and_summed_separately() {
+        let rates = BillRates::default();
+        let mut three = period(7, 0.0, 0.0, 600.0, 240.0);
+        three.units = [60.0, 90.0, 90.0, 0.0];
+        let result = savings(&[three], &[1, 2, 3], &rates);
+        let each: f64 = [60.0, 90.0, 90.0].iter().map(|units| meter_bill(*units, 0.0, true, &rates).total).sum();
+        assert!(near(result[0].bill, each, 1e-6));
+        assert!(near(result[0].units, 240.0, 1e-9));
+        assert!(near(result[0].units_without, 600.0, 1e-9));
+        assert!(result[0].saved > 0.0);
+        let estimate = expected_bill(&[three], &[1, 2, 3], [100.0, 100.0, 100.0, 0.0], "plan", &rates).unwrap();
+        assert!(near(estimate.total, 3.0 * meter_bill(100.0, 0.0, true, &rates).total, 1e-6));
+        assert!(near(estimate.meter(3).units, 100.0, 1e-9));
     }
 }

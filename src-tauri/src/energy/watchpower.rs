@@ -66,9 +66,9 @@ pub fn choose_points(cloud: Option<&DayHistory>, recorded: &[SolarPoint]) -> Vec
     unit_points_from_samples(recorded)
 }
 
-pub fn day_units(points: &[UnitPoint], day: NaiveDate) -> DayUnits {
+pub fn day_units(points: &[UnitPoint], day: NaiveDate, default_meter: Option<u8>) -> DayUnits {
     let day_end = day.succ_opt().unwrap_or(day).and_time(NaiveTime::MIN);
-    compute_day(points, &[], day, day_end).0
+    compute_day(points, &[], default_meter, day, day_end).0
 }
 
 fn day_bounds(day: NaiveDate) -> (NaiveDateTime, NaiveDateTime) {
@@ -281,7 +281,7 @@ async fn refresh(
             state.set_error(Some(friendly(error))).await;
             break;
         }
-        let units = day_units(&result.points, *day);
+        let units = day_units(&result.points, *day, state.config().await.default_meter());
         let old_enough = (today - *day).num_days() > EMPTY_DAY_SAVE_AFTER_DAYS;
         if units.has_data() || old_enough {
             if let Err(error) = state.records.append_day(&units) {
@@ -326,7 +326,7 @@ mod tests {
     #[test]
     fn a_day_of_five_minute_samples_gives_the_grid_units() {
         let samples: Vec<SolarPoint> = (0..288).map(|index| sample(index * 5, Some(0.0), Some(1000.0), Some(true), Some(0.0))).collect();
-        let units = day_units(&unit_points_from_samples(&samples), day());
+        let units = day_units(&unit_points_from_samples(&samples), day(), None);
         assert!((units.grid.grid_kwh - 24.0).abs() < 1e-6, "{}", units.grid.grid_kwh);
         assert!((units.house_kwh - 24.0).abs() < 1e-6);
         assert!(units.has_data());
@@ -335,7 +335,7 @@ mod tests {
     #[test]
     fn solar_and_battery_come_off_the_grid_units() {
         let samples: Vec<SolarPoint> = (0..12).map(|index| sample(index * 5, Some(600.0), Some(1000.0), Some(true), Some(100.0))).collect();
-        let units = day_units(&unit_points_from_samples(&samples), day());
+        let units = day_units(&unit_points_from_samples(&samples), day(), None);
         assert!((units.house_kwh - 1.0).abs() < 1e-6);
         assert!((units.grid.grid_kwh - 0.3).abs() < 1e-6, "{}", units.grid.grid_kwh);
     }

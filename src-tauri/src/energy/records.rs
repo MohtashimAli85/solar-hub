@@ -128,7 +128,7 @@ impl EnergyRecords {
         let path = self.readings_path();
         let mut text = format!("{READING_HEADER}\n");
         for reading in readings {
-            text.push_str(&format!("{},{},{}\n", reading.at.format(TIMESTAMP_FORMAT), reading.meter1, reading.meter2));
+            text.push_str(&format!("{},{},{}\n", reading.at.format(TIMESTAMP_FORMAT), reading.meter(1), reading.meter(2)));
         }
         path.parent()
             .map_or(Ok(()), fs::create_dir_all)
@@ -171,7 +171,7 @@ impl EnergyRecords {
         billed.sort_by_key(|bill| bill.start);
         let mut text = format!("{BILLED_HEADER}\n");
         for bill in &billed {
-            text.push_str(&format!("{},{},{}\n", bill.start.format(TIMESTAMP_FORMAT), bill.meter1, bill.meter2));
+            text.push_str(&format!("{},{},{}\n", bill.start.format(TIMESTAMP_FORMAT), bill.meter(1), bill.meter(2)));
         }
         let path = self.billed_path();
         path.parent()
@@ -198,8 +198,8 @@ fn day_to_csv(day: &DayUnits) -> String {
     [
         day.date.format(DATE_FORMAT).to_string(),
         num(Some(day.grid.grid_kwh), 3),
-        num(Some(day.grid.meter1_kwh), 3),
-        num(Some(day.grid.meter2_kwh), 3),
+        num(Some(day.grid.meter(1)), 3),
+        num(Some(day.grid.meter(2)), 3),
         num(Some(day.grid.unassigned_kwh), 3),
         num(Some(day.house_kwh), 3),
         num(Some(day.solar_kwh), 3),
@@ -218,12 +218,9 @@ fn parse_day(line: &str) -> Option<DayUnits> {
     let value = |index: usize| opt_f64(&f[index]).unwrap_or(0.0);
     Some(DayUnits {
         date: NaiveDate::parse_from_str(f[0].trim(), DATE_FORMAT).ok()?,
-        grid: GridSplit {
-            grid_kwh: value(1),
-            meter1_kwh: value(2),
-            meter2_kwh: value(3),
-            unassigned_kwh: value(4),
-        },
+        grid: GridSplit { grid_kwh: value(1), unassigned_kwh: value(4), ..GridSplit::default() }
+            .with_meter(1, value(2))
+            .with_meter(2, value(3)),
         house_kwh: value(5),
         solar_kwh: value(6),
         battery_kwh: value(7),
@@ -248,16 +245,12 @@ fn parse_reading(line: &str) -> Option<MeterReading> {
     let mut fields = line.split(',');
     let (at, meter1, meter2) = (fields.next()?, fields.next()?, fields.next()?);
     let value = |text: &str| text.trim().parse::<f64>().ok().filter(|value| value.is_finite() && *value >= 0.0);
-    Some(MeterReading {
-        at: NaiveDateTime::parse_from_str(at.trim(), TIMESTAMP_FORMAT).ok()?,
-        meter1: value(meter1)?,
-        meter2: value(meter2)?,
-    })
+    Some(MeterReading::pair(NaiveDateTime::parse_from_str(at.trim(), TIMESTAMP_FORMAT).ok()?, value(meter1)?, value(meter2)?))
 }
 
 fn parse_billed(line: &str) -> Option<BilledUnits> {
     let reading = parse_reading(line)?;
-    Some(BilledUnits { start: reading.at, meter1: reading.meter1, meter2: reading.meter2 })
+    Some(BilledUnits { start: reading.at, units: reading.registers })
 }
 
 fn parse_switch(line: &str) -> Option<MeterSwitch> {
@@ -285,7 +278,7 @@ mod tests {
     fn units(date: NaiveDate, grid: f64) -> DayUnits {
         let mut units = DayUnits::empty(date);
         units.grid.grid_kwh = grid;
-        units.grid.meter2_kwh = grid;
+        units.grid = units.grid.with_meter(2, grid);
         units.house_kwh = 7.61;
         units.solar_kwh = 4.87;
         units.battery_kwh = 1.99;
@@ -326,12 +319,12 @@ mod tests {
     fn readings_round_trip_and_replace_the_same_moment() {
         let (records, dir) = records();
         let at = |date: u32, hour: u32| day(9, date).and_hms_opt(hour, 0, 0).unwrap();
-        records.add_reading(MeterReading { at: at(28, 10), meter1: 1005.42, meter2: 5024.0 }).unwrap();
-        records.add_reading(MeterReading { at: at(21, 12), meter1: 1000.0, meter2: 5000.0 }).unwrap();
-        records.add_reading(MeterReading { at: at(28, 10), meter1: 1005.5, meter2: 5024.0 }).unwrap();
+        records.add_reading(MeterReading::pair(at(28, 10), 1005.42, 5024.0)).unwrap();
+        records.add_reading(MeterReading::pair(at(21, 12), 1000.0, 5000.0)).unwrap();
+        records.add_reading(MeterReading::pair(at(28, 10), 1005.5, 5024.0)).unwrap();
         let readings = records.meter_readings();
         assert_eq!(readings.len(), 2);
-        assert_eq!(readings[1].meter1, 1005.5);
+        assert_eq!(readings[1].meter(1), 1005.5);
         records.remove_reading(at(21, 12)).unwrap();
         assert_eq!(records.meter_readings().len(), 1);
         fs::remove_dir_all(dir).unwrap();
@@ -341,9 +334,9 @@ mod tests {
     fn billed_units_replace_the_same_bill() {
         let (records, dir) = records();
         let start = |hour: u32| day(9, 21).and_hms_opt(hour, 57, 0).unwrap();
-        records.set_billed_units(BilledUnits { start: start(11), meter1: 70.0, meter2: 57.0 }).unwrap();
-        records.set_billed_units(BilledUnits { start: start(12), meter1: 78.0, meter2: 57.0 }).unwrap();
-        assert_eq!(records.billed_units(), vec![BilledUnits { start: start(12), meter1: 78.0, meter2: 57.0 }]);
+        records.set_billed_units(BilledUnits::pair(start(11), 70.0, 57.0)).unwrap();
+        records.set_billed_units(BilledUnits::pair(start(12), 78.0, 57.0)).unwrap();
+        assert_eq!(records.billed_units(), vec![BilledUnits::pair(start(12), 78.0, 57.0)]);
         fs::remove_dir_all(dir).unwrap();
     }
 
