@@ -806,6 +806,15 @@ export interface Household {
   can_copy_from_production: boolean;
 }
 
+export interface ApplianceList {
+  devices: HouseholdDevice[];
+}
+
+export interface WatchPowerSunLoads {
+  sun_hours: SunHour[];
+  appliances: HouseholdDevice[];
+}
+
 export interface SolarOutlook {
   sunrise: LocalDateTime | null;
   sunset: LocalDateTime | null;

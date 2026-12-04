@@ -32,6 +32,9 @@ const DESKTOP_ONLY: &[&str] = &[
     "regenerate_remote_pin",
     "copy_production_devices",
     "set_watchpower_panel_watts",
+    "add_watchpower_appliance",
+    "update_watchpower_appliance",
+    "remove_watchpower_appliance",
 ];
 
 #[derive(Clone)]
@@ -198,6 +201,19 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
             )
             .await,
         ),
+        "get_watchpower_sun_loads" => to_json(
+            inverter::sources::get_watchpower_sun_loads(app.clone(), app.state(), app.state(), arg(args, "sn")?).await,
+        ),
+        "get_watchpower_appliances" => to_json(inverter::sources::get_watchpower_appliances(app.clone()).await),
+        "add_watchpower_appliance" => to_json(
+            inverter::sources::add_watchpower_appliance(app.clone(), arg(args, "name")?, arg(args, "appliance")?).await,
+        ),
+        "update_watchpower_appliance" => {
+            to_json(inverter::sources::update_watchpower_appliance(app.clone(), arg(args, "device")?).await)
+        }
+        "remove_watchpower_appliance" => {
+            to_json(inverter::sources::remove_watchpower_appliance(app.clone(), arg(args, "id")?).await)
+        }
         "get_watchpower_account" => to_json(inverter::sources::get_watchpower_account(app.clone()).await),
         "set_watchpower_panel_watts" => to_json(
             inverter::sources::set_watchpower_panel_watts(app.clone(), arg(args, "sn")?, arg(args, "watts")?).await,

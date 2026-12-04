@@ -101,6 +101,22 @@ pub fn save_watchpower_panel(app: &AppHandle, sn: &str, watts: Option<f64>) -> R
     store.save().map_err(|error| error.to_string())
 }
 
+pub fn load_watchpower_appliances(app: &AppHandle) -> Household {
+    app.store(WATCHPOWER_STORE)
+        .ok()
+        .and_then(|store| store.get("appliances"))
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_watchpower_appliances(app: &AppHandle, household: &Household) -> Result<(), String> {
+    let store = app
+        .store(WATCHPOWER_STORE)
+        .map_err(|error| error.to_string())?;
+    store.set("appliances", json!(household));
+    store.save().map_err(|error| error.to_string())
+}
+
 pub fn load_watchpower_solar(app: &AppHandle) -> SolarRecord {
     app.store(WATCHPOWER_SOLAR_STORE)
         .ok()

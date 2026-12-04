@@ -1,5 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getSources, getWatchpowerOutlook, getWatchpowerReading, setWatchpowerPanelWatts } from "@/lib/tauri";
+import {
+  addWatchpowerAppliance,
+  getSources,
+  getWatchpowerAppliances,
+  getWatchpowerOutlook,
+  getWatchpowerReading,
+  getWatchpowerSunLoads,
+  removeWatchpowerAppliance,
+  setWatchpowerPanelWatts,
+  updateWatchpowerAppliance,
+} from "@/lib/tauri";
+import type { ApplianceList, ApplianceSpec, HouseholdDevice } from "@/lib/types";
 
 export const SOURCES_KEY = ["sources"] as const;
 
@@ -54,4 +65,30 @@ export function useSaveWatchpowerPanelWatts(sn: string) {
     mutationFn: (watts: number | null) => setWatchpowerPanelWatts(sn, watts),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: outlookKey(sn) }),
   });
+}
+
+const appliancesKey = ["watchpower", "appliances"] as const;
+
+export function useWatchpowerSunLoads(sn: string) {
+  return useQuery({
+    queryKey: ["watchpower", "sun-loads", sn],
+    queryFn: () => getWatchpowerSunLoads(sn),
+    refetchInterval: 5 * 60_000,
+  });
+}
+
+export function useWatchpowerAppliances() {
+  const queryClient = useQueryClient();
+  const appliances = useQuery({ queryKey: appliancesKey, queryFn: getWatchpowerAppliances });
+  const settle = (next: ApplianceList) => {
+    queryClient.setQueryData(appliancesKey, next);
+    void queryClient.invalidateQueries({ queryKey: ["watchpower", "sun-loads"] });
+  };
+  const add = useMutation({
+    mutationFn: ({ name, appliance }: { name: string; appliance: ApplianceSpec }) => addWatchpowerAppliance(name, appliance),
+    onSuccess: settle,
+  });
+  const update = useMutation({ mutationFn: (device: HouseholdDevice) => updateWatchpowerAppliance(device), onSuccess: settle });
+  const remove = useMutation({ mutationFn: (id: string) => removeWatchpowerAppliance(id), onSuccess: settle });
+  return { appliances, add, update, remove };
 }

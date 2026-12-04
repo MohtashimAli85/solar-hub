@@ -10,6 +10,7 @@ import type {
   ConnectionStatus,
   DeviceDetails,
   DeviceKind,
+  ApplianceList,
   Household,
   HouseholdDevice,
   DiscoveredDevice,
@@ -27,6 +28,7 @@ import type {
   Source,
   SolarOutlook,
   WatchPowerAccount,
+  WatchPowerSunLoads,
   WatchPowerDevice,
   WatchPowerReading,
 } from "./types";
@@ -105,6 +107,18 @@ export const getWatchpowerReading = (sn: string, fresh = false) =>
 
 export const getWatchpowerOutlook = (sn: string, refresh = false) =>
   invoke<SolarOutlook>("get_watchpower_outlook", { sn, refresh });
+
+export const getWatchpowerSunLoads = (sn: string) => invoke<WatchPowerSunLoads>("get_watchpower_sun_loads", { sn });
+
+export const getWatchpowerAppliances = () => invoke<ApplianceList>("get_watchpower_appliances");
+
+export const addWatchpowerAppliance = (name: string, appliance: ApplianceSpec) =>
+  invoke<ApplianceList>("add_watchpower_appliance", { name, appliance });
+
+export const updateWatchpowerAppliance = (device: HouseholdDevice) =>
+  invoke<ApplianceList>("update_watchpower_appliance", { device });
+
+export const removeWatchpowerAppliance = (id: string) => invoke<ApplianceList>("remove_watchpower_appliance", { id });
 
 export const setWatchpowerPanelWatts = (sn: string, watts: number | null) =>
   invoke<void>("set_watchpower_panel_watts", { sn, watts });

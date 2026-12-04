@@ -7,11 +7,13 @@ use tauri::{AppHandle, Manager, State};
 
 use super::watchpower_history::WatchPowerHistory;
 use crate::automation::solar::MeasuredPv;
-use crate::site::{solar_outlook, SiteWeather, SolarOutlook};
-use chrono::Local;
+use crate::automation::loads::SunHour;
+use crate::household::{ApplianceSpec, Device, Household};
+use crate::site::{house_profile, solar_outlook, spare_sun, SiteWeather, SolarOutlook};
+use chrono::{Duration, Local, NaiveDateTime};
 use super::watchpower::{WatchPowerClient, WatchPowerCredentials, WatchPowerDevice, WatchPowerReading};
 use crate::storage::{
-    get_watchpower_password, load_app_settings, load_watchpower_panels, load_watchpower_user, save_watchpower_panel, save_watchpower_password, save_watchpower_user,
+    get_watchpower_password, load_app_settings, load_watchpower_appliances, load_watchpower_panels, load_watchpower_user, save_watchpower_appliances, save_watchpower_panel, save_watchpower_password, save_watchpower_user,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -132,6 +134,32 @@ pub async fn set_watchpower_panel_watts(app: AppHandle, sn: String, watts: Optio
     save_watchpower_panel(&app, sn, watts)
 }
 
+async fn watchpower_outlook(
+    app: &AppHandle,
+    weather: &SiteWeather,
+    history: &WatchPowerHistory,
+    sn: &str,
+    refresh: bool,
+    now: NaiveDateTime,
+) -> SolarOutlook {
+    let settings = load_app_settings(app);
+    let location = settings.latitude.zip(settings.longitude);
+    let forecast = match location {
+        Some((latitude, longitude)) => weather.forecast(latitude, longitude, refresh).await,
+        None => None,
+    };
+    let panel_watts = load_watchpower_panels(app).get(sn).copied();
+    let measured = history
+        .today(app, sn)
+        .into_iter()
+        .filter_map(|point| Some(MeasuredPv { at: point.at, watts: point.pv_w?, held_back: false }))
+        .collect();
+    let mut outlook = solar_outlook(forecast.as_ref(), panel_watts, measured, now);
+    outlook.location_set = location.is_some();
+    outlook.fetched_at = weather.fetched_at().await.map(|at| at.with_timezone(&Local).naive_local());
+    outlook
+}
+
 #[tauri::command]
 pub async fn get_watchpower_outlook(
     app: AppHandle,
@@ -140,22 +168,70 @@ pub async fn get_watchpower_outlook(
     sn: String,
     refresh: Option<bool>,
 ) -> Result<SolarOutlook, String> {
-    let settings = load_app_settings(&app);
-    let location = settings.latitude.zip(settings.longitude);
-    let forecast = match location {
-        Some((latitude, longitude)) => weather.forecast(latitude, longitude, refresh.unwrap_or(false)).await,
-        None => None,
-    };
-    let panel_watts = load_watchpower_panels(&app).get(sn.trim()).copied();
-    let measured = history
-        .today(&app, sn.trim())
-        .into_iter()
-        .filter_map(|point| Some(MeasuredPv { at: point.at, watts: point.pv_w?, held_back: false }))
-        .collect();
-    let mut outlook = solar_outlook(forecast.as_ref(), panel_watts, measured, Local::now().naive_local());
-    outlook.location_set = location.is_some();
-    outlook.fetched_at = weather.fetched_at().await.map(|at| at.with_timezone(&Local).naive_local());
-    Ok(outlook)
+    Ok(watchpower_outlook(&app, &weather, &history, sn.trim(), refresh.unwrap_or(false), Local::now().naive_local()).await)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WatchPowerSunLoads {
+    pub sun_hours: Vec<SunHour>,
+    pub appliances: Vec<Device>,
+}
+
+#[tauri::command]
+pub async fn get_watchpower_sun_loads(
+    app: AppHandle,
+    weather: State<'_, SiteWeather>,
+    history: State<'_, WatchPowerHistory>,
+    sn: String,
+) -> Result<WatchPowerSunLoads, String> {
+    let sn = sn.trim();
+    let now = Local::now().naive_local();
+    let outlook = watchpower_outlook(&app, &weather, &history, sn, false, now).await;
+    let from = (now.date() - Duration::days(HOUSE_PROFILE_DAYS)).and_hms_opt(0, 0, 0).expect("midnight");
+    let loads: Vec<(NaiveDateTime, f64)> =
+        history.between(&app, sn, from, now).into_iter().filter_map(|point| Some((point.at, point.load_w?))).collect();
+    let live = loads.iter().filter(|(at, _)| at.date() == now.date()).max_by_key(|(at, _)| *at).map(|(_, watts)| *watts);
+    let profile = house_profile(&loads, now, HOUSE_PROFILE_DAYS);
+    Ok(WatchPowerSunLoads {
+        sun_hours: spare_sun(&outlook.expected, &profile, live, now),
+        appliances: load_watchpower_appliances(&app).devices,
+    })
+}
+
+const HOUSE_PROFILE_DAYS: i64 = 7;
+
+static APPLIANCES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn edit_appliances<T>(app: &AppHandle, edit: impl FnOnce(&mut Household) -> Result<T, String>) -> Result<Household, String> {
+    let _guard = APPLIANCES_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut household = load_watchpower_appliances(app);
+    edit(&mut household)?;
+    save_watchpower_appliances(app, &household)?;
+    Ok(household)
+}
+
+fn add_appliance(household: &mut Household, name: &str, spec: ApplianceSpec) -> Result<Device, String> {
+    household.add_plain_appliance(name, spec)
+}
+
+#[tauri::command]
+pub async fn get_watchpower_appliances(app: AppHandle) -> Result<Household, String> {
+    Ok(load_watchpower_appliances(&app))
+}
+
+#[tauri::command]
+pub async fn add_watchpower_appliance(app: AppHandle, name: String, appliance: ApplianceSpec) -> Result<Household, String> {
+    edit_appliances(&app, |household| add_appliance(household, &name, appliance))
+}
+
+#[tauri::command]
+pub async fn update_watchpower_appliance(app: AppHandle, device: Device) -> Result<Household, String> {
+    edit_appliances(&app, |household| household.update_plain_appliance(&device))
+}
+
+#[tauri::command]
+pub async fn remove_watchpower_appliance(app: AppHandle, id: String) -> Result<Household, String> {
+    edit_appliances(&app, |household| household.remove(&id))
 }
 
 const WATCHPOWER_RECORD_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
@@ -236,4 +312,56 @@ pub async fn find_watchpower_devices(user: String, password: Option<String>) -> 
         .devices()
         .await
         .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(watts: f64) -> ApplianceSpec {
+        ApplianceSpec { watts, minutes: None }
+    }
+
+    #[test]
+    fn appliances_follow_the_household_rules() {
+        let mut list = Household::default();
+        assert!(add_appliance(&mut list, "  ", spec(700.0)).is_err());
+        assert!(add_appliance(&mut list, "Kettle", spec(2.0)).is_err());
+        assert!(add_appliance(&mut list, "Kettle", spec(20_000.0)).is_err());
+        let kettle = add_appliance(&mut list, " Kettle ", spec(1500.0)).unwrap();
+        assert_eq!(kettle.name, "Kettle");
+        assert!(add_appliance(&mut list, "kettle", spec(1500.0)).is_err());
+        let iron = add_appliance(&mut list, "Iron", ApplianceSpec { watts: 1000.0, minutes: Some(20.0) }).unwrap();
+        assert_ne!(iron.id, kettle.id);
+        assert_eq!(list.devices.len(), 2);
+        add_appliance(&mut list, "Water motor", spec(750.0)).unwrap();
+        add_appliance(&mut list, "Geyser", spec(2000.0)).unwrap();
+    }
+
+    #[test]
+    fn appliances_update_and_remove() {
+        let mut list = Household::default();
+        let kettle = add_appliance(&mut list, "Kettle", spec(1500.0)).unwrap();
+        let iron = add_appliance(&mut list, "Iron", spec(1000.0)).unwrap();
+        let mut changed = kettle.clone();
+        changed.name = "Iron".into();
+        assert!(list.update_plain_appliance(&changed).is_err());
+        changed.name = "Big kettle".into();
+        changed.spec = crate::household::DeviceSpec::Appliance(spec(5.0));
+        assert!(list.update_plain_appliance(&changed).is_err());
+        changed.spec = crate::household::DeviceSpec::Appliance(spec(2000.0));
+        list.update_plain_appliance(&changed).unwrap();
+        assert_eq!(list.devices[0].name, "Big kettle");
+        list.remove(&iron.id).unwrap();
+        assert!(list.remove(&iron.id).is_err());
+        assert_eq!(list.devices.len(), 1);
+    }
+
+    #[test]
+    fn stored_appliances_round_trip() {
+        let mut list = Household::default();
+        add_appliance(&mut list, "Kettle", ApplianceSpec { watts: 1500.0, minutes: Some(6.0) }).unwrap();
+        let back: Household = serde_json::from_value(serde_json::json!(list)).unwrap();
+        assert_eq!(back, list);
+    }
 }

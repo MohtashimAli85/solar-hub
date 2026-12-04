@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { AlertCircle, ChevronRight, RefreshCw } from "lucide-react";
-import { Skeleton } from "@/components/automation/shared";
+import { clock as hourClock, Skeleton } from "@/components/automation/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { spareNowText } from "@/components/dashboard/spareSun";
 import { SunCurveCard } from "@/components/dashboard/SunCurveCard";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
@@ -12,6 +13,7 @@ import {
   useSaveWatchpowerPanelWatts,
   useWatchpowerOutlook,
   useWatchpowerReading,
+  useWatchpowerSunLoads,
 } from "@/hooks/useSources";
 import { fmtDuration, fmtNumber, fmtTime } from "@/lib/format";
 import { isDesktop } from "@/lib/transport";
@@ -405,13 +407,101 @@ function SunSection({ sn, onOpenSettings }: { sn: string; onOpenSettings: () => 
   );
 }
 
+function SunLoadsSkeleton() {
+  return (
+    <Card aria-busy>
+      <CardHeader className="space-y-2">
+        <Skeleton className="h-4 w-40" />
+        <Skeleton className="h-3 w-64 max-w-full" />
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {[0, 1, 2].map((row) => (
+          <div key={row} className="flex justify-between gap-4">
+            <Skeleton className="h-3 w-28" />
+            <Skeleton className="h-3 w-24" />
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
+function SunLoadsCard({ sn, onOpenDevices }: { sn: string; onOpenDevices: () => void }) {
+  const query = useWatchpowerSunLoads(sn);
+  const data = query.data;
+  if (!data) return query.isLoading ? <SunLoadsSkeleton /> : null;
+  const now = data.sun_hours[0];
+  if (!now) return null;
+
+  const appliances = data.appliances.flatMap((device) =>
+    device.enabled && device.spec.kind === "appliance" ? [{ name: device.name, watts: device.spec.watts }] : [],
+  );
+  const spare = (hour: (typeof data.sun_hours)[number]) => Math.max(0, hour.sun_w - hour.house_w - hour.loads_w);
+  const free = spare(now);
+  const headline = spareNowText(
+    data.sun_hours,
+    appliances.map(({ name, watts }) => ({ watts, label: name })),
+  );
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>What can run on the sun</CardTitle>
+        <CardDescription>
+          {headline} · from the forecast, minus what the house usually takes
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {appliances.length === 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-muted-foreground">Add your appliances to see which ones fit the spare sun.</p>
+            <Button variant="outline" size="sm" onClick={onOpenDevices}>
+              Add appliances
+            </Button>
+          </div>
+        ) : (
+          <ul className="divide-y divide-border">
+            {appliances
+              .sort((a, b) => b.watts - a.watts)
+              .map(({ name, watts }) => {
+                const fits = watts <= free;
+                const until = data.sun_hours.find((hour) => spare(hour) < watts);
+                return (
+                  <li key={name} className="flex items-center justify-between gap-3 py-2 text-sm">
+                    <span className="min-w-0">
+                      <span className="font-medium">{name}</span>{" "}
+                      <span className="tabular-nums text-muted-foreground">{fmtNumber(watts, 0)} W</span>
+                    </span>
+                    <span className="shrink-0 text-muted-foreground">
+                      {fits ? (until ? `fits until about ${hourClock(until.at)}` : "fits until sunset") : "not enough sun now"}
+                    </span>
+                  </li>
+                );
+              })}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 function clock(timestamp: string): string {
   const parsed = new Date(timestamp);
   if (Number.isNaN(parsed.getTime())) return "–";
   return parsed.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-export function WatchPowerDashboardPage({ sn, name, onOpenSettings }: { sn: string; name: string; onOpenSettings: () => void }) {
+export function WatchPowerDashboardPage({
+  sn,
+  name,
+  onOpenSettings,
+  onOpenDevices,
+}: {
+  sn: string;
+  name: string;
+  onOpenSettings: () => void;
+  onOpenDevices: () => void;
+}) {
   const query = useWatchpowerReading(sn);
   const refresh = useRefreshWatchpowerReading(sn);
   const [unchangedAt, setUnchangedAt] = useState<string | null>(null);
@@ -465,6 +555,7 @@ export function WatchPowerDashboardPage({ sn, name, onOpenSettings }: { sn: stri
           <>
             <LiveCardSkeleton />
             <SunSkeleton />
+            <SunLoadsSkeleton />
             <div className="grid items-start gap-4 lg:grid-cols-2">
               <CardSkeleton rows={3} />
               <CardSkeleton rows={4} />
@@ -475,6 +566,7 @@ export function WatchPowerDashboardPage({ sn, name, onOpenSettings }: { sn: stri
         <>
           <LiveCard reading={reading} />
           <SunSection sn={sn} onOpenSettings={onOpenSettings} />
+          <SunLoadsCard sn={sn} onOpenDevices={onOpenDevices} />
           <div className="grid items-start gap-4 lg:grid-cols-2">
             <ModeCard reading={reading} />
             <EnergyCard reading={reading} />

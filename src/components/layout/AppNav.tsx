@@ -16,7 +16,7 @@ export const TABS: { id: Tab; label: string; icon: typeof Gauge }[] = [
 ];
 
 /** A WatchPower inverter has no battery, automation or advanced pages here. */
-export const WATCHPOWER_TABS = TABS.filter(({ id }) => id === "dashboard" || id === "settings");
+export const WATCHPOWER_TABS = TABS.filter(({ id }) => id === "dashboard" || id === "devices" || id === "settings");
 
 interface NavProps {
   tab: Tab;

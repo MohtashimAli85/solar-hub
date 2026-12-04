@@ -243,12 +243,16 @@ pub struct ApplianceSpec {
 const LOAD_NAMES: [&str; 6] = ["water", "motor", "geyser", "hotplate", "scooter", "charger"];
 
 pub fn check_appliance_name(name: &str) -> Result<String, String> {
+    appliance_name(name, true)
+}
+
+fn appliance_name(name: &str, reserve_loads: bool) -> Result<String, String> {
     let name = name.trim().to_string();
     if name.is_empty() || name.chars().count() > 40 {
         return Err("Give it a short name, like kettle or iron.".into());
     }
     let lower = name.to_lowercase();
-    if LOAD_NAMES.iter().any(|load| lower.contains(load)) {
+    if reserve_loads && LOAD_NAMES.iter().any(|load| lower.contains(load)) {
         return Err("That's one of the loads the app plans: add it as that device instead.".into());
     }
     Ok(name)
@@ -354,8 +358,16 @@ impl Household {
     }
 
     pub fn add(&mut self, kind: DeviceKind, name: &str, appliance: Option<ApplianceSpec>) -> Result<Device, String> {
+        self.add_with(kind, name, appliance, true)
+    }
+
+    pub fn add_plain_appliance(&mut self, name: &str, spec: ApplianceSpec) -> Result<Device, String> {
+        self.add_with(DeviceKind::Appliance, name, Some(spec), false)
+    }
+
+    fn add_with(&mut self, kind: DeviceKind, name: &str, appliance: Option<ApplianceSpec>, reserve_loads: bool) -> Result<Device, String> {
         let device = if kind == DeviceKind::Appliance {
-            let name = check_appliance_name(name)?;
+            let name = appliance_name(name, reserve_loads)?;
             if self.devices.iter().any(|device| device.name.trim().eq_ignore_ascii_case(&name)) {
                 return Err(format!("{name} is already in the list."));
             }
@@ -383,6 +395,14 @@ impl Household {
     /// Renames or switches a device on or off; an appliance's power and
     /// minutes change here too. Other settings go through the forms.
     pub fn update(&mut self, changed: &Device) -> Result<(), String> {
+        self.update_with(changed, true)
+    }
+
+    pub fn update_plain_appliance(&mut self, changed: &Device) -> Result<(), String> {
+        self.update_with(changed, false)
+    }
+
+    fn update_with(&mut self, changed: &Device, reserve_loads: bool) -> Result<(), String> {
         let others_have_name = self.devices.iter().any(|device| {
             device.id != changed.id && device.name.trim().eq_ignore_ascii_case(changed.name.trim())
         });
@@ -396,7 +416,7 @@ impl Household {
             return Err("A device can't change its kind.".into());
         }
         if kind == DeviceKind::Appliance {
-            let name = check_appliance_name(&changed.name)?;
+            let name = appliance_name(&changed.name, reserve_loads)?;
             if others_have_name {
                 return Err(format!("{name} is already in the list."));
             }
