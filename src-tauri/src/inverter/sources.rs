@@ -12,9 +12,12 @@ use crate::household::{ApplianceSpec, Device, Household};
 use crate::site::{house_profile, solar_outlook, spare_sun, SiteWeather, SolarOutlook};
 use chrono::{Duration, Local, NaiveDateTime};
 use super::watchpower::{WatchPowerClient, WatchPowerCredentials, WatchPowerDevice, WatchPowerReading};
+use crate::energy::watchpower::WatchPowerEnergy;
 use crate::storage::{
-    get_watchpower_password, load_app_settings, load_watchpower_appliances, load_watchpower_panels, load_watchpower_user, save_watchpower_appliances, save_watchpower_panel, save_watchpower_password, save_watchpower_user,
+    clear_solar_account, clear_watchpower_account, get_watchpower_password, load_app_settings, load_hidden_watchpower, load_watchpower_appliances, load_watchpower_panels, load_watchpower_user, save_watchpower_appliances, save_watchpower_panel, save_watchpower_password, save_watchpower_user, set_watchpower_hidden, AppSettings,
 };
+use super::client::SolarCredentials;
+use super::InverterState;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SourceDevice {
@@ -31,7 +34,21 @@ pub struct Source {
     pub configured: bool,
     pub read_only: bool,
     pub devices: Vec<SourceDevice>,
+    pub hidden_devices: Vec<SourceDevice>,
     pub error: Option<String>,
+}
+
+fn source_device(device: &WatchPowerDevice) -> SourceDevice {
+    SourceDevice {
+        id: device.sn.clone(),
+        name: device.display_name(),
+        online: Some(device.online()),
+        status: Some(device.status_name.clone()),
+    }
+}
+
+pub fn without_hidden(devices: Vec<WatchPowerDevice>, hidden: &[String]) -> Vec<WatchPowerDevice> {
+    devices.into_iter().filter(|device| !hidden.contains(&device.sn)).collect()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -54,6 +71,7 @@ pub async fn get_sources(app: AppHandle, watchpower: State<'_, WatchPowerClient>
             online: None,
             status: None,
         }],
+        hidden_devices: Vec::new(),
         error: None,
     };
     let mut watchpower_source = Source {
@@ -62,21 +80,18 @@ pub async fn get_sources(app: AppHandle, watchpower: State<'_, WatchPowerClient>
         configured: true,
         read_only: true,
         devices: Vec::new(),
+        hidden_devices: Vec::new(),
         error: None,
     };
+    let hidden = load_hidden_watchpower(&app);
     match load_saved_login(&app, &watchpower).await {
         Ok(false) => watchpower_source.configured = false,
         Ok(true) => match watchpower.devices().await {
             Ok(devices) => {
-                watchpower_source.devices = devices
-                    .iter()
-                    .map(|device| SourceDevice {
-                        id: device.sn.clone(),
-                        name: device.display_name(),
-                        online: Some(device.online()),
-                        status: Some(device.status_name.clone()),
-                    })
-                    .collect();
+                let (hidden_devices, shown): (Vec<_>, Vec<_>) =
+                    devices.into_iter().partition(|device| hidden.contains(&device.sn));
+                watchpower_source.devices = shown.iter().map(source_device).collect();
+                watchpower_source.hidden_devices = hidden_devices.iter().map(source_device).collect();
             }
             Err(error) => watchpower_source.error = Some(error.to_string()),
         },
@@ -259,7 +274,7 @@ async fn record_all_watchpower(app: &AppHandle) {
         }
     }
     let devices = match watchpower.devices().await {
-        Ok(devices) => devices,
+        Ok(devices) => without_hidden(devices, &load_hidden_watchpower(app)),
         Err(error) => {
             tracing::warn!("WatchPower solar record couldn't list inverters: {error}");
             return;
@@ -300,6 +315,45 @@ pub async fn save_watchpower_account(
     Ok(WatchPowerAccount { user, has_password })
 }
 
+#[tauri::command]
+pub async fn hide_watchpower_device(app: AppHandle, sn: String) -> Result<(), String> {
+    let sn = sn.trim();
+    if sn.is_empty() {
+        return Err("Pick an inverter first.".into());
+    }
+    set_watchpower_hidden(&app, sn, true)
+}
+
+#[tauri::command]
+pub async fn show_watchpower_device(app: AppHandle, sn: String) -> Result<(), String> {
+    set_watchpower_hidden(&app, sn.trim(), false)
+}
+
+#[tauri::command]
+pub async fn remove_watchpower_account(
+    app: AppHandle,
+    watchpower: State<'_, WatchPowerClient>,
+    energy: State<'_, WatchPowerEnergy>,
+) -> Result<WatchPowerAccount, String> {
+    clear_watchpower_account(&app)?;
+    watchpower.set_credentials(WatchPowerCredentials::default()).await;
+    energy.forget_all().await;
+    Ok(WatchPowerAccount { user: String::new(), has_password: false })
+}
+
+#[tauri::command]
+pub async fn remove_solar_account(app: AppHandle, state: State<'_, InverterState>) -> Result<AppSettings, String> {
+    let settings = clear_solar_account(&app)?;
+    state
+        .solar_client()
+        .set_credentials(SolarCredentials {
+            time_zone: settings.time_zone.clone(),
+            ..SolarCredentials::default()
+        })
+        .await;
+    Ok(settings)
+}
+
 /// Lists the inverters on a WatchPower account with the typed password (or
 /// the saved one) without saving anything.
 #[tauri::command]
@@ -320,6 +374,28 @@ mod tests {
 
     fn spec(watts: f64) -> ApplianceSpec {
         ApplianceSpec { watts, minutes: None }
+    }
+
+    fn inverter(sn: &str) -> WatchPowerDevice {
+        WatchPowerDevice {
+            pn: "pn".into(),
+            sn: sn.into(),
+            devcode: 0,
+            devaddr: 0,
+            alias: String::new(),
+            status: 0,
+            status_name: String::new(),
+            energy_today_kwh: None,
+            energy_total_kwh: None,
+        }
+    }
+
+    #[test]
+    fn hidden_inverters_are_left_out() {
+        let devices = vec![inverter("A"), inverter("B")];
+        let shown = without_hidden(devices.clone(), &["B".to_string()]);
+        assert_eq!(shown, vec![inverter("A")]);
+        assert_eq!(without_hidden(devices.clone(), &[]), devices);
     }
 
     #[test]

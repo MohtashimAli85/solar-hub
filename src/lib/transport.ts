@@ -205,11 +205,20 @@ async function importMacSetup() {
   await tauriInvoke("import_mac_setup", { setup });
 }
 
+function phoneName(): string {
+  const agent = navigator.userAgent;
+  const model = /Android [\d.]+; ([^;)]+?)(?: Build\/[^;)]*)?[;)]/.exec(agent)?.[1]?.trim();
+  if (model && model !== "K") return model;
+  if (/iPad/.test(agent)) return "iPad";
+  if (/iPhone/.test(agent)) return "iPhone";
+  return "";
+}
+
 export async function pairPhone(pin: string): Promise<void> {
   const response = await fetchMac("/api/pair", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ pin }),
+    body: JSON.stringify({ pin, name: phoneName() }),
   });
   if (!response.ok) {
     throw new Error((await response.text()) || `Pairing failed (${response.status}).`);

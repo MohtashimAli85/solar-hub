@@ -1,6 +1,7 @@
 pub mod commands;
 mod routes;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,8 @@ pub const DEFAULT_PORT: u16 = 8787;
 const MAX_PIN_ATTEMPTS: u32 = 5;
 const LOCKOUT: Duration = Duration::from_secs(60);
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_PHONE_NAME: usize = 40;
+const LEGACY_PHONE_NAME: &str = "Phone (paired before names)";
 
 fn default_port() -> u16 {
     DEFAULT_PORT
@@ -29,6 +32,68 @@ fn hash_token(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PairedPhone {
+    pub token_hash: String,
+    pub name: String,
+    pub paired_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PhoneInfo {
+    pub id: String,
+    pub name: String,
+    pub paired_at: Option<i64>,
+    pub last_seen: Option<i64>,
+}
+
+fn phone_id(token_hash: &str) -> String {
+    token_hash.chars().take(16).collect()
+}
+
+fn clean_phone_name(name: Option<&str>) -> String {
+    name.unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_PHONE_NAME)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn phone_list(config: &RemoteConfig, last_seen: &HashMap<String, i64>) -> Vec<PhoneInfo> {
+    let legacy = config.token_hashes.iter().map(|hash| (hash, LEGACY_PHONE_NAME, None));
+    let named = config.phones.iter().map(|phone| (&phone.token_hash, phone.name.as_str(), Some(phone.paired_at)));
+    legacy
+        .chain(named)
+        .map(|(hash, name, paired_at)| PhoneInfo {
+            id: phone_id(hash),
+            name: name.to_string(),
+            paired_at,
+            last_seen: last_seen.get(hash).copied(),
+        })
+        .collect()
+}
+
+fn forget_phone(config: &mut RemoteConfig, id: &str) -> Vec<String> {
+    let mut removed = Vec::new();
+    config.token_hashes.retain(|hash| {
+        let keep = phone_id(hash) != id;
+        if !keep {
+            removed.push(hash.clone());
+        }
+        keep
+    });
+    config.phones.retain(|phone| {
+        let keep = phone_id(&phone.token_hash) != id;
+        if !keep {
+            removed.push(phone.token_hash.clone());
+        }
+        keep
+    });
+    removed
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteConfig {
     #[serde(default)]
@@ -39,6 +104,8 @@ pub struct RemoteConfig {
     pub pin: String,
     #[serde(default)]
     pub token_hashes: Vec<String>,
+    #[serde(default)]
+    pub phones: Vec<PairedPhone>,
 }
 
 impl Default for RemoteConfig {
@@ -48,6 +115,7 @@ impl Default for RemoteConfig {
             port: DEFAULT_PORT,
             pin: new_pin(),
             token_hashes: Vec::new(),
+            phones: Vec::new(),
         }
     }
 }
@@ -60,6 +128,7 @@ pub struct RemoteStatus {
     pub pin: String,
     pub urls: Vec<String>,
     pub paired_devices: usize,
+    pub phones: Vec<PhoneInfo>,
     pub error: Option<String>,
 }
 
@@ -80,6 +149,7 @@ struct Inner {
     error: Option<String>,
     failed_attempts: u32,
     locked_until: Option<Instant>,
+    last_seen: HashMap<String, i64>,
 }
 
 #[derive(Clone)]
@@ -96,6 +166,7 @@ impl RemoteState {
                 error: None,
                 failed_attempts: 0,
                 locked_until: None,
+                last_seen: HashMap::new(),
             })),
         }
     }
@@ -120,7 +191,8 @@ impl RemoteState {
             port: inner.config.port,
             pin: inner.config.pin.clone(),
             urls,
-            paired_devices: inner.config.token_hashes.len(),
+            paired_devices: inner.config.token_hashes.len() + inner.config.phones.len(),
+            phones: phone_list(&inner.config, &inner.last_seen),
             error: inner.error.clone(),
         }
     }
@@ -190,6 +262,8 @@ impl RemoteState {
             let mut inner = self.inner.lock().await;
             inner.config.pin = new_pin();
             inner.config.token_hashes.clear();
+            inner.config.phones.clear();
+            inner.last_seen.clear();
             inner.failed_attempts = 0;
             inner.locked_until = None;
             (inner.config.clone(), inner.server.is_some())
@@ -201,7 +275,20 @@ impl RemoteState {
         Ok(self.status().await)
     }
 
-    pub async fn pair(&self, app: &AppHandle, pin: &str) -> Result<String, PairError> {
+    pub async fn remove_phone(&self, app: &AppHandle, id: &str) -> Result<RemoteStatus, String> {
+        let config = {
+            let mut inner = self.inner.lock().await;
+            let removed = forget_phone(&mut inner.config, id);
+            for hash in removed {
+                inner.last_seen.remove(&hash);
+            }
+            inner.config.clone()
+        };
+        save_remote_config(app, &config)?;
+        Ok(self.status().await)
+    }
+
+    pub async fn pair(&self, app: &AppHandle, pin: &str, name: Option<&str>) -> Result<String, PairError> {
         let config = {
             let mut inner = self.inner.lock().await;
             let now = Instant::now();
@@ -221,7 +308,15 @@ impl RemoteState {
             }
             inner.failed_attempts = 0;
             let token = hex::encode(rand::thread_rng().gen::<[u8; 32]>());
-            inner.config.token_hashes.push(hash_token(&token));
+            let mut name = clean_phone_name(name);
+            if name.is_empty() {
+                name = format!("Phone {}", inner.config.token_hashes.len() + inner.config.phones.len() + 1);
+            }
+            inner.config.phones.push(PairedPhone {
+                token_hash: hash_token(&token),
+                name,
+                paired_at: chrono::Utc::now().timestamp(),
+            });
             (inner.config.clone(), token)
         };
         save_remote_config(app, &config.0).map_err(PairError::Save)?;
@@ -233,6 +328,61 @@ impl RemoteState {
             return false;
         };
         let hash = hash_token(token);
-        self.inner.lock().await.config.token_hashes.contains(&hash)
+        let mut inner = self.inner.lock().await;
+        let known = inner.config.token_hashes.contains(&hash)
+            || inner.config.phones.iter().any(|phone| phone.token_hash == hash);
+        if known {
+            inner.last_seen.insert(hash, chrono::Utc::now().timestamp());
+        }
+        known
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> RemoteConfig {
+        RemoteConfig {
+            token_hashes: vec!["aaaaaaaaaaaaaaaaaaaa".into()],
+            phones: vec![PairedPhone { token_hash: "bbbbbbbbbbbbbbbbbbbb".into(), name: "Pixel 8".into(), paired_at: 10 }],
+            ..RemoteConfig::default()
+        }
+    }
+
+    #[test]
+    fn old_configs_without_phones_still_load() {
+        let old: RemoteConfig = serde_json::from_str(r#"{"enabled":true,"token_hashes":["x"]}"#).unwrap();
+        assert!(old.phones.is_empty());
+        assert_eq!(old.token_hashes, vec!["x".to_string()]);
+    }
+
+    #[test]
+    fn old_tokens_are_listed_with_a_plain_name() {
+        let list = phone_list(&config(), &HashMap::new());
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].name, LEGACY_PHONE_NAME);
+        assert_eq!(list[0].paired_at, None);
+        assert_eq!(list[1].name, "Pixel 8");
+        assert_eq!(list[1].paired_at, Some(10));
+    }
+
+    #[test]
+    fn removing_a_phone_revokes_only_that_token() {
+        let mut config = config();
+        let id = phone_id("bbbbbbbbbbbbbbbbbbbb");
+        assert_eq!(forget_phone(&mut config, &id), vec!["bbbbbbbbbbbbbbbbbbbb".to_string()]);
+        assert!(config.phones.is_empty());
+        assert_eq!(config.token_hashes.len(), 1);
+        assert!(forget_phone(&mut config, &id).is_empty());
+        assert_eq!(forget_phone(&mut config, &phone_id("aaaaaaaaaaaaaaaaaaaa")).len(), 1);
+        assert!(config.token_hashes.is_empty());
+    }
+
+    #[test]
+    fn phone_names_are_cleaned() {
+        assert_eq!(clean_phone_name(Some("  Pixel\n 8 ")), "Pixel 8");
+        assert_eq!(clean_phone_name(None), "");
+        assert_eq!(clean_phone_name(Some(&"x".repeat(100))).chars().count(), MAX_PHONE_NAME);
     }
 }

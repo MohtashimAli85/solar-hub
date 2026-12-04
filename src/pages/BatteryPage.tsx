@@ -9,7 +9,9 @@ import { fmtNumber } from "@/lib/format";
 import { useBatteryDevice } from "@/hooks/useBatteryDevice";
 import { useBatteryHistory } from "@/hooks/useBatteryHistory";
 import { getSavedBmsDevice } from "@/lib/tauri";
+import { useCanEdit } from "@/hooks/useCanEdit";
 import { useLink } from "@/hooks/useLink";
+import { ConfirmRemove } from "@/components/settings/ConfirmRemove";
 import { isAndroidApp, isDesktop } from "@/lib/transport";
 import type { SavedBleDevice } from "@/lib/types";
 import { AlertCircle, X } from "lucide-react";
@@ -20,6 +22,7 @@ export function BatteryPage() {
   const [saved, setSaved] = useState<SavedBleDevice | null>(null);
   const history = useBatteryHistory(battery.snapshot);
   const link = useLink();
+  const canForget = useCanEdit();
   const canPickBattery = isDesktop || (isAndroidApp && (link.mode === "direct" || link.mode === "local"));
 
   useEffect(() => {
@@ -68,6 +71,17 @@ export function BatteryPage() {
           onDisconnect={battery.disconnect}
           onReconnectSaved={battery.reconnectSaved}
           savedDeviceId={saved?.id}
+        />
+      ) : null}
+
+      {canForget && (saved || battery.connection?.connected || battery.connection?.reconnecting) ? (
+        <ConfirmRemove
+          label="Forget battery"
+          onConfirm={() => {
+            setSaved(null);
+            void battery.forget();
+          }}
+          question="Forget this battery? Solar Hub disconnects and stops reconnecting to it. Pick a battery again any time with Scan for BMS."
         />
       ) : null}
 

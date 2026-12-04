@@ -16,7 +16,7 @@ use crate::inverter::sources::load_saved_login;
 use crate::inverter::watchpower::{DayHistory, WatchPowerClient};
 use crate::inverter::watchpower_history::{SolarPoint, WatchPowerHistory};
 use crate::inverter::InverterError;
-use crate::storage::{load_watchpower_energy_configs, save_watchpower_energy_config};
+use crate::storage::{load_hidden_watchpower, load_watchpower_energy_configs, save_watchpower_energy_config};
 
 const REFRESH_EVERY: Duration = Duration::from_secs(10 * 60);
 const UNCONFIGURED_RETRY: Duration = Duration::from_secs(30);
@@ -118,6 +118,11 @@ impl WatchPowerEnergy {
         Ok(state)
     }
 
+    pub async fn forget_all(&self) {
+        self.states.lock().await.clear();
+        self.cloud_tried.lock().await.clear();
+    }
+
     async fn serials(&self) -> Vec<(String, EnergyState)> {
         self.states.lock().await.iter().map(|(sn, state)| (sn.clone(), state.clone())).collect()
     }
@@ -155,7 +160,11 @@ async fn refresh_all(energy: &WatchPowerEnergy, app: &AppHandle) -> bool {
             false
         }
     };
+    let hidden = load_hidden_watchpower(app);
     for (sn, state) in energy.serials().await {
+        if hidden.contains(&sn) {
+            continue;
+        }
         refresh(energy, &sn, &state, &client, &history, configured, app).await;
     }
     configured

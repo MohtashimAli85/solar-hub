@@ -23,11 +23,20 @@ export function useDeviceAutoPick(enabled: boolean) {
   const watchpower = sources.data?.find((source) => source.kind === "watchpower");
 
   useEffect(() => {
+    const first = watchpower?.devices[0];
     if (active.source === "watchpower" && watchpower && !watchpower.configured) {
       setActiveDevice(HOME_DEVICE);
       return;
     }
-    const first = watchpower?.devices[0];
+    if (
+      active.source === "watchpower" &&
+      watchpower?.configured &&
+      !watchpower.error &&
+      !watchpower.devices.some((device) => device.id === active.id)
+    ) {
+      setActiveDevice(solar?.configured || !first ? HOME_DEVICE : { source: "watchpower", id: first.id, name: first.name });
+      return;
+    }
     if (!deviceWasChosen() && active.source === "solar_of_things" && solar && !solar.configured && first) {
       setActiveDevice({ source: "watchpower", id: first.id, name: first.name });
     }
