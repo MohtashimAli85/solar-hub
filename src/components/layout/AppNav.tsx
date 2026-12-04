@@ -1,4 +1,5 @@
 import { Battery, BrainCircuit, Gauge, Moon, Plug, Settings, Sun } from "lucide-react";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import type { Theme } from "@/hooks/useTheme";
 import { cn } from "@/lib/utils";
@@ -50,7 +51,7 @@ function ThemeButton({ theme, onToggleTheme }: ThemeProps) {
   );
 }
 
-export function Sidebar({ tab, onSelect, tabs = TABS, theme, onToggleTheme }: NavProps & ThemeProps) {
+export function Sidebar({ tab, onSelect, tabs = TABS, theme, onToggleTheme, device }: NavProps & ThemeProps & { device?: ReactNode }) {
   return (
     <aside className="hidden w-52 shrink-0 flex-col border-r border-border bg-card lg:flex">
       <div className="flex items-center gap-2 px-4 py-5">
@@ -60,6 +61,7 @@ export function Sidebar({ tab, onSelect, tabs = TABS, theme, onToggleTheme }: Na
           <p className="text-xs text-muted-foreground">battery + inverter</p>
         </div>
       </div>
+      {device ? <div className="px-3 pb-4">{device}</div> : null}
       <nav className="flex flex-col gap-1 px-2">
         {tabs.map(({ id, label, icon: Icon }) => (
           <button
@@ -115,14 +117,17 @@ export function NavRail({ tab, onSelect, tabs = TABS, theme, onToggleTheme }: Na
   );
 }
 
-export function MobileHeader({ theme, onToggleTheme }: ThemeProps) {
+export function MobileHeader({ theme, onToggleTheme, device }: ThemeProps & { device?: ReactNode }) {
   return (
     <header className="flex items-center justify-between border-b border-border bg-card px-4 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:hidden">
       <div className="flex items-center gap-2">
         <Logo />
         <p className="text-sm font-semibold">Solar Hub</p>
       </div>
-      <ThemeButton theme={theme} onToggleTheme={onToggleTheme} />
+      <div className="flex min-w-0 items-center gap-2">
+        {device}
+        <ThemeButton theme={theme} onToggleTheme={onToggleTheme} />
+      </div>
     </header>
   );
 }

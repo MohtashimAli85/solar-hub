@@ -11,16 +11,16 @@ import {
 } from "@/components/ui/select";
 import { HOME_DEVICE, deviceWasChosen, setActiveDevice, useActiveDevice } from "@/hooks/useActiveDevice";
 import { useSources } from "@/hooks/useSources";
+import { cn } from "@/lib/utils";
 
 const HOME_VALUE = "solar_of_things";
 const WATCHPOWER_PREFIX = "watchpower:";
 
-export function DeviceSwitcher() {
+export function useDeviceAutoPick(enabled: boolean) {
   const active = useActiveDevice();
-  const sources = useSources();
+  const sources = useSources(enabled);
   const solar = sources.data?.find((source) => source.kind === "solar_of_things");
   const watchpower = sources.data?.find((source) => source.kind === "watchpower");
-  const homeName = solar?.devices[0]?.name ?? "Home inverter";
 
   useEffect(() => {
     if (active.source === "watchpower" && watchpower && !watchpower.configured) {
@@ -32,9 +32,20 @@ export function DeviceSwitcher() {
       setActiveDevice({ source: "watchpower", id: first.id, name: first.name });
     }
   }, [active.source, solar, watchpower]);
+}
+
+export function DeviceSwitcher({ className, triggerClassName }: { className?: string; triggerClassName?: string }) {
+  const active = useActiveDevice();
+  const sources = useSources();
+  const solar = sources.data?.find((source) => source.kind === "solar_of_things");
+  const watchpower = sources.data?.find((source) => source.kind === "watchpower");
+  const homeName = solar?.devices[0]?.name ?? "Home inverter";
+  const choices = (solar?.configured ? 1 : 0) + (watchpower?.configured ? watchpower.devices.length : 0);
+  if (!sources.data || choices <= 1) return null;
 
   const value = active.source === "watchpower" ? `${WATCHPOWER_PREFIX}${active.id}` : HOME_VALUE;
-  const label = active.source === "watchpower" ? `WatchPower · ${active.name}` : `Solar of Things · ${homeName}`;
+  const name = active.source === "watchpower" ? active.name : homeName;
+  const provider = active.source === "watchpower" ? "WatchPower" : "Solar of Things";
 
   const choose = (next: unknown) => {
     if (typeof next !== "string" || next === value) return;
@@ -48,11 +59,13 @@ export function DeviceSwitcher() {
   };
 
   return (
-    <div className="mb-4 flex flex-wrap items-center gap-2">
-      <span className="text-xs text-muted-foreground">Device</span>
+    <div className={className}>
       <Select value={value} onValueChange={choose}>
-        <SelectTrigger className="min-w-64" aria-label="Device">
-          <SelectValue>{label}</SelectValue>
+        <SelectTrigger className={cn("w-full", triggerClassName)} aria-label="Device">
+          <SelectValue>
+            <span className="truncate font-medium">{name}</span>
+            <span className="truncate text-muted-foreground max-md:hidden">{provider}</span>
+          </SelectValue>
         </SelectTrigger>
         <SelectContent>
           <SelectGroup>
