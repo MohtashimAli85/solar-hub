@@ -558,6 +558,7 @@ export interface GridSplit {
   meter1_kwh: number;
   meter2_kwh: number;
   unassigned_kwh: number;
+  per_meter: Record<string, number>;
 }
 
 export interface DayUnits extends GridSplit {
@@ -590,7 +591,12 @@ export interface BillPeriod {
   projected: GridSplit | null;
 }
 
-export type MeterNumber = 1 | 2;
+export type MeterNumber = number;
+
+export interface MeterInfo {
+  id: number;
+  name: string | null;
+}
 
 export interface MeterAssignment {
   from: string;
@@ -604,12 +610,14 @@ export interface MeterBalance {
   switch_at: string | null;
   meter1_kwh: number;
   meter2_kwh: number;
+  per_meter: Record<string, number>;
 }
 
 export interface MeterReading {
   at: string;
   meter1: number;
   meter2: number;
+  values: Record<string, number>;
 }
 
 export interface BillRates {
@@ -636,6 +644,7 @@ export interface BillEstimate {
   basis: "plan" | "pace";
   meter1: MeterBill;
   meter2: MeterBill;
+  meters: { id: number; bill: MeterBill }[];
   total: number;
 }
 
@@ -656,6 +665,7 @@ export interface BilledUnits {
   start: string;
   meter1: number;
   meter2: number;
+  values: Record<string, number>;
 }
 
 export interface MetersNow {
@@ -665,6 +675,7 @@ export interface MetersNow {
   factor: number;
   meter1_kwh: number;
   meter2_kwh: number;
+  per_meter: Record<string, number>;
 }
 
 export interface EnergySummary {
@@ -687,6 +698,7 @@ export interface EnergySummary {
   bill_reading_day: number;
   bill_reading_time: string;
   standby_w: number;
+  configured_meters: MeterInfo[];
   active_meter: MeterNumber | null;
   active_since: string | null;
   assignments: MeterAssignment[];

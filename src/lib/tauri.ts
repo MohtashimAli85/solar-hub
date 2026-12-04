@@ -17,6 +17,7 @@ import type {
   EnergySummary,
   GeyserButton,
   GeyserRemoteStatus,
+  MeterInfo,
   MeterNumber,
   RemoteStatus,
   InverterSettings,
@@ -203,18 +204,18 @@ export const assignMeterRange = (from: string, to: string, meter: MeterNumber, s
 export const removeMeterAssignment = (from: string, sn?: string) =>
   invoke<EnergySummary>("remove_meter_assignment", withSn({ from }, sn));
 
+export const setMeters = (meters: MeterInfo[], sn?: string) => invoke<EnergySummary>("set_meters", withSn({ meters }, sn));
+
 export const saveMeterReadings = (
   baseAt: string | null,
-  base1: number,
-  base2: number,
+  base: Record<number, number>,
   at: string | null,
-  meter1: number,
-  meter2: number,
+  values: Record<number, number>,
   sn?: string,
-) => invoke<EnergySummary>("save_meter_readings", withSn({ baseAt, base1, base2, at, meter1, meter2 }, sn));
+) => invoke<EnergySummary>("save_meter_readings", withSn({ baseAt, base, at, values }, sn));
 
-export const saveLastBillUnits = (start: string | null, meter1: number, meter2: number, sn?: string) =>
-  invoke<EnergySummary>("save_last_bill_units", withSn({ start, meter1, meter2 }, sn));
+export const saveLastBillUnits = (start: string | null, values: Record<number, number>, sn?: string) =>
+  invoke<EnergySummary>("save_last_bill_units", withSn({ start, values }, sn));
 
 export const setBillRates = (fpa: number, qtr: number, adjustment: number, sn?: string) =>
   invoke<EnergySummary>("set_bill_rates", withSn({ fpa, qtr, adjustment }, sn));

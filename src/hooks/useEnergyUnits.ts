@@ -10,10 +10,11 @@ import {
   setBillRates,
   saveMeterReadings,
   setActiveMeter,
+  setMeters,
   setBillReading,
   setStandbyWatts,
 } from "@/lib/tauri";
-import type { EnergySummary, MeterNumber } from "@/lib/types";
+import type { EnergySummary, MeterInfo, MeterNumber } from "@/lib/types";
 
 export function energyEventName(sn?: string): string {
   if (sn === undefined) return "energy://updated";
@@ -76,25 +77,26 @@ export function useEnergyUnits(sn?: string) {
   const saveReadings = useMutation({
     mutationFn: ({
       baseAt,
-      base1,
-      base2,
+      base,
       at,
-      meter1,
-      meter2,
+      values,
     }: {
       baseAt: string | null;
-      base1: number;
-      base2: number;
+      base: Record<number, number>;
       at: string | null;
-      meter1: number;
-      meter2: number;
-    }) => saveMeterReadings(baseAt, base1, base2, at, meter1, meter2, sn),
+      values: Record<number, number>;
+    }) => saveMeterReadings(baseAt, base, at, values, sn),
     onSuccess: store,
   });
 
   const saveBillUnits = useMutation({
-    mutationFn: ({ start = null, meter1, meter2 }: { start?: string | null; meter1: number; meter2: number }) =>
-      saveLastBillUnits(start, meter1, meter2, sn),
+    mutationFn: ({ start = null, values }: { start?: string | null; values: Record<number, number> }) =>
+      saveLastBillUnits(start, values, sn),
+    onSuccess: store,
+  });
+
+  const saveMeters = useMutation({
+    mutationFn: (meters: MeterInfo[]) => setMeters(meters, sn),
     onSuccess: store,
   });
 
@@ -119,6 +121,7 @@ export function useEnergyUnits(sn?: string) {
     saveReadings,
     removeReading,
     saveBillUnits,
+    saveMeters,
     saveRates,
   };
 }
