@@ -127,6 +127,61 @@ function LiveCard({ reading }: { reading: WatchPowerReading }) {
   );
 }
 
+function LiveCardSkeleton() {
+  return (
+    <section className="overflow-hidden rounded-xl border border-border bg-card" aria-busy>
+      <div className="flex items-center gap-3 border-b px-4 py-3 sm:px-5">
+        <Skeleton className="h-3 w-24" />
+        <Skeleton className="ml-auto h-5 w-16 rounded-full" />
+        <Skeleton className="h-3 w-28" />
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 sm:divide-x lg:grid-cols-4">
+        {["Solar", "House", "Grid", "Battery"].map((label) => (
+          <Column key={label} label={label}>
+            <Skeleton className="mt-2 h-9 w-24 sm:h-10 xl:h-12" />
+            <Skeleton className="mt-3 h-3 w-32" />
+          </Column>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function SunSkeleton() {
+  return (
+    <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5" aria-busy>
+      <div className="flex items-center justify-between gap-4">
+        <Skeleton className="h-3 w-24" />
+        <Skeleton className="h-7 w-28" />
+      </div>
+      <div className="space-y-1.5">
+        <Skeleton className="h-4 w-3/4 max-w-md" />
+        <Skeleton className="h-3 w-40" />
+      </div>
+      <Skeleton className="h-44 w-full" />
+    </section>
+  );
+}
+
+function CardSkeleton({ rows }: { rows: number }) {
+  return (
+    <Card aria-busy>
+      <CardHeader className="space-y-2">
+        <Skeleton className="h-4 w-32" />
+        <Skeleton className="h-3 w-56" />
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {Array.from({ length: rows }, (_, index) => (
+          <div key={index} className="flex justify-between gap-4">
+            <Skeleton className="h-3 w-28" />
+            <Skeleton className="h-3 w-16" />
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
 function Row({ label, value, hint }: { label: string; value: string; hint?: string | null }) {
   return (
     <div className="flex items-start justify-between gap-3 py-2 text-sm">
@@ -274,7 +329,7 @@ function SunSection({ sn, onOpenSettings }: { sn: string; onOpenSettings: () => 
   const refresh = useRefreshWatchpowerOutlook(sn);
   const [editing, setEditing] = useState(false);
   const outlook = query.data;
-  if (!outlook) return query.isLoading ? <Skeleton className="h-56 w-full" /> : null;
+  if (!outlook) return query.isLoading ? <SunSkeleton /> : null;
 
   if (!outlook.location_set) {
     return (
@@ -406,7 +461,16 @@ export function WatchPowerDashboardPage({ sn, name, onOpenSettings }: { sn: stri
       ) : null}
 
       {!reading ? (
-        query.isLoading ? <Skeleton className="h-40 w-full" /> : null
+        query.isLoading ? (
+          <>
+            <LiveCardSkeleton />
+            <SunSkeleton />
+            <div className="grid items-start gap-4 lg:grid-cols-2">
+              <CardSkeleton rows={3} />
+              <CardSkeleton rows={4} />
+            </div>
+          </>
+        ) : null
       ) : (
         <>
           <LiveCard reading={reading} />
