@@ -157,7 +157,7 @@ function parseCoordinate(value: string, limit: number): number | null | undefine
   return Number.isFinite(number) && Math.abs(number) <= limit ? number : undefined;
 }
 
-export function LocationForm({ submitLabel = "Save", onSaved, children, required = false }: FormProps & { required?: boolean }) {
+export function LocationForm({ submitLabel = "Save", onSaved, children, required = false, showTimeZone = true }: FormProps & { required?: boolean; showTimeZone?: boolean }) {
   const { settings, busy, message, error, run } = useFormSave(onSaved);
   const [draft, setDraft] = useState<{ latitude: string; longitude: string; time_zone: string } | null>(null);
   const form = draft ?? {
@@ -200,15 +200,17 @@ export function LocationForm({ submitLabel = "Save", onSaved, children, required
         <p className="text-xs text-muted-foreground sm:col-span-2">
           In Google Maps, right-click your house and click the numbers at the top to copy them, then paste both into Latitude.
         </p>
-        <Field id="time-zone" label="Time zone">
-          <Select id="time-zone" value={form.time_zone} onChange={(event) => set({ time_zone: event.target.value })}>
-            {TZ_PRESETS.map((timeZone) => (
-              <option key={timeZone} value={timeZone}>
-                {timeZone}
-              </option>
-            ))}
-          </Select>
-        </Field>
+        {showTimeZone ? (
+          <Field id="time-zone" label="Time zone">
+            <Select id="time-zone" value={form.time_zone} onChange={(event) => set({ time_zone: event.target.value })}>
+              {TZ_PRESETS.map((timeZone) => (
+                <option key={timeZone} value={timeZone}>
+                  {timeZone}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        ) : null}
       </fieldset>
       {invalid ? <p className="text-sm text-destructive">Enter both numbers: latitude −90 to 90, longitude −180 to 180.</p> : null}
       <FormFooter busy={busy} label={submitLabel} disabled={invalid || missing} message={message} error={error}>

@@ -134,7 +134,12 @@ function Shell() {
                 page === "settings" ? (
                   <SettingsPage />
                 ) : (
-                  <WatchPowerDashboardPage key={watchpower.id} sn={watchpower.id} name={watchpower.name} />
+                  <WatchPowerDashboardPage
+                    key={watchpower.id}
+                    sn={watchpower.id}
+                    name={watchpower.name}
+                    onOpenSettings={() => setTab("settings")}
+                  />
                 )
               ) : (
                 <>

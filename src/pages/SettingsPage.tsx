@@ -58,7 +58,7 @@ export function SettingsPage() {
       <div>
         <h1 className="text-xl font-bold tracking-tight sm:text-2xl">Settings</h1>
         <p className="text-sm text-muted-foreground sm:text-base">
-          {watchpowerOnly ? "Your inverter login." : "Inverter logins, location, AI keys and phone access."}
+          {watchpowerOnly ? "Your inverter login and location." : "Inverter logins, location, AI keys and phone access."}
         </p>
       </div>
 
@@ -77,13 +77,20 @@ export function SettingsPage() {
         )}
       </section>
 
+      <section className="space-y-4">
+        <SectionTitle eyebrow="Site" title="Where the panels are" />
+        <SettingsCard
+          title="Location"
+          description="Used for sunrise, sunset and the weather forecast behind the sun curve."
+        >
+          <LocationForm showTimeZone={!watchpowerOnly} />
+        </SettingsCard>
+      </section>
+
       {watchpowerOnly ? null : (
         <>
           <section className="space-y-4">
             <SectionTitle eyebrow="Automation" title="What the automation plans with" />
-            <SettingsCard title="Location" description="For sunrise, sunset and the weather forecast.">
-              <LocationForm />
-            </SettingsCard>
             <SettingsCard
               title="AI keys"
               description="The automation asks an AI to check its plans. Keys are kept in the computer's password store."

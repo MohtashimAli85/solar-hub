@@ -805,3 +805,13 @@ export interface Household {
   devices: HouseholdDevice[];
   can_copy_from_production: boolean;
 }
+
+export interface SolarOutlook {
+  sunrise: LocalDateTime | null;
+  sunset: LocalDateTime | null;
+  panel_watts: number | null;
+  expected: PvPoint[];
+  measured: MeasuredPv[];
+  fetched_at: LocalDateTime | null;
+  location_set: boolean;
+}
