@@ -175,7 +175,7 @@ function RawFields({ fields }: { fields: Record<string, unknown> }) {
           key={key}
           className="flex items-center justify-between gap-2 rounded-md bg-muted px-3 py-2 text-sm"
         >
-          <span className="text-muted-foreground">{key}</span>
+          <span className="min-w-0 break-words text-muted-foreground">{key}</span>
           <RawValue value={value} />
         </div>
       ))}

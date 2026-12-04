@@ -341,7 +341,7 @@ function LoadRowView({ item, menu }: { item: LoadItem; menu: ReactNode }) {
         {item.badge.label}
       </Badge>
       <div className="min-w-0 flex-1 space-y-1">
-        <p className="truncate text-sm" title={item.line}>
+        <p className="break-words text-sm sm:truncate" title={item.line}>
           {item.line}
         </p>
         {item.status ? <p className="text-xs text-muted-foreground">{item.status}</p> : null}
@@ -501,7 +501,7 @@ function OtherLoadsRow({
         <span className="text-sm font-semibold">Something else</span>
       </div>
       <div className="min-w-0 flex-1 space-y-1">
-        <p className="truncate text-sm" title={line}>
+        <p className="break-words text-sm sm:truncate" title={line}>
           {line}
         </p>
         <p className="text-xs text-muted-foreground">

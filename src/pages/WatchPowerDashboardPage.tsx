@@ -190,7 +190,7 @@ function Row({ label, value, hint }: { label: string; value: string; hint?: stri
   return (
     <div className="flex items-start justify-between gap-3 py-2 text-sm">
       <span className="text-muted-foreground">{label}</span>
-      <span className="text-right">
+      <span className="min-w-0 break-words text-right">
         <span className="font-medium">{value}</span>
         {hint ? <span className="block text-xs text-muted-foreground">{hint}</span> : null}
       </span>
@@ -263,8 +263,8 @@ function ParametersCard({ groups }: { groups: WatchPowerParamGroup[] }) {
                   key={`${group.title}-${param.id}`}
                   className="flex items-center justify-between gap-2 rounded-md bg-muted px-3 py-2 text-sm"
                 >
-                  <span className="text-muted-foreground">{param.name}</span>
-                  <span className="tabular-nums">
+                  <span className="min-w-0 break-words text-muted-foreground">{param.name}</span>
+                  <span className="text-right tabular-nums">
                     {param.value || "–"}
                     {param.unit ? ` ${param.unit}` : ""}
                   </span>

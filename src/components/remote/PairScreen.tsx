@@ -76,8 +76,8 @@ export function PairScreen({ onPaired, onCancel }: { onPaired: () => void; onCan
 
   if (isAndroidApp && !mac) {
     return (
-      <div className="flex h-dvh justify-center overflow-y-auto bg-background p-4">
-        <form onSubmit={submitAddress} className="my-auto w-full max-w-sm space-y-5 rounded-xl border border-border bg-card p-6">
+      <div className="flex h-dvh justify-center overflow-y-auto bg-background p-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-[max(1rem,env(safe-area-inset-top))]">
+        <form onSubmit={submitAddress} className="my-auto w-full max-w-sm space-y-5 rounded-xl border border-border bg-card p-4 sm:p-6">
           <div className="flex items-center gap-3">
             <span className="flex size-10 items-center justify-center rounded-md bg-primary text-primary-foreground">
               <SolarHubMark className="size-6" />
@@ -122,8 +122,8 @@ export function PairScreen({ onPaired, onCancel }: { onPaired: () => void; onCan
   }
 
   return (
-    <div className="flex h-dvh justify-center overflow-y-auto bg-background p-4">
-      <form onSubmit={onSubmit} className="my-auto w-full max-w-sm space-y-5 rounded-xl border border-border bg-card p-6">
+    <div className="flex h-dvh justify-center overflow-y-auto bg-background p-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-[max(1rem,env(safe-area-inset-top))]">
+      <form onSubmit={onSubmit} className="my-auto w-full max-w-sm space-y-5 rounded-xl border border-border bg-card p-4 sm:p-6">
         <div className="flex items-center gap-3">
           <span className="flex size-10 items-center justify-center rounded-md bg-primary text-primary-foreground">
             <SolarHubMark className="size-6" />

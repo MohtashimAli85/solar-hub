@@ -990,7 +990,7 @@ function MeterSwitcher({
 
   return (
     <div className="flex flex-col items-start gap-1 sm:items-end">
-      <div className="flex items-center gap-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
         <span className="text-muted-foreground">Grid from</span>
         <ToggleGroup
           aria-label="Meter the changeover switch is on"
@@ -1320,6 +1320,7 @@ function MetersVsLog({ period, configured, meters }: { period: BillPeriod; confi
   const gap = meterTotal - log.grid_kwh;
   return (
     <div className="mt-3">
+      <div className="overflow-x-auto">
       <table className="w-full text-xs tabular-nums">
         <thead className="text-muted-foreground">
           <tr>
@@ -1356,6 +1357,7 @@ function MetersVsLog({ period, configured, meters }: { period: BillPeriod; confi
           </tr>
         </tbody>
       </table>
+      </div>
       {Math.abs(gap) >= 0.05 && meterTotal > 0 ? (
         <p className="mt-1.5 text-xs tabular-nums text-muted-foreground">
           The inverter log is {unitsLabel(Math.abs(gap))} ({fmtNumber((Math.abs(gap) / meterTotal) * 100, 0)}%) {gap > 0 ? "under" : "over"} the
