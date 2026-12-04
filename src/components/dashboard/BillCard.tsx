@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils";
 const FIELD =
   "h-7 rounded-md border border-border bg-background px-1.5 text-xs pointer-coarse:h-10 pointer-coarse:text-base tabular-nums text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 const TEXT_BUTTON =
-  "rounded px-1 font-medium text-foreground underline underline-offset-2 hover:text-foreground/80 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  "rounded px-1 pointer-coarse:inline-flex pointer-coarse:min-h-10 pointer-coarse:items-center font-medium text-foreground underline underline-offset-2 hover:text-foreground/80 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 function rupees(value: number): string {
   return `Rs ${Math.round(value).toLocaleString("en-US")}`;

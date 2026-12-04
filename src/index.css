@@ -166,3 +166,9 @@
     overscroll-behavior: none;
     }
 }
+
+@media (max-width: 767px) {
+    .text-micro {
+        font-size: 0.75rem;
+    }
+}

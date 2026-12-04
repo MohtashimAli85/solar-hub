@@ -1,13 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { useTheme } from "@/hooks/useTheme";
 import { BottomNav, LOCAL_TABS, MobileHeader, NavRail, Sidebar, TABS, WATCHPOWER_TABS, type Tab } from "@/components/layout/AppNav";
 import { DeviceSwitcher, useDeviceAutoPick } from "@/components/layout/DeviceSwitcher";
 import { useActiveDevice } from "@/hooks/useActiveDevice";
 import { useLink } from "@/hooks/useLink";
+import { usePullToRefresh } from "@/hooks/usePullToRefresh";
 import { useSources } from "@/hooks/useSources";
+import { PullIndicator } from "@/components/layout/PullIndicator";
 import { DecisionBanner, LinkBanner } from "@/components/remote/LinkBanner";
 import { NowToasts } from "@/components/dashboard/NowStrip";
 import { PairScreen } from "@/components/remote/PairScreen";
@@ -78,14 +80,16 @@ function Shell() {
     };
   }, []);
 
+  const refetchActive = useCallback(() => {
+    setRefreshing(true);
+    return queryClient.refetchQueries({ type: "active" }, { cancelRefetch: false }).finally(() => setRefreshing(false));
+  }, []);
+
   useEffect(() => {
     if (!paired) return;
     const refresh = () => {
       if (document.visibilityState !== "visible") return;
-      setRefreshing(true);
-      void queryClient
-        .refetchQueries({ type: "active" }, { cancelRefetch: false })
-        .finally(() => setRefreshing(false));
+      void refetchActive();
     };
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
@@ -93,7 +97,10 @@ function Shell() {
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [paired]);
+  }, [paired, refetchActive]);
+
+  const mainRef = useRef<HTMLElement>(null);
+  const pulling = usePullToRefresh(mainRef, refetchActive, paired && setup !== "open");
 
   if (!paired) {
     return (
@@ -112,7 +119,7 @@ function Shell() {
 
   return (
     <div className="flex h-dvh">
-      {refreshing ? (
+      {refreshing && !pulling.busy ? (
         <Badge
           variant="secondary"
           role="status"
@@ -127,11 +134,15 @@ function Shell() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <MobileHeader
+          tab={page}
+          tabs={tabs}
+          onSelect={setTab}
           theme={theme}
           onToggleTheme={toggleTheme}
           device={needsSetup ? null : <DeviceSwitcher className="min-w-0" triggerClassName="max-w-48" />}
         />
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto p-4 md:p-5 lg:p-6">
+        <PullIndicator {...pulling} />
+        <main ref={mainRef} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto p-4 md:p-5 lg:p-6">
           <div className="mx-auto w-full max-w-[1600px]">
             {isAndroidApp ? <LinkBanner /> : null}
             {needsSetup ? null : <DeviceSwitcher className="mb-4 hidden max-w-xs md:block lg:hidden" />}
