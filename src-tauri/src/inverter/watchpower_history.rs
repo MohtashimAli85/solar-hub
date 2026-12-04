@@ -9,6 +9,7 @@ use super::watchpower::WatchPowerReading;
 use crate::storage::{load_watchpower_solar, save_watchpower_solar};
 
 const KEEP_DAYS: i64 = 40;
+const NEAR_DUPLICATE_MINUTES: i64 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SolarPoint {
@@ -61,6 +62,34 @@ fn add_point(record: &mut SolarRecord, sn: &str, point: SolarPoint, today: Naive
         return false;
     }
     points.push(point);
+    points.sort_by_key(|point| point.at);
+    prune(record, today);
+    true
+}
+
+fn merge_points(record: &mut SolarRecord, sn: &str, incoming: &[SolarPoint], today: NaiveDate) -> bool {
+    let near = Duration::minutes(NEAR_DUPLICATE_MINUTES);
+    let mut candidates: Vec<SolarPoint> =
+        incoming.iter().filter(|point| point.pv_w.is_some() || point.load_w.is_some()).copied().collect();
+    candidates.sort_by_key(|point| point.at);
+    let points = record.entry(sn.to_string()).or_default();
+    points.sort_by_key(|point| point.at);
+    let mut fresh: Vec<SolarPoint> = Vec::new();
+    for point in candidates {
+        let index = points.partition_point(|existing| existing.at < point.at - near);
+        let near_existing = points.get(index).is_some_and(|existing| existing.at <= point.at + near);
+        let near_fresh = fresh.last().is_some_and(|last| point.at - last.at <= near);
+        if !near_existing && !near_fresh {
+            fresh.push(point);
+        }
+    }
+    if fresh.is_empty() {
+        if points.is_empty() {
+            record.remove(sn);
+        }
+        return false;
+    }
+    points.extend(fresh);
     points.sort_by_key(|point| point.at);
     prune(record, today);
     true
@@ -119,18 +148,13 @@ impl WatchPowerHistory {
         }
     }
 
-    /// Adds the cloud's logged points for a day, so the record covers hours the app wasn't open.
     pub fn merge(&self, app: &AppHandle, sn: &str, points: &[SolarPoint]) {
         let mut memory = self.memory(app);
-        let today = Local::now().date_naive();
-        let mut added = false;
-        for point in points.iter().filter(|point| point.pv_w.is_some() || point.load_w.is_some()) {
-            added |= add_point(&mut memory.record, sn, *point, today);
+        if !merge_points(&mut memory.record, sn, points, Local::now().date_naive()) {
+            return;
         }
-        if added {
-            if let Err(error) = save_watchpower_solar(app, &memory.record) {
-                tracing::warn!("couldn't save the WatchPower solar record: {error}");
-            }
+        if let Err(error) = save_watchpower_solar(app, &memory.record) {
+            tracing::warn!("couldn't save the WatchPower solar record: {error}");
         }
     }
 
@@ -306,5 +330,48 @@ mod tests {
         add_point(&mut record, "B2", point(3, 11, 0, 50.0), day(3));
         assert_eq!(points_on(&record, "A1", day(3)), vec![point(3, 9, 30, 800.0), point(3, 12, 0, 2000.0)]);
         assert!(points_on(&record, "C3", day(3)).is_empty());
+    }
+
+    #[test]
+    fn a_cloud_day_is_added_in_one_batch_and_stays_sorted() {
+        let mut record = SolarRecord::new();
+        add_point(&mut record, "A1", point(3, 9, 0, 100.0), day(3));
+        let cloud = [point(3, 12, 0, 300.0), point(3, 8, 0, 50.0), point(3, 10, 30, 200.0)];
+        assert!(merge_points(&mut record, "A1", &cloud, day(3)));
+        let times: Vec<_> = record["A1"].iter().map(|p| p.at).collect();
+        assert_eq!(times, vec![at(3, 8, 0), at(3, 9, 0), at(3, 10, 30), at(3, 12, 0)]);
+    }
+
+    #[test]
+    fn a_cloud_point_within_a_minute_of_a_recorded_one_is_skipped() {
+        let mut record = SolarRecord::new();
+        let live = SolarPoint { at: day(3).and_hms_opt(10, 0, 30).unwrap(), ..point(3, 10, 0, 900.0) };
+        add_point(&mut record, "A1", live, day(3));
+        let cloud = [point(3, 10, 0, 910.0), point(3, 10, 1, 905.0), point(3, 10, 5, 920.0)];
+        assert!(merge_points(&mut record, "A1", &cloud, day(3)));
+        let times: Vec<_> = record["A1"].iter().map(|p| p.at).collect();
+        assert_eq!(times, vec![live.at, at(3, 10, 5)]);
+        assert_eq!(record["A1"][0].pv_w, Some(900.0));
+        assert!(!merge_points(&mut record, "A1", &cloud, day(3)));
+        assert_eq!(record["A1"].len(), 2);
+    }
+
+    #[test]
+    fn near_duplicates_inside_one_batch_and_empty_points_are_skipped() {
+        let mut record = SolarRecord::new();
+        let empty = SolarPoint { pv_w: None, ..point(3, 11, 0, 0.0) };
+        let cloud = [point(3, 10, 0, 1.0), point(3, 10, 0, 2.0), empty];
+        assert!(merge_points(&mut record, "A1", &cloud, day(3)));
+        assert_eq!(record["A1"], vec![point(3, 10, 0, 1.0)]);
+        assert!(!merge_points(&mut record, "B2", &[empty], day(3)));
+        assert!(!record.contains_key("B2"));
+    }
+
+    #[test]
+    fn merged_points_older_than_forty_days_are_pruned() {
+        let mut record = SolarRecord::new();
+        let cloud = [point(1, 12, 0, 500.0), point(20, 12, 0, 600.0)];
+        assert!(merge_points(&mut record, "A1", &cloud, day(1) + Duration::days(41)));
+        assert_eq!(record["A1"], vec![point(20, 12, 0, 600.0)]);
     }
 }

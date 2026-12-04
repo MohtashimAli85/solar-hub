@@ -2,6 +2,8 @@
 //! Things is the home system the automation runs on; WatchPower inverters
 //! are read-only and shown on their own dashboard.
 
+use std::collections::HashMap;
+
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
@@ -151,12 +153,28 @@ pub async fn set_watchpower_panel_watts(app: AppHandle, sn: String, watts: Optio
     save_watchpower_panel(&app, sn, watts)
 }
 
-/// Solar from a recorded point, plus what the grid gave on top, split the same
-/// way as the units card.
-fn measured_from(point: &SolarPoint) -> Option<MeasuredPv> {
-    let watts = point.pv_w?;
-    let grid_w = unit_points_from_samples(std::slice::from_ref(point)).first().map(|unit| split_point(unit).2.round());
-    Some(MeasuredPv { at: point.at, watts, held_back: false, grid_w })
+fn measured_from(points: &[SolarPoint]) -> Vec<MeasuredPv> {
+    let splits: HashMap<NaiveDateTime, (f64, f64, f64)> = unit_points_from_samples(points)
+        .iter()
+        .map(|unit| {
+            let (_, battery, grid) = split_point(unit);
+            (unit.at, (unit.house_w, battery, grid))
+        })
+        .collect();
+    points
+        .iter()
+        .filter_map(|point| {
+            let split = splits.get(&point.at);
+            Some(MeasuredPv {
+                at: point.at,
+                watts: point.pv_w?,
+                held_back: false,
+                house_w: split.map(|split| split.0.round()),
+                battery_w: split.map(|split| split.1.round()),
+                grid_w: split.map(|split| split.2.round()),
+            })
+        })
+        .collect()
 }
 
 async fn watchpower_outlook(
@@ -174,7 +192,7 @@ async fn watchpower_outlook(
         None => None,
     };
     let panel_watts = load_watchpower_panels(app).get(sn).copied();
-    let measured = history.today(app, sn).iter().filter_map(measured_from).collect();
+    let measured = measured_from(&history.today(app, sn));
     let mut outlook = solar_outlook(forecast.as_ref(), panel_watts, measured, now);
     outlook.location_set = location.is_some();
     outlook.fetched_at = weather.fetched_at().await.map(|at| at.with_timezone(&Local).naive_local());
@@ -377,6 +395,44 @@ pub async fn find_watchpower_devices(user: String, password: Option<String>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn recorded(minute: u32, pv_w: Option<f64>, load_w: Option<f64>, discharge_w: f64, grid_on: bool) -> SolarPoint {
+        SolarPoint {
+            at: Local::now().date_naive().and_hms_opt(12, minute, 0).unwrap(),
+            pv_w,
+            load_w,
+            grid_on: Some(grid_on),
+            discharge_w: Some(discharge_w),
+        }
+    }
+
+    #[test]
+    fn a_charging_battery_does_not_make_the_house_bigger() {
+        let measured = measured_from(&[recorded(0, Some(2000.0), Some(800.0), 0.0, true)]);
+        assert_eq!(measured.len(), 1);
+        assert_eq!(measured[0].watts, 2000.0);
+        assert_eq!((measured[0].house_w, measured[0].battery_w, measured[0].grid_w), (Some(800.0), Some(0.0), Some(0.0)));
+    }
+
+    #[test]
+    fn a_house_beyond_the_sun_is_split_into_battery_and_grid() {
+        let measured = measured_from(&[recorded(0, Some(300.0), Some(1000.0), 500.0, true)]);
+        assert_eq!(measured[0].watts, 300.0);
+        assert_eq!((measured[0].house_w, measured[0].battery_w, measured[0].grid_w), (Some(1000.0), Some(500.0), Some(200.0)));
+    }
+
+    #[test]
+    fn points_without_a_load_keep_the_panels_and_leave_the_split_empty() {
+        let measured = measured_from(&[recorded(0, Some(900.0), None, 0.0, true), recorded(5, Some(1000.0), Some(400.0), 0.0, true)]);
+        assert_eq!(measured.len(), 2);
+        assert_eq!((measured[0].watts, measured[0].house_w, measured[0].grid_w), (900.0, None, None));
+        assert_eq!((measured[1].watts, measured[1].house_w, measured[1].grid_w), (1000.0, Some(400.0), Some(0.0)));
+    }
+
+    #[test]
+    fn points_without_panel_output_are_left_out() {
+        assert!(measured_from(&[recorded(0, None, Some(400.0), 0.0, true)]).is_empty());
+    }
 
     fn spec(watts: f64) -> ApplianceSpec {
         ApplianceSpec { watts, minutes: None }
