@@ -16,6 +16,9 @@ export const TABS: { id: Tab; label: string; icon: typeof Gauge }[] = [
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
+/** A phone on its own has no automation or household pages. */
+export const LOCAL_TABS = TABS.filter(({ id }) => id !== "automation" && id !== "devices");
+
 /** A WatchPower inverter has no battery, automation or advanced pages here. */
 export const WATCHPOWER_TABS = TABS.filter(({ id }) => id === "dashboard" || id === "devices" || id === "settings");
 
@@ -117,7 +120,10 @@ export function NavRail({ tab, onSelect, tabs = TABS, theme, onToggleTheme }: Na
   );
 }
 
-export function MobileHeader({ theme, onToggleTheme, device }: ThemeProps & { device?: ReactNode }) {
+const BOTTOM_TABS_MAX = 5;
+
+export function MobileHeader({ tab, onSelect, tabs = TABS, theme, onToggleTheme, device }: NavProps & ThemeProps & { device?: ReactNode }) {
+  const settingsHere = tabs.length > BOTTOM_TABS_MAX && tabs.some(({ id }) => id === "settings");
   return (
     <header className="flex items-center justify-between border-b border-border bg-card px-4 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:hidden">
       <div className="flex items-center gap-2">
@@ -127,27 +133,47 @@ export function MobileHeader({ theme, onToggleTheme, device }: ThemeProps & { de
       <div className="flex min-w-0 items-center gap-2">
         {device}
         <ThemeButton theme={theme} onToggleTheme={onToggleTheme} />
+        {settingsHere ? (
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => onSelect("settings")}
+            aria-label="Settings"
+            aria-current={tab === "settings" ? "page" : undefined}
+            className={cn(tab === "settings" && "bg-accent text-accent-foreground")}
+          >
+            <Settings className="size-4" />
+          </Button>
+        ) : null}
       </div>
     </header>
   );
 }
 
 export function BottomNav({ tab, onSelect, tabs = TABS }: NavProps) {
+  const shown = tabs.length > BOTTOM_TABS_MAX ? tabs.filter(({ id }) => id !== "settings") : tabs;
   return (
     <nav className="shrink-0 border-t border-border bg-card pb-[env(safe-area-inset-bottom)] md:hidden">
-      <div className="grid" style={{ gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` }}>
-        {tabs.map(({ id, label, icon: Icon }) => (
+      <div className="grid" style={{ gridTemplateColumns: `repeat(${shown.length}, minmax(0, 1fr))` }}>
+        {shown.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
             onClick={() => onSelect(id)}
             aria-current={tab === id ? "page" : undefined}
             className={cn(
               "flex h-16 flex-col items-center justify-center gap-1 text-micro font-medium transition-colors",
-              tab === id ? "text-primary" : "text-muted-foreground",
+              tab === id ? "text-foreground" : "text-muted-foreground",
             )}
           >
-            <Icon className="size-5" />
-            <span className="max-w-full truncate px-1">{label}</span>
+            <span
+              className={cn(
+                "flex h-7 w-14 items-center justify-center rounded-full transition-colors",
+                tab === id && "bg-accent text-accent-foreground",
+              )}
+            >
+              <Icon className="size-5" />
+            </span>
+            <span className="whitespace-nowrap tracking-tight">{label}</span>
           </button>
         ))}
       </div>

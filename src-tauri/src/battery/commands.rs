@@ -3,7 +3,7 @@ use tauri::{AppHandle, State};
 use super::manager::{connect_device, disconnect_device, reconnect_saved, scan_devices};
 use super::types::BatterySnapshot;
 use super::BatteryState;
-use crate::storage::{SavedBleDevice, load_saved_ble_device, save_saved_ble_device};
+use crate::storage::{SavedBleDevice, forget_saved_ble_device, load_saved_ble_device, save_saved_ble_device};
 
 #[tauri::command]
 pub async fn scan_bms_devices(
@@ -72,4 +72,13 @@ pub async fn reconnect_saved_bms(
 ) -> Result<(), String> {
     let _op_lock = state.inner.op_lock.lock().await;
     reconnect_saved(&state, &app).await
+}
+
+#[tauri::command]
+pub async fn forget_saved_bms(app: AppHandle, state: State<'_, BatteryState>) -> Result<(), String> {
+    let _op_lock = state.inner.op_lock.lock().await;
+    disconnect_device(&state, &app).await?;
+    forget_saved_ble_device(&app)?;
+    *state.inner.meta.lock().await = Default::default();
+    Ok(())
 }

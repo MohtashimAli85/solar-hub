@@ -1,12 +1,16 @@
 import { useState, type ReactNode } from "react";
+import { PairScreen } from "@/components/remote/PairScreen";
 import { PhoneAccessCard } from "@/components/settings/PhoneAccessCard";
 import { PhoneLinkCard } from "@/components/settings/PhoneLinkCard";
 import { RemindersCard } from "@/components/settings/RemindersCard";
 import { AiKeysForm, LocationForm, SolarOfThingsForm } from "@/components/settings/SettingsForms";
 import { WatchPowerAccountCard } from "@/components/settings/WatchPowerAccountCard";
+import { SolarAccountRemove } from "@/components/settings/SolarAccountRemove";
 import { SectionTitle } from "@/components/automation/shared";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useComputerName } from "@/hooks/useComputerName";
+import { useLink } from "@/hooks/useLink";
 import { useSources } from "@/hooks/useSources";
 import { isAndroidApp, isDesktop } from "@/lib/transport";
 
@@ -24,6 +28,9 @@ function SettingsCard({ title, description, children }: { title: string; descrip
 
 export function SettingsPage() {
   const [showSolar, setShowSolar] = useState(false);
+  const [pairing, setPairing] = useState(false);
+  const onItsOwn = useLink().mode === "local";
+  const computer = useComputerName();
   const sources = useSources();
   const solarSource = sources.data?.find((source) => source.kind === "solar_of_things");
   const watchpowerSource = sources.data?.find((source) => source.kind === "watchpower");
@@ -45,13 +52,31 @@ export function SettingsPage() {
         description={
           <>
             The login for the inverter cloud. The password is kept in the computer's password store, never in a file.
-            {isAndroidApp ? " This phone keeps a copy from the Mac so it can read the inverter when the Mac is off." : ""}
+            {isAndroidApp && !onItsOwn
+              ? ` This phone keeps a copy from ${computer({ determiner: "the" })} so it can read the inverter when ${computer({ determiner: "the" })} is off.`
+              : ""}
           </>
         }
       >
         <SolarOfThingsForm />
+        <SolarAccountRemove />
       </SettingsCard>
     );
+
+  if (pairing) {
+    return <PairScreen onPaired={() => setPairing(false)} onCancel={() => setPairing(false)} />;
+  }
+
+  const computerCard = (
+    <SettingsCard
+      title="Your computer"
+      description="Connect to Solar Hub on your computer to see its automation."
+    >
+      <Button variant="outline" onClick={() => setPairing(true)}>
+        Connect to your computer
+      </Button>
+    </SettingsCard>
+  );
 
   return (
     <div className="space-y-8">
@@ -87,7 +112,14 @@ export function SettingsPage() {
         </SettingsCard>
       </section>
 
-      {watchpowerOnly ? null : (
+      {onItsOwn ? (
+        <section className="space-y-4">
+          <SectionTitle eyebrow="App" title="Your computer" />
+          {computerCard}
+        </section>
+      ) : null}
+
+      {watchpowerOnly || onItsOwn ? null : (
         <>
           <section className="space-y-4">
             <SectionTitle eyebrow="Automation" title="What the automation plans with" />
@@ -107,7 +139,7 @@ export function SettingsPage() {
           </section>
         </>
       )}
-      {watchpowerOnly && isAndroidApp ? <PhoneLinkCard /> : null}
+      {watchpowerOnly && isAndroidApp && !onItsOwn ? <PhoneLinkCard /> : null}
     </div>
   );
 }

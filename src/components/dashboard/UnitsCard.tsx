@@ -6,10 +6,10 @@ import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { useCanEdit } from "@/hooks/useCanEdit";
 import { useEnergyUnits } from "@/hooks/useEnergyUnits";
 import { fmtNumber, fmtTime } from "@/lib/format";
 import { METER_FILL, meterKwh, meterLabel } from "@/lib/meters";
-import { isDesktop } from "@/lib/transport";
 import type { BilledUnits, BillPeriod, DayUnits, EnergySummary, GridSplit, MeterAssignment, MeterBalance, MeterInfo, MeterNumber, MeterReading, MetersNow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -20,7 +20,7 @@ const READING_DAYS = Array.from({ length: 28 }, (_, index) => index + 1);
 const FIELD =
   "h-7 rounded-md border border-border bg-background px-1.5 text-xs pointer-coarse:h-10 pointer-coarse:text-base tabular-nums text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 const TEXT_BUTTON =
-  "rounded px-1 font-medium text-foreground underline underline-offset-2 hover:text-foreground/80 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  "rounded px-1 pointer-coarse:inline-flex pointer-coarse:min-h-10 pointer-coarse:items-center font-medium text-foreground underline underline-offset-2 hover:text-foreground/80 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 type Editor = "readings" | "assign" | null;
 
@@ -104,6 +104,7 @@ function meterCheck(summary: EnergySummary): MeterCheck | null {
 }
 
 export function UnitsCard({ sn }: { sn?: string }) {
+  const canEdit = useCanEdit();
   const { summary, saveReading, saveStandby, switchMeter, assignRange, removeAssignment, saveReadings, removeReading, saveBillUnits, saveMeters } =
     useEnergyUnits(sn);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -239,7 +240,7 @@ export function UnitsCard({ sn }: { sn?: string }) {
                     onSave={(day, time) => saveReading.mutate({ day, time })}
                   />
                 </SettingRow>
-                {isDesktop ? (
+                {canEdit ? (
                   <SettingRow label="Meters" hint="How many, and what to call them">
                     <MeterSetup
                       meters={meters}

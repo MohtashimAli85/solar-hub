@@ -2,6 +2,7 @@ import { Loader2, MonitorOff, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useComputerName } from "@/hooks/useComputerName";
 import { useLink } from "@/hooks/useLink";
 import { getAutomationDecisions } from "@/lib/tauri";
 import { listen } from "@/lib/transport";
@@ -17,12 +18,14 @@ function sinceLabel(iso: string | null) {
 
 export function LinkBanner() {
   const link = useLink();
+  const computer = useComputerName();
 
+  if (link.mode === "local") return null;
   if (link.mode === "starting") {
     return (
       <div className="mb-4">
         <Badge variant="secondary" role="status">
-          <Loader2 className="size-3 animate-spin" /> Looking for the Mac…
+          <Loader2 className="size-3 animate-spin" /> Looking for {computer({ determiner: "the" })}…
         </Badge>
       </div>
     );
@@ -31,10 +34,10 @@ export function LinkBanner() {
   return (
     <div role="status" className="mb-4 flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted px-3 py-2 text-sm">
       <Badge variant="warning">
-        <MonitorOff className="size-3" /> Mac offline{sinceLabel(link.offlineSince)}
+        <MonitorOff className="size-3" /> {computer({ capital: true })} offline{sinceLabel(link.offlineSince)}
       </Badge>
       <span className="text-muted-foreground">
-        Battery and inverter are read by this phone. Plans and decisions are the Mac's last ones.
+        Battery and inverter are read by this phone. Plans and decisions are {computer({ determiner: "the" })}'s last ones.
       </span>
     </div>
   );
@@ -42,6 +45,7 @@ export function LinkBanner() {
 
 export function DecisionBanner() {
   const link = useLink();
+  const computer = useComputerName();
   const [decision, setDecision] = useState<AutomationDecision | null>(null);
   const lastSeen = useRef<string | null>(null);
 
@@ -77,7 +81,7 @@ export function DecisionBanner() {
       <div className="min-w-0 flex-1 space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant={decision.applied ? "default" : "secondary"}>{decision.mode}</Badge>
-          <span className="text-xs text-muted-foreground">Mac decided</span>
+          <span className="text-xs text-muted-foreground">{computer({ determiner: "the", capital: true })} decided</span>
         </div>
         <p className="line-clamp-3 text-sm">{decision.reason}</p>
       </div>

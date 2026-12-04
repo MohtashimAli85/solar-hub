@@ -3127,9 +3127,9 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         Verdict { phase: LoadPhase::Off, note: "Scooter planning is off.".into(), watts: None, slot: None }
     } else if ev_soc.is_none() {
         let note = if ev_running.is_some() {
-            "Charging, but the scooter's % isn't known yet — tap Read now."
+            "Charging, but the scooter's % isn't known yet — tap Read now.".to_string()
         } else {
-            "The scooter's % isn't known yet — tap Read now when it's near the Mac."
+            format!("The scooter's % isn't known yet — tap Read now when it's near {}.", crate::computer::the())
         };
         Verdict { phase: LoadPhase::Waiting, note: note.into(), watts: None, slot: None }
     } else if !input.daytime || now >= sunset {

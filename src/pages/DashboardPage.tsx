@@ -10,6 +10,7 @@ import { useAutomation } from "@/hooks/useAutomation";
 import { useBatteryDevice } from "@/hooks/useBatteryDevice";
 import { useInverterSettings } from "@/hooks/useInverterSettings";
 import { useInverterSnapshot } from "@/hooks/useInverterSnapshot";
+import { useLink } from "@/hooks/useLink";
 import type { AutomationConfig } from "@/lib/types";
 
 function geyserLevels(config: AutomationConfig | undefined): number[] {
@@ -24,7 +25,8 @@ export function DashboardPage({ onOpenAutomation }: { onOpenAutomation: () => vo
   const battery = useBatteryDevice();
   const inverter = useInverterSnapshot();
   const settingsHook = useInverterSettings();
-  const automation = useAutomation({ withInsights: true, decisionLimit: DASHBOARD_DECISIONS });
+  const onItsOwn = useLink().mode === "local";
+  const automation = useAutomation({ withInsights: true, decisionLimit: DASHBOARD_DECISIONS, enabled: !onItsOwn });
 
   const settings = settingsHook.settings ?? inverter.snapshot?.settings ?? null;
 
@@ -51,7 +53,7 @@ export function DashboardPage({ onOpenAutomation }: { onOpenAutomation: () => vo
       />
 
       <div className="grid gap-4 lg:grid-cols-5">
-        <div className="lg:col-span-3">
+        <div className={onItsOwn ? "lg:col-span-5" : "lg:col-span-3"}>
           <OutputSourcePanel
             settings={settings}
             pending={settingsHook.setPriority.isPending}
@@ -63,54 +65,60 @@ export function DashboardPage({ onOpenAutomation }: { onOpenAutomation: () => vo
             className="h-full"
           />
         </div>
-        <div className="lg:col-span-2">
-          <AutomationSummaryCard status={automation.status} onOpen={onOpenAutomation} />
+        {onItsOwn ? null : (
+          <div className="lg:col-span-2">
+            <AutomationSummaryCard status={automation.status} onOpen={onOpenAutomation} />
+          </div>
+        )}
+      </div>
+
+      {onItsOwn ? null : (
+        <div className="grid gap-4 xl:grid-cols-2 xl:[&>:only-child]:col-span-2">
+          <SunCurveCard
+            forecast={automation.insights?.weather?.today_pv}
+            measured={automation.insights?.weather?.today_measured}
+            fetchedAt={automation.insights?.weather?.fetched_at}
+            refreshing={automation.refreshingForecast}
+            onRefresh={() => automation.forecastRefresh.mutate()}
+          />
+
+          <SolarLoadsCard
+            water={automation.status?.water}
+            loads={automation.status?.loads}
+            waterPending={automation.waterDone.isPending}
+            geyserPending={automation.geyserDone.isPending}
+            scooterPending={automation.scooterRead.isPending}
+            skipPending={automation.scooterSkip.isPending}
+            hotplatePending={automation.hotplateFinish.isPending || automation.hotplateSkip.isPending}
+            editPending={automation.loadEdit.isPending}
+            config={automation.config}
+            geyserLevels={geyserLevels(automation.config)}
+            onWaterDone={() => automation.waterDone.mutate()}
+            onGeyserDone={() => automation.geyserDone.mutate()}
+            onSwitchGeyser={(watts) => automation.geyserSwitch.mutate(watts)}
+            switchError={automation.geyserSwitch.error ? String(automation.geyserSwitch.error) : null}
+            onAskAi={() => automation.checkNow.mutate()}
+            askingAi={automation.checking}
+            onReadScooter={() => automation.scooterRead.mutate(true)}
+            onSkipScooter={() => automation.scooterSkip.mutate()}
+            onEdit={(edit) => automation.loadEdit.mutate(edit)}
+            onHotplateDone={() => automation.hotplateFinish.mutate()}
+            onHotplateSkip={() => automation.hotplateSkip.mutate()}
+            onNameLoad={(name) => automation.loadName.mutate(name)}
+            namePending={automation.loadName.isPending}
+            nameError={automation.loadName.error ? String(automation.loadName.error) : null}
+          />
         </div>
-      </div>
+      )}
 
-      <div className="grid gap-4 xl:grid-cols-2 xl:[&>:only-child]:col-span-2">
-        <SunCurveCard
-          forecast={automation.insights?.weather?.today_pv}
-          measured={automation.insights?.weather?.today_measured}
-          fetchedAt={automation.insights?.weather?.fetched_at}
-          refreshing={automation.refreshingForecast}
-          onRefresh={() => automation.forecastRefresh.mutate()}
+      {onItsOwn ? null : (
+        <DecisionTimeline
+          decisions={automation.decisions}
+          canShowMore={(automation.decisions?.length ?? 0) >= DASHBOARD_DECISIONS}
+          onShowMore={onOpenAutomation}
+          moreLabel="All decisions"
         />
-
-        <SolarLoadsCard
-          water={automation.status?.water}
-          loads={automation.status?.loads}
-          waterPending={automation.waterDone.isPending}
-          geyserPending={automation.geyserDone.isPending}
-          scooterPending={automation.scooterRead.isPending}
-          skipPending={automation.scooterSkip.isPending}
-          hotplatePending={automation.hotplateFinish.isPending || automation.hotplateSkip.isPending}
-          editPending={automation.loadEdit.isPending}
-          config={automation.config}
-          geyserLevels={geyserLevels(automation.config)}
-          onWaterDone={() => automation.waterDone.mutate()}
-          onGeyserDone={() => automation.geyserDone.mutate()}
-          onSwitchGeyser={(watts) => automation.geyserSwitch.mutate(watts)}
-          switchError={automation.geyserSwitch.error ? String(automation.geyserSwitch.error) : null}
-          onAskAi={() => automation.checkNow.mutate()}
-          askingAi={automation.checking}
-          onReadScooter={() => automation.scooterRead.mutate(true)}
-          onSkipScooter={() => automation.scooterSkip.mutate()}
-          onEdit={(edit) => automation.loadEdit.mutate(edit)}
-          onHotplateDone={() => automation.hotplateFinish.mutate()}
-          onHotplateSkip={() => automation.hotplateSkip.mutate()}
-          onNameLoad={(name) => automation.loadName.mutate(name)}
-          namePending={automation.loadName.isPending}
-          nameError={automation.loadName.error ? String(automation.loadName.error) : null}
-        />
-      </div>
-
-      <DecisionTimeline
-        decisions={automation.decisions}
-        canShowMore={(automation.decisions?.length ?? 0) >= DASHBOARD_DECISIONS}
-        onShowMore={onOpenAutomation}
-        moreLabel="All decisions"
-      />
+      )}
 
       <UnitsCard />
 

@@ -148,7 +148,7 @@ async fn adapter() -> Result<Adapter, String> {
             .map_err(|error| error.to_string())?
             .into_iter()
             .next()
-            .ok_or_else(|| "No Bluetooth adapter was found on this Mac".to_string())
+            .ok_or_else(|| format!("No Bluetooth adapter was found on {}", crate::computer::this()))
     })
     .await
 }
@@ -189,7 +189,7 @@ async fn find(adapter: &Adapter, name: &str) -> Result<Peripheral, String> {
     };
     let found = tokio::time::timeout(SCAN_TIMEOUT, search).await.ok().flatten();
     let _ = with_timeout(STEP_TIMEOUT, "stop Bluetooth scan", adapter.stop_scan().map_err(|error| error.to_string())).await;
-    found.ok_or_else(|| format!("scooter {name} wasn't found over Bluetooth — is it within range of the Mac?"))
+    found.ok_or_else(|| format!("scooter {name} wasn't found over Bluetooth — is it within range of {}?", crate::computer::the()))
 }
 
 struct Notifications {

@@ -47,6 +47,8 @@ export const connectBmsDevice = (deviceId: string) =>
 
 export const disconnectBmsDevice = () => invoke<void>("disconnect_bms_device");
 
+export const forgetSavedBms = () => invoke<void>("forget_saved_bms");
+
 export const reconnectSavedBms = () => invoke<void>("reconnect_saved_bms");
 
 export const getSavedBmsDevice = () => invoke<SavedBleDevice | null>("get_saved_bms_device");
@@ -134,6 +136,14 @@ export const updateDevice = (device: HouseholdDevice) => invoke<Household>("upda
 export const removeDevice = (id: string) => invoke<Household>("remove_device", { id });
 
 export const copyProductionDevices = () => invoke<Household>("copy_production_devices");
+
+export const hideWatchpowerDevice = (sn: string) => invoke<void>("hide_watchpower_device", { sn });
+
+export const showWatchpowerDevice = (sn: string) => invoke<void>("show_watchpower_device", { sn });
+
+export const removeWatchpowerAccount = () => invoke<WatchPowerAccount>("remove_watchpower_account");
+
+export const removeSolarAccount = () => invoke<AppSettings>("remove_solar_account");
 
 export const getWatchpowerAccount = () => invoke<WatchPowerAccount>("get_watchpower_account");
 
@@ -233,6 +243,8 @@ export const getRemoteStatus = () => invoke<RemoteStatus>("get_remote_status");
 export const setRemoteEnabled = (enabled: boolean) => invoke<RemoteStatus>("set_remote_enabled", { enabled });
 
 export const regenerateRemotePin = () => invoke<RemoteStatus>("regenerate_remote_pin");
+
+export const removeRemotePhone = (id: string) => invoke<RemoteStatus>("remove_remote_phone", { id });
 export const extraGroqKeyCount = () => invoke<number>("extra_groq_key_count");
 export const addExtraGroqKey = (key: string) => invoke<number>("add_extra_groq_key", { key });
 export const removeExtraGroqKey = (index: number) => invoke<number>("remove_extra_groq_key", { index });

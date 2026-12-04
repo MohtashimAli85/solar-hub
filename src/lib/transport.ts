@@ -10,6 +10,7 @@ export const isDesktop = isTauri && !isAndroidApp;
 
 const TOKEN_KEY = "solar-hub-phone-token";
 const MAC_KEY = "solar-hub-mac-address";
+const COMPUTER_KEY = "solar-hub-computer-kind";
 const OFFLINE_KEY = "solar-hub-mac-offline-since";
 const CACHE_PREFIX = "solar-hub-cache:";
 const RETRY_MS = 3_000;
@@ -47,7 +48,7 @@ const LOCAL_COMMANDS = new Set([
 
 type Handler = (event: { payload: unknown }) => void;
 
-export type Link = { mode: "mac" | "direct" | "starting"; offlineSince: string | null };
+export type Link = { mode: "mac" | "direct" | "starting" | "local"; offlineSince: string | null };
 
 const handlers = new Map<string, Set<Handler>>();
 const attached = new Set<string>();
@@ -58,7 +59,11 @@ let source: EventSource | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let probeTimer: ReturnType<typeof setTimeout> | undefined;
 let probeCount = 0;
-let link: Link = { mode: isAndroidApp ? "starting" : "mac", offlineSince: read(OFFLINE_KEY) };
+let localStarted = false;
+let link: Link = {
+  mode: isAndroidApp ? (hasPhoneToken() ? "starting" : "local") : "mac",
+  offlineSince: read(OFFLINE_KEY),
+};
 
 function read(key: string): string | null {
   try {
@@ -81,8 +86,41 @@ function macBase(): string {
   return isAndroidApp ? (read(MAC_KEY) ?? "") : "";
 }
 
+type ComputerKind = "mac" | "windows" | "linux";
+
+const KIND_WORDS: Record<ComputerKind, string> = { mac: "Mac", windows: "PC", linux: "computer" };
+
+function isComputerKind(value: unknown): value is ComputerKind {
+  return value === "mac" || value === "windows" || value === "linux";
+}
+
+function computerKind(): ComputerKind | null {
+  if (isDesktop) {
+    if (/Mac/i.test(navigator.userAgent)) return "mac";
+    return /Windows/i.test(navigator.userAgent) ? "windows" : "linux";
+  }
+  const stored = read(COMPUTER_KEY);
+  return isAndroidApp && isComputerKind(stored) ? stored : null;
+}
+
+function rememberComputer(body: unknown) {
+  const kind = (body as { computer?: unknown } | null)?.computer;
+  write(COMPUTER_KEY, isComputerKind(kind) ? kind : null);
+}
+
+export function computerWord({ determiner, capital = false }: { determiner?: "the" | "this" | "your"; capital?: boolean } = {}): string {
+  const kind = computerKind();
+  const word = kind ? KIND_WORDS[kind] : "computer";
+  const text = determiner ? `${determiner} ${word}` : word;
+  return capital ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+}
+
 export function hasPhoneToken(): boolean {
   return read(TOKEN_KEY) != null;
+}
+
+export function isPhoneOnItsOwn(): boolean {
+  return isAndroidApp && link.mode === "local";
 }
 
 export function onPairingNeeded(listener: () => void): () => void {
@@ -130,6 +168,7 @@ async function fetchMac(path: string, init?: RequestInit): Promise<Response> {
 export function unpairPhone() {
   clearTimeout(probeTimer);
   write(MAC_KEY, null);
+  write(COMPUTER_KEY, null);
   requirePairing();
 }
 
@@ -139,6 +178,7 @@ export async function checkPhoneSession(): Promise<boolean> {
     requirePairing();
     return false;
   }
+  if (response.ok) rememberComputer(await response.json().catch(() => null));
   return response.ok;
 }
 
@@ -165,17 +205,27 @@ async function importMacSetup() {
   await tauriInvoke("import_mac_setup", { setup });
 }
 
+function phoneName(): string {
+  const agent = navigator.userAgent;
+  const model = /Android [\d.]+; ([^;)]+?)(?: Build\/[^;)]*)?[;)]/.exec(agent)?.[1]?.trim();
+  if (model && model !== "K") return model;
+  if (/iPad/.test(agent)) return "iPad";
+  if (/iPhone/.test(agent)) return "iPhone";
+  return "";
+}
+
 export async function pairPhone(pin: string): Promise<void> {
   const response = await fetchMac("/api/pair", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ pin }),
+    body: JSON.stringify({ pin, name: phoneName() }),
   });
   if (!response.ok) {
     throw new Error((await response.text()) || `Pairing failed (${response.status}).`);
   }
-  const { token } = (await response.json()) as { token: string };
-  write(TOKEN_KEY, token);
+  const body = (await response.json()) as { token: string };
+  write(TOKEN_KEY, body.token);
+  rememberComputer(body);
   if (isAndroidApp) {
     await switchToMac();
   } else {
@@ -223,6 +273,7 @@ function isNetworkError(error: unknown): boolean {
 export async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (isDesktop) return tauriInvoke<T>(command, args);
   if (!isAndroidApp) return httpInvoke<T>(command, args);
+  if (link.mode === "local") return tauriInvoke<T>(command, args);
 
   if (link.mode !== "direct") {
     try {
@@ -235,7 +286,7 @@ export async function invoke<T>(command: string, args?: Record<string, unknown>)
   if (LOCAL_COMMANDS.has(command)) return tauriInvoke<T>(command, args);
   const cached = readCache<T>(command, args);
   if (cached !== undefined) return cached;
-  throw "The Mac is offline, so this isn't available right now.";
+  throw `${computerWord({ determiner: "the", capital: true })} is offline, so this isn't available right now.`;
 }
 
 function attach(name: string) {
@@ -310,7 +361,7 @@ async function probeMac() {
   try {
     if (await checkPhoneSession()) return void (await switchToMac());
   } catch {
-    // Mac still unreachable at the last address
+    // computer still unreachable at the last address
   }
   if (probeCount % FULL_SCAN_EVERY === 0 && (await findMac().catch(() => null))) {
     try {
@@ -339,6 +390,13 @@ export async function startAndroidLink(): Promise<void> {
   await switchToDirect();
 }
 
+export async function startLocalMode(): Promise<void> {
+  if (!isAndroidApp || link.mode !== "local" || localStarted) return;
+  localStarted = true;
+  await tauriInvoke("start_local_services").catch(() => undefined);
+  await tauriInvoke("set_direct_mode", { on: true }).catch(() => undefined);
+}
+
 export async function listen<T>(event: string, handler: (event: { payload: T }) => void): Promise<UnlistenFn> {
   if (isDesktop) return tauriListen<T>(event, handler);
   const typed = handler as Handler;
@@ -348,7 +406,7 @@ export async function listen<T>(event: string, handler: (event: { payload: T }) 
     handlers.set(event, set);
   }
   set.add(typed);
-  if (isAndroidApp && link.mode === "direct") attachLocal(event);
+  if (isAndroidApp && (link.mode === "direct" || link.mode === "local")) attachLocal(event);
   attach(event);
   openEvents();
   return () => {

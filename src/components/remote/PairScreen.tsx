@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
 import { SolarHubMark } from "@/components/layout/SolarHubMark";
+import { useComputerName } from "@/hooks/useComputerName";
 import { findMac, getMacAddress, isAndroidApp, pairPhone, setMacAddress } from "@/lib/transport";
 
 function takePinFromUrl(): string | null {
@@ -11,7 +12,8 @@ function takePinFromUrl(): string | null {
   return match[1];
 }
 
-export function PairScreen({ onPaired }: { onPaired: () => void }) {
+export function PairScreen({ onPaired, onCancel }: { onPaired: () => void; onCancel?: () => void }) {
+  const computer = useComputerName();
   const [pin, setPin] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -26,7 +28,7 @@ export function PairScreen({ onPaired }: { onPaired: () => void }) {
     const found = await findMac().catch(() => null);
     setSearching(false);
     setMac(found);
-    if (!found) setError("Couldn't find Solar Hub on this Wi-Fi. Check the Mac is on and Phone access is turned on, or type its address.");
+    if (!found) setError(`Couldn't find Solar Hub on this Wi-Fi. Check ${computer({ determiner: "the" })} is on and Phone access is turned on, or type its address.`);
   };
 
   const submitAddress = (event: FormEvent) => {
@@ -83,7 +85,7 @@ export function PairScreen({ onPaired }: { onPaired: () => void }) {
             <div>
               <h1 className="text-lg font-semibold leading-tight">Solar Hub</h1>
               <p className="text-sm text-muted-foreground">
-                {searching ? "Looking for your Mac on this Wi-Fi…" : "Connect to your Mac"}
+                {searching ? `Looking for ${computer({ determiner: "your" })} on this Wi-Fi…` : `Connect to ${computer({ determiner: "your" })}`}
               </p>
             </div>
           </div>
@@ -96,7 +98,7 @@ export function PairScreen({ onPaired }: { onPaired: () => void }) {
             {searching ? "Searching…" : "Search again"}
           </Button>
           <div className="space-y-1.5">
-            <Label htmlFor="mac-address">Mac address</Label>
+            <Label htmlFor="mac-address">{computer({ capital: true })} address</Label>
             <Input
               id="mac-address"
               inputMode="url"
@@ -104,11 +106,16 @@ export function PairScreen({ onPaired }: { onPaired: () => void }) {
               value={address}
               onChange={(event) => setAddress(event.target.value)}
             />
-            <p className="text-xs text-muted-foreground">Shown on the Mac in Solar Hub → Settings → Phone access.</p>
+            <p className="text-xs text-muted-foreground">Shown on {computer({ determiner: "the" })} in Solar Hub → Settings → Phone access.</p>
           </div>
           <Button type="submit" variant="outline" className="w-full" disabled={searching || !address.trim()}>
             Use this address
           </Button>
+          {onCancel ? (
+            <Button type="button" variant="ghost" className="w-full" onClick={onCancel}>
+              Back
+            </Button>
+          ) : null}
         </form>
       </div>
     );
@@ -141,11 +148,11 @@ export function PairScreen({ onPaired }: { onPaired: () => void }) {
             autoFocus
           />
           <p className="text-xs text-muted-foreground">
-            Find it on the Mac in Solar Hub → Settings → Phone access.
+            Find it on {computer({ determiner: "the" })} in Solar Hub → Settings → Phone access.
           </p>
           {isAndroidApp && mac ? (
             <p className="text-xs text-muted-foreground">
-              Mac at {mac.replace(/^https?:\/\//, "")} ·{" "}
+              {computer({ capital: true })} at {mac.replace(/^https?:\/\//, "")} ·{" "}
               <button type="button" className="underline" onClick={() => setMac(null)}>
                 change
               </button>
@@ -160,6 +167,11 @@ export function PairScreen({ onPaired }: { onPaired: () => void }) {
         <Button type="submit" className="w-full" size="lg" disabled={pending || pin.length !== 6}>
           {pending ? "Pairing…" : "Pair"}
         </Button>
+        {onCancel ? (
+          <Button type="button" variant="ghost" className="w-full" onClick={onCancel}>
+            Back
+          </Button>
+        ) : null}
       </form>
     </div>
   );

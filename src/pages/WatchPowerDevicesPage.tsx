@@ -2,10 +2,11 @@ import { AlertCircle } from "lucide-react";
 import { Skeleton } from "@/components/automation/shared";
 import { AppliancesSettings } from "@/components/devices/AppliancesSettings";
 import { Card, CardContent } from "@/components/ui/card";
+import { useCanEdit } from "@/hooks/useCanEdit";
 import { useWatchpowerAppliances } from "@/hooks/useSources";
-import { isDesktop } from "@/lib/transport";
 
 export function WatchPowerDevicesPage() {
+  const canEdit = useCanEdit();
   const { appliances, add, update, remove } = useWatchpowerAppliances();
   const devices = appliances.data?.devices;
   const busy = add.isPending || update.isPending || remove.isPending;
@@ -28,7 +29,7 @@ export function WatchPowerDevicesPage() {
 
       {!devices ? (
         <Skeleton className="h-48 w-full" />
-      ) : isDesktop ? (
+      ) : canEdit ? (
         <AppliancesSettings
           devices={devices}
           busy={busy}

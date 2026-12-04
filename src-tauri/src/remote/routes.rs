@@ -30,6 +30,12 @@ const DESKTOP_ONLY: &[&str] = &[
     "get_remote_status",
     "set_remote_enabled",
     "regenerate_remote_pin",
+    "remove_remote_phone",
+    "forget_saved_bms",
+    "hide_watchpower_device",
+    "show_watchpower_device",
+    "remove_watchpower_account",
+    "remove_solar_account",
     "copy_production_devices",
     "set_watchpower_panel_watts",
     "add_watchpower_appliance",
@@ -93,11 +99,13 @@ fn unauthorized() -> Response {
 #[derive(Deserialize)]
 struct PairBody {
     pin: String,
+    #[serde(default)]
+    name: Option<String>,
 }
 
 async fn pair(State(ctx): State<Ctx>, Json(body): Json<PairBody>) -> Response {
-    match ctx.remote.pair(&ctx.app, body.pin.trim()).await {
-        Ok(token) => Json(json!({ "token": token })).into_response(),
+    match ctx.remote.pair(&ctx.app, body.pin.trim(), body.name.as_deref()).await {
+        Ok(token) => Json(json!({ "token": token, "computer": crate::computer::kind() })).into_response(),
         Err(PairError::WrongPin) => (StatusCode::UNAUTHORIZED, "That PIN is not right.").into_response(),
         Err(PairError::Locked(seconds)) => (
             StatusCode::TOO_MANY_REQUESTS,
@@ -110,7 +118,7 @@ async fn pair(State(ctx): State<Ctx>, Json(body): Json<PairBody>) -> Response {
 
 async fn session(State(ctx): State<Ctx>, headers: HeaderMap) -> Response {
     if ctx.remote.is_authorized(bearer(&headers)).await {
-        Json(json!({ "ok": true })).into_response()
+        Json(json!({ "ok": true, "computer": crate::computer::kind() })).into_response()
     } else {
         unauthorized()
     }
@@ -157,6 +165,8 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "get_battery_state" => to_json(bat::get_battery_state(app.state()).await),
         "get_battery_connection" => to_json(bat::get_battery_connection(app.state()).await),
         "get_saved_bms_device" => to_json(bat::get_saved_bms_device(app.clone()).await),
+
+        "forget_saved_bms" => to_json(bat::forget_saved_bms(app.clone(), app.state()).await),
 
         "get_inverter_snapshot" => to_json(inv::get_inverter_snapshot(app.state(), app.state(), app.clone()).await),
         "get_inverter_settings" => to_json(inv::get_inverter_settings(app.state(), arg(args, "deviceId")?).await),
@@ -219,6 +229,16 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "set_watchpower_panel_watts" => to_json(
             inverter::sources::set_watchpower_panel_watts(app.clone(), arg(args, "sn")?, arg(args, "watts")?).await,
         ),
+        "hide_watchpower_device" => {
+            to_json(inverter::sources::hide_watchpower_device(app.clone(), arg(args, "sn")?).await)
+        }
+        "show_watchpower_device" => {
+            to_json(inverter::sources::show_watchpower_device(app.clone(), arg(args, "sn")?).await)
+        }
+        "remove_watchpower_account" => {
+            to_json(inverter::sources::remove_watchpower_account(app.clone(), app.state(), app.state()).await)
+        }
+        "remove_solar_account" => to_json(inverter::sources::remove_solar_account(app.clone(), app.state()).await),
         "get_phone_setup" => to_json(phone_setup(app)),
 
         "get_automation_status" => to_json(auto::get_automation_status(app.state()).await),
@@ -329,7 +349,8 @@ async fn events(State(ctx): State<Ctx>, Query(query): Query<EventsQuery>) -> Res
         return unauthorized();
     }
     let receiver = crate::events::subscribe_remote();
-    let stream = futures_util::stream::unfold((receiver, ctx.shutdown.clone()), |(mut receiver, mut shutdown)| async move {
+    let state = (receiver, ctx.shutdown.clone(), ctx.remote.clone(), query.token);
+    let stream = futures_util::stream::unfold(state, |(mut receiver, mut shutdown, remote, token)| async move {
         loop {
             let message = tokio::select! {
                 _ = shutdown.wait_for(|stop| *stop) => return None,
@@ -337,8 +358,11 @@ async fn events(State(ctx): State<Ctx>, Query(query): Query<EventsQuery>) -> Res
             };
             match message {
                 Ok((name, data)) => {
+                    if !remote.is_authorized(token.as_deref()).await {
+                        return None;
+                    }
                     let event = Event::default().event(name).data(data);
-                    return Some((Ok::<_, Infallible>(event), (receiver, shutdown)));
+                    return Some((Ok::<_, Infallible>(event), (receiver, shutdown, remote, token)));
                 }
                 Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => return None,

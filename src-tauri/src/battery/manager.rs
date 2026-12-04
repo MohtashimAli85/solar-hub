@@ -72,7 +72,7 @@ async fn get_central(state: &BatteryState) -> Result<Adapter, String> {
             adapters
                 .into_iter()
                 .next()
-                .ok_or_else(|| "No Bluetooth adapter was found on this Mac".to_string())
+                .ok_or_else(|| format!("No Bluetooth adapter was found on {}", crate::computer::this()))
         },
     )
     .await?;

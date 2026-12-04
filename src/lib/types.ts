@@ -506,7 +506,15 @@ export interface RemoteStatus {
   pin: string;
   urls: string[];
   paired_devices: number;
+  phones: PairedPhone[];
   error: string | null;
+}
+
+export interface PairedPhone {
+  id: string;
+  name: string;
+  paired_at: number | null;
+  last_seen: number | null;
 }
 
 export interface SolarSettingsInput {
@@ -723,6 +731,7 @@ export interface Source {
   configured: boolean;
   read_only: boolean;
   devices: SourceDevice[];
+  hidden_devices: SourceDevice[];
   error: string | null;
 }
 

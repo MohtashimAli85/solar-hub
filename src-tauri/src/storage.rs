@@ -119,6 +119,68 @@ pub fn save_watchpower_energy_config(app: &AppHandle, sn: &str, config: &EnergyC
     store.save().map_err(|error| error.to_string())
 }
 
+const WATCHPOWER_ACCOUNT_KEYS: [&str; 4] = ["user", "panels", "hidden", "energy"];
+
+pub fn load_hidden_watchpower(app: &AppHandle) -> Vec<String> {
+    app.store(WATCHPOWER_STORE)
+        .ok()
+        .and_then(|store| store.get("hidden"))
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
+}
+
+pub fn set_watchpower_hidden(app: &AppHandle, sn: &str, hidden: bool) -> Result<(), String> {
+    let store = app
+        .store(WATCHPOWER_STORE)
+        .map_err(|error| error.to_string())?;
+    let list = with_hidden(load_hidden_watchpower(app), sn, hidden);
+    store.set("hidden", json!(list));
+    store.save().map_err(|error| error.to_string())
+}
+
+pub fn with_hidden(mut list: Vec<String>, sn: &str, hidden: bool) -> Vec<String> {
+    list.retain(|existing| existing != sn);
+    if hidden {
+        list.push(sn.to_string());
+    }
+    list
+}
+
+pub fn clear_watchpower_account(app: &AppHandle) -> Result<(), String> {
+    let store = app
+        .store(WATCHPOWER_STORE)
+        .map_err(|error| error.to_string())?;
+    for key in WATCHPOWER_ACCOUNT_KEYS {
+        store.delete(key);
+    }
+    store.save().map_err(|error| error.to_string())?;
+    save_watchpower_password("")
+}
+
+pub fn without_solar_account(settings: AppSettings) -> AppSettings {
+    AppSettings {
+        user_id: String::new(),
+        station_id: String::new(),
+        device_id: String::new(),
+        ..settings
+    }
+}
+
+pub fn clear_solar_account(app: &AppHandle) -> Result<AppSettings, String> {
+    let settings = without_solar_account(load_app_settings(app));
+    save_app_settings(app, &settings)?;
+    save_solar_password("")?;
+    Ok(settings)
+}
+
+pub fn forget_saved_ble_device(app: &AppHandle) -> Result<(), String> {
+    let store = app
+        .store(SETTINGS_STORE)
+        .map_err(|error| error.to_string())?;
+    store.delete("saved_ble_device");
+    store.save().map_err(|error| error.to_string())
+}
+
 pub fn load_watchpower_appliances(app: &AppHandle) -> Household {
     app.store(WATCHPOWER_STORE)
         .ok()
@@ -530,4 +592,50 @@ pub fn get_extra_groq_keys() -> Result<Vec<String>, String> {
 
 pub fn save_extra_groq_keys(keys: &[String]) -> Result<(), String> {
     keychain_save(EXTRA_GROQ_KEYS_ACCOUNT, &keys.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_list_round_trips_without_duplicates() {
+        let list = with_hidden(Vec::new(), "A1", true);
+        let list = with_hidden(list, "B2", true);
+        let list = with_hidden(list, "A1", true);
+        assert_eq!(list, vec!["B2".to_string(), "A1".to_string()]);
+        let back: Vec<String> = serde_json::from_value(json!(list)).unwrap();
+        assert_eq!(back, list);
+        assert_eq!(with_hidden(list, "B2", false), vec!["A1".to_string()]);
+        assert_eq!(with_hidden(vec!["A1".into()], "missing", false), vec!["A1".to_string()]);
+    }
+
+    #[test]
+    fn watchpower_account_removal_keeps_appliances() {
+        for key in ["user", "panels", "hidden", "energy"] {
+            assert!(WATCHPOWER_ACCOUNT_KEYS.contains(&key));
+        }
+        assert!(!WATCHPOWER_ACCOUNT_KEYS.contains(&"appliances"));
+    }
+
+    #[test]
+    fn solar_account_removal_keeps_site_settings() {
+        let settings = AppSettings {
+            user_id: "me@example.com".into(),
+            station_id: "7".into(),
+            device_id: "9".into(),
+            time_zone: "Asia/Karachi".into(),
+            saved_ble_device_id: "ble".into(),
+            saved_ble_device_name: "BMS".into(),
+            latitude: Some(31.5),
+            longitude: Some(74.3),
+            ..AppSettings::default()
+        };
+        let cleared = without_solar_account(settings.clone());
+        assert!(cleared.user_id.is_empty() && cleared.station_id.is_empty() && cleared.device_id.is_empty());
+        assert_eq!(cleared.time_zone, settings.time_zone);
+        assert_eq!(cleared.latitude, settings.latitude);
+        assert_eq!(cleared.longitude, settings.longitude);
+        assert_eq!(cleared.saved_ble_device_id, settings.saved_ble_device_id);
+    }
 }

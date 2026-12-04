@@ -1,18 +1,20 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Save, Search, Trash2 } from "lucide-react";
+import { Save, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { HOME_DEVICE, setActiveDevice } from "@/hooks/useActiveDevice";
-import { SOURCES_KEY } from "@/hooks/useSources";
-import { findWatchpowerDevices, getWatchpowerAccount, saveWatchpowerAccount } from "@/lib/tauri";
-import { isDesktop } from "@/lib/transport";
+import { useCanEdit } from "@/hooks/useCanEdit";
+import { SOURCES_KEY, useSources } from "@/hooks/useSources";
+import { findWatchpowerDevices, getWatchpowerAccount, hideWatchpowerDevice, removeWatchpowerAccount, saveWatchpowerAccount, showWatchpowerDevice } from "@/lib/tauri";
 import type { WatchPowerDevice } from "@/lib/types";
+import { ConfirmRemove } from "./ConfirmRemove";
 
 const ACCOUNT_KEY = ["watchpower", "account"] as const;
 
 export function WatchPowerAccountCard() {
+  const canEdit = useCanEdit();
   const queryClient = useQueryClient();
   const account = useQuery({ queryKey: ACCOUNT_KEY, queryFn: getWatchpowerAccount });
   const [user, setUser] = useState<string | null>(null);
@@ -22,6 +24,10 @@ export function WatchPowerAccountCard() {
   const [error, setError] = useState<string | null>(null);
   const [devices, setDevices] = useState<WatchPowerDevice[] | null>(null);
 
+  const sources = useSources();
+  const watchpower = sources.data?.find((source) => source.kind === "watchpower");
+  const shown = watchpower?.devices ?? [];
+  const hidden = watchpower?.hidden_devices ?? [];
   const userValue = user ?? account.data?.user ?? "";
   const hasPassword = account.data?.has_password ?? false;
 
@@ -61,13 +67,25 @@ export function WatchPowerAccountCard() {
 
   const remove = () =>
     run(async () => {
-      await saveWatchpowerAccount("", "");
+      await removeWatchpowerAccount();
       setUser(null);
       setPassword("");
       setDevices(null);
       setActiveDevice(HOME_DEVICE);
       await refreshSources();
-      setMessage("WatchPower login removed.");
+      setMessage("WatchPower account removed.");
+    });
+
+  const hide = (sn: string) =>
+    run(async () => {
+      await hideWatchpowerDevice(sn);
+      await refreshSources();
+    });
+
+  const showAgain = (sn: string) =>
+    run(async () => {
+      await showWatchpowerDevice(sn);
+      await refreshSources();
     });
 
   return (
@@ -81,7 +99,7 @@ export function WatchPowerAccountCard() {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        <fieldset disabled={!isDesktop || busy} className="grid gap-4 disabled:opacity-70 sm:grid-cols-2">
+        <fieldset disabled={!canEdit || busy} className="grid gap-4 disabled:opacity-70 sm:grid-cols-2">
           <div className="space-y-1.5">
             <Label>Username</Label>
             <Input value={userValue} onChange={(event) => setUser(event.target.value)} />
@@ -96,7 +114,7 @@ export function WatchPowerAccountCard() {
             />
           </div>
         </fieldset>
-        {isDesktop ? (
+        {canEdit ? (
           <div className="flex flex-wrap gap-2">
             <Button onClick={save} disabled={busy || !userValue}>
               <Save /> Save
@@ -105,9 +123,12 @@ export function WatchPowerAccountCard() {
               <Search /> Check login
             </Button>
             {account.data?.user ? (
-              <Button variant="ghost" onClick={remove} disabled={busy}>
-                <Trash2 /> Remove
-              </Button>
+              <ConfirmRemove
+                label="Remove account"
+                busy={busy}
+                onConfirm={remove}
+                question="Remove the WatchPower account? Solar Hub forgets the username, password, panel sizes and hidden inverters. Recorded history and unit records stay on this device. Nothing changes in WatchPower itself."
+              />
             ) : null}
           </div>
         ) : (
@@ -121,6 +142,37 @@ export function WatchPowerAccountCard() {
                 <span className="text-muted-foreground tabular-nums">
                   {device.status_name} · serial {device.sn}
                 </span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {canEdit && shown.length > 0 ? (
+          <ul className="space-y-1 text-sm">
+            {shown.map((device) => (
+              <li key={device.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted px-3 py-2">
+                <span className="font-medium">{device.name}</span>
+                <ConfirmRemove
+                  label="Remove"
+                  size="sm"
+                  busy={busy}
+                  onConfirm={() => hide(device.id)}
+                  question={`Remove ${device.name} from Solar Hub? It disappears from Device and stops being recorded here. It stays on your WatchPower account, and you can show it again from this card.`}
+                />
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {canEdit && hidden.length > 0 ? (
+          <ul className="space-y-1 text-sm">
+            {hidden.map((device) => (
+              <li key={device.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted px-3 py-2">
+                <span>
+                  <span className="text-muted-foreground">Hidden inverter: </span>
+                  <span className="font-medium">{device.name}</span>
+                </span>
+                <Button variant="outline" size="sm" onClick={() => showAgain(device.id)} disabled={busy}>
+                  Show again
+                </Button>
               </li>
             ))}
           </ul>
