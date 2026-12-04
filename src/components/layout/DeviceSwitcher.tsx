@@ -1,5 +1,4 @@
 import { useEffect } from "react";
-import { Badge } from "@/components/ui/badge";
 import {
   Select,
   SelectContent,
@@ -64,7 +63,7 @@ export function DeviceSwitcher() {
           </SelectGroup>
           <SelectSeparator />
           <SelectGroup>
-            <SelectLabel>WatchPower · read-only</SelectLabel>
+            <SelectLabel>WatchPower</SelectLabel>
             {watchpower?.devices.map((device) => (
               <SelectItem key={device.id} value={`${WATCHPOWER_PREFIX}${device.id}`}>
                 {device.name}
@@ -83,7 +82,6 @@ export function DeviceSwitcher() {
           </SelectGroup>
         </SelectContent>
       </Select>
-      {active.source === "watchpower" ? <Badge variant="secondary">Read-only</Badge> : null}
     </div>
   );
 }

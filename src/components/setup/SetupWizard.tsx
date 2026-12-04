@@ -146,7 +146,7 @@ function WatchPowerSignIn({ onBack, onConnected }: { onBack: () => void; onConne
           />
         </div>
       </fieldset>
-      {error ? <p className="text-sm text-destructive">{error}</p> : null}
+      {error ? <p className="text-sm break-words text-destructive">{error}</p> : null}
       <div className="flex flex-wrap items-center justify-end gap-2">
         <BackButton onClick={onBack} />
         <Button type="submit" disabled={busy || !user.trim() || !password}>
@@ -166,11 +166,15 @@ function parsePanelWatts(text: string): number | null | undefined {
 function PanelsForm({
   provider,
   inverters,
+  values,
+  setValues,
   onBack,
   onNext,
 }: {
   provider: Provider;
   inverters: WatchPowerDevice[];
+  values: Record<string, string>;
+  setValues: (values: Record<string, string>) => void;
   onBack: () => void;
   onNext: (saved: boolean) => void;
 }) {
@@ -179,7 +183,6 @@ function PanelsForm({
     provider === "watchpower"
       ? inverters.map((device) => ({ key: device.sn, label: device.alias || device.sn }))
       : [{ key: "solar_of_things", label: "Solar panels (W)" }];
-  const [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const parsed = fields.map((field) => parsePanelWatts(values[field.key] ?? ""));
@@ -229,7 +232,6 @@ function PanelsForm({
               inputMode="numeric"
               min={1}
               max={100000}
-              step={50}
               placeholder="5500"
               value={values[field.key] ?? ""}
               onChange={(event) => setValues({ ...values, [field.key]: event.target.value })}
@@ -239,7 +241,7 @@ function PanelsForm({
         <p className="text-xs text-muted-foreground sm:col-span-2">The total of all panels, e.g. 10 × 550 W = 5500 W.</p>
       </fieldset>
       {invalid ? <p className="text-sm text-destructive">Enter a number from 1 to 100,000 watts.</p> : null}
-      {error ? <p className="text-sm text-destructive">{error}</p> : null}
+      {error ? <p className="text-sm break-words text-destructive">{error}</p> : null}
       <div className="flex flex-wrap items-center justify-end gap-2">
         <BackButton onClick={onBack} />
         <Button type="button" variant="ghost" disabled={busy} onClick={() => onNext(false)}>
@@ -269,6 +271,7 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
   const [step, setStep] = useState<Step>("provider");
   const [inverters, setInverters] = useState<WatchPowerDevice[]>([]);
   const [panelsSaved, setPanelsSaved] = useState(false);
+  const [panelValues, setPanelValues] = useState<Record<string, string>>({});
   const steps = STEPS[provider ?? "watchpower"];
   const saved = settings.data;
 
@@ -370,6 +373,8 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
             <PanelsForm
               provider={provider}
               inverters={inverters}
+              values={panelValues}
+              setValues={setPanelValues}
               onBack={() => setStep("location")}
               onNext={(saved) => {
                 setPanelsSaved(saved);
@@ -426,7 +431,8 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
                   <SummaryRow done={false}>The automation is off until you turn it on in the Automation tab.</SummaryRow>
                 </ul>
               )}
-              <div className="flex justify-end">
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <BackButton onClick={() => setStep(provider === "solar_of_things" ? "ai" : "panels")} />
                 <Button onClick={onFinish}>
                   Open dashboard <ArrowRight />
                 </Button>

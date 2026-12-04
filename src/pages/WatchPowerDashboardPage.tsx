@@ -247,7 +247,6 @@ function PanelSizeForm({ sn, current, onDone }: { sn: string; current: number | 
               inputMode="numeric"
               min={1}
               max={100000}
-              step={50}
               placeholder="5500"
               value={text}
               onChange={(event) => setText(event.target.value)}

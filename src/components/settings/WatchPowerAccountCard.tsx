@@ -126,7 +126,7 @@ export function WatchPowerAccountCard() {
           </ul>
         ) : null}
         {message ? <p className="text-sm text-muted-foreground">{message}</p> : null}
-        {error ? <p className="text-sm text-destructive">{error}</p> : null}
+        {error ? <p className="text-sm break-words text-destructive">{error}</p> : null}
       </CardContent>
     </Card>
   );

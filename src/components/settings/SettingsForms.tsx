@@ -59,7 +59,7 @@ function FormFooter({
 }) {
   return (
     <div className="space-y-3">
-      {error ? <p className="text-sm text-destructive">{error}</p> : null}
+      {error ? <p className="text-sm break-words text-destructive">{error}</p> : null}
       {message && !error ? <p className="text-sm text-muted-foreground">{message}</p> : null}
       {isDesktop ? (
         <div className="flex flex-wrap items-center justify-end gap-2">
