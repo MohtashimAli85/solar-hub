@@ -397,6 +397,9 @@ export interface MeasuredPv {
   at: LocalDateTime;
   watts: number;
   held_back: boolean;
+  house_w?: number;
+  battery_w?: number;
+  grid_w?: number;
 }
 
 export interface WeatherSummary {

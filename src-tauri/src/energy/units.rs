@@ -290,7 +290,7 @@ pub struct HourUnits {
 /// Where each watt of house load came from at one point: solar first, then
 /// battery discharge, and the rest from the grid while it is up. During an
 /// outage whatever solar didn't cover came from the battery.
-fn split_point(point: &UnitPoint) -> (f64, f64, f64) {
+pub fn split_point(point: &UnitPoint) -> (f64, f64, f64) {
     let solar = point.pv_w.min(point.house_w);
     let rest = point.house_w - solar;
     if !point.grid_on {

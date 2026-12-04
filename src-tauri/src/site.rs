@@ -269,7 +269,7 @@ mod tests {
 
     #[test]
     fn measured_points_pass_through_unheld() {
-        let measured = vec![MeasuredPv { at: day().and_hms_opt(9, 0, 0).unwrap(), watts: 800.0, held_back: false }];
+        let measured = vec![MeasuredPv { at: day().and_hms_opt(9, 0, 0).unwrap(), watts: 800.0, held_back: false, house_w: None, battery_w: None, grid_w: None }];
         let outlook = solar_outlook(None, None, measured.clone(), now());
         assert_eq!(outlook.measured, measured);
     }

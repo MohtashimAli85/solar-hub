@@ -1,4 +1,4 @@
-import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Area, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { RefreshCw, SunMedium } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CHART_FONT, ChartTooltipBox, chartStep, clock, toMs, VIZ } from "@/components/automation/shared";
@@ -9,12 +9,16 @@ const USEFUL_W = 100;
 const HOUR_MS = 3_600_000;
 const FIVE_MIN_MS = 300_000;
 const REAL = "var(--foreground)";
+const HOUSE = VIZ.contextStrong;
+const FROM_GRID = VIZ.context;
 
 interface Row {
   at: number;
   before?: number;
   ahead?: number;
   real?: number;
+  house?: number;
+  fromGrid?: [number, number];
   heldBack?: boolean;
   now?: boolean;
 }
@@ -61,6 +65,30 @@ function parse<T extends { at: string; watts: number }>(points: T[] | undefined)
   });
 }
 
+function LegendArea({ color, label }: { color: string; label: string }) {
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span className="size-2.5 rounded-sm" style={{ background: color }} aria-hidden />
+      {label}
+    </span>
+  );
+}
+
+function houseSplit(point: MeasuredPv): string {
+  if (point.house_w == null) return "";
+  const grid = point.grid_w ?? 0;
+  const battery = point.battery_w ?? 0;
+  const parts = [
+    ["solar", Math.max(0, point.house_w - grid - battery)],
+    ["battery", battery],
+    ["grid", grid],
+  ] as const;
+  return parts
+    .filter(([, watts]) => watts > 0)
+    .map(([name, watts]) => `${name} ${kwText(watts)}`)
+    .join(" · ");
+}
+
 function LegendLine({ color, dashed, label }: { color: string; dashed?: boolean; label: string }) {
   return (
     <span className="inline-flex items-center gap-1.5">
@@ -95,6 +123,8 @@ export function SunCurveCard({
   const start = sunny[0].at;
   const end = sunny[sunny.length - 1].at;
   const real = parse(measured).filter((point) => point.ms >= start && point.ms <= end);
+  const hasHouse = real.some((point) => point.house_w != null);
+  const hasGrid = real.some((point) => (point.grid_w ?? 0) > 0);
 
   const peak = sunny.reduce((best, point) => (point.watts > best.watts ? point : best), sunny[0]);
   const { from, to } = crossings(sunny, USEFUL_W);
@@ -107,12 +137,21 @@ export function SunCurveCard({
       before: point.at <= now ? point.watts : undefined,
       ahead: point.at >= now ? point.watts : undefined,
     })),
-    ...real.map((point) => ({ at: point.ms, real: point.watts, heldBack: point.held_back })),
+    ...real.map((point) => ({
+      at: point.ms,
+      real: point.watts,
+      house: point.house_w,
+      fromGrid:
+        hasGrid && point.house_w != null
+          ? ([point.house_w - (point.grid_w ?? 0), point.house_w] as [number, number])
+          : undefined,
+      heldBack: point.held_back,
+    })),
   ];
   if (nowWatts != null) rows.push({ at: now, before: nowWatts, ahead: nowWatts, now: true });
   rows.sort((a, b) => a.at - b.at);
 
-  const highest = Math.max(peak.watts, ...real.map((point) => point.watts)) / 1000;
+  const highest = Math.max(peak.watts, ...real.map((point) => Math.max(point.watts, point.house_w ?? 0))) / 1000;
   const step = chartStep(highest);
   const top = Math.max(step, Math.ceil(highest / step) * step);
   const yTicks = Array.from({ length: Math.round(top / step) + 1 }, (_, index) => index * step * 1000);
@@ -147,13 +186,14 @@ export function SunCurveCard({
         {nowWatts != null ? (
           <p className="text-xs tabular-nums text-muted-foreground">
             Now: forecast {kwText(nowWatts)}
-            {lastReal ? ` · real ${kwText(lastReal.watts)}` : ""}
+            {lastReal ? ` · panels ${kwText(lastReal.watts)}` : ""}
+            {lastReal?.house_w != null ? ` · house ${kwText(lastReal.house_w)}` : ""}
           </p>
         ) : null}
       </div>
       <div className="min-h-44 flex-1" role="img" aria-label={`Expected solar output today against the real output so far. ${summary}.`}>
         <ResponsiveContainer width="100%" height="100%" minHeight={176}>
-          <LineChart data={rows} margin={{ top: 8, right: 0, bottom: 0, left: 0 }}>
+          <ComposedChart data={rows} margin={{ top: 8, right: 0, bottom: 0, left: 0 }}>
             <CartesianGrid vertical={false} stroke={VIZ.grid} />
             <XAxis
               dataKey="at"
@@ -211,14 +251,33 @@ export function SunCurveCard({
                     ) : null}
                     {nearest ? (
                       <p className="text-muted-foreground">
-                        Real <span className="text-foreground">{kwText(nearest.watts)}</span>
+                        Panels <span className="text-foreground">{kwText(nearest.watts)}</span>
                         {nearest.held_back ? " · battery full, panels held back" : ""}
                       </p>
+                    ) : null}
+                    {nearest?.house_w != null ? (
+                      <>
+                        <p className="text-muted-foreground">
+                          House <span className="text-foreground">{kwText(nearest.house_w)}</span>
+                        </p>
+                        {houseSplit(nearest) ? <p className="text-muted-foreground">{houseSplit(nearest)}</p> : null}
+                      </>
                     ) : null}
                   </ChartTooltipBox>
                 );
               }}
             />
+            {hasGrid ? (
+              <Area
+                dataKey="fromGrid"
+                type="linear"
+                stroke="none"
+                fill={FROM_GRID}
+                activeDot={false}
+                connectNulls
+                isAnimationActive={false}
+              />
+            ) : null}
             <Line
               dataKey="before"
               type="monotone"
@@ -240,6 +299,18 @@ export function SunCurveCard({
               connectNulls
               isAnimationActive={false}
             />
+            {hasHouse ? (
+              <Line
+                dataKey="house"
+                type="linear"
+                stroke={HOUSE}
+                strokeWidth={2}
+                dot={false}
+                activeDot={false}
+                connectNulls
+                isAnimationActive={false}
+              />
+            ) : null}
             <Line
               dataKey="real"
               type="linear"
@@ -250,12 +321,14 @@ export function SunCurveCard({
               connectNulls
               isAnimationActive={false}
             />
-          </LineChart>
+          </ComposedChart>
         </ResponsiveContainer>
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-micro text-muted-foreground">
         <LegendLine color={VIZ.accent} label="Forecast" />
-        <LegendLine color={REAL} label="Real so far" />
+        <LegendLine color={REAL} label="Real panels" />
+        {hasHouse ? <LegendLine color={HOUSE} label="House used" /> : null}
+        {hasGrid ? <LegendArea color={FROM_GRID} label="House from grid" /> : null}
         <span>Real drops when the battery is full: the panels are held back.</span>
       </div>
     </section>
