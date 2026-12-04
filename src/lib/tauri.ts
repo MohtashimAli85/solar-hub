@@ -9,6 +9,7 @@ import type {
   BatterySnapshot,
   ConnectionStatus,
   DeviceDetails,
+  SolarDevice,
   DeviceKind,
   ApplianceList,
   Household,
@@ -100,6 +101,12 @@ export const getSolarSettings = () => invoke<AppSettings>("get_solar_settings");
 
 export const updateSolarSettings = (input: SolarSettingsInput) =>
   invoke<AppSettings>("update_solar_settings", { input });
+
+export const findSolarDevices = (userId: string, password?: string, timeZone?: string) =>
+  invoke<SolarDevice[]>("find_solar_devices", { userId, password: password || null, timeZone: timeZone || null });
+
+export const fillSiteFromStation = (stationId: string) =>
+  invoke<AppSettings>("fill_site_from_station", { stationId });
 
 // — Sources —
 

@@ -1,13 +1,15 @@
 import { useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select } from "@/components/ui/input";
-import { DEFAULT_TIME_ZONE, useAppSettings } from "@/hooks/useAppSettings";
+import { Select as ShadSelect, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { APP_SETTINGS_KEY, DEFAULT_TIME_ZONE, useAppSettings } from "@/hooks/useAppSettings";
 import { useCanEdit } from "@/hooks/useCanEdit";
-import { getInverterSnapshot } from "@/lib/tauri";
+import { fillSiteFromStation, findSolarDevices, getInverterSnapshot } from "@/lib/tauri";
 import { isDesktop } from "@/lib/transport";
 import { TZ_PRESETS } from "@/lib/types";
-import type { AppSettings, SolarSettingsInput } from "@/lib/types";
+import type { SolarDevice, SolarSettingsInput } from "@/lib/types";
 import { ExtraGroqKeys } from "./ExtraGroqKeys";
 
 type FormProps = {
@@ -89,45 +91,90 @@ function Field({ id, label, help, children }: { id: string; label: string; help?
 
 export function SolarOfThingsForm({ submitLabel = "Save", onSaved, children, verify = false }: FormProps & { verify?: boolean }) {
   const canEdit = useCanEdit();
+  const queryClient = useQueryClient();
   const { settings, busy, message, error, run } = useFormSave(onSaved);
-  const [draft, setDraft] = useState<Pick<AppSettings, "user_id" | "station_id" | "device_id"> | null>(null);
+  const [userDraft, setUserDraft] = useState<string | null>(null);
   const [password, setPassword] = useState("");
-  const form = draft ?? {
-    user_id: settings?.user_id ?? "",
-    station_id: settings?.station_id ?? "",
-    device_id: settings?.device_id ?? "",
-  };
-  const set = (patch: Partial<typeof form>) => setDraft({ ...form, ...patch });
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [choices, setChoices] = useState<SolarDevice[] | null>(null);
+  const [chosen, setChosen] = useState("");
+  const userId = userDraft ?? settings?.user_id ?? "";
   const hasSavedLogin = Boolean(settings?.user_id);
-  const complete = form.user_id.trim() && form.station_id.trim() && form.device_id.trim() && (password || hasSavedLogin);
+  const complete = userId.trim() && (password || hasSavedLogin);
+  const currentName = settings?.device_name || settings?.device_id || "";
+  const showStation = new Set(choices?.map((device) => device.station_id)).size > 1;
+  const label = (device: SolarDevice) => (showStation && device.station_name ? `${device.name || device.id} · ${device.station_name}` : device.name || device.id);
 
-  const submit = async () => {
+  const finish = async (device: SolarDevice) => {
     const saved = await run(
-      { ...form, password: password || undefined },
-      verify
-        ? () =>
-            getInverterSnapshot().catch((caught) => {
-              throw new Error(`Saved, but Solar Hub couldn't reach the inverter: ${String(caught)}`);
-            })
-        : undefined,
+      {
+        user_id: userId.trim(),
+        station_id: device.station_id,
+        device_id: device.id,
+        device_name: device.name,
+        time_zone: settings?.time_zone || device.time_zone || DEFAULT_TIME_ZONE,
+        password: password || undefined,
+      },
+      async () => {
+        const filled = device.station_id ? await fillSiteFromStation(device.station_id).catch(() => null) : null;
+        if (filled) queryClient.setQueryData(APP_SETTINGS_KEY, filled);
+        if (verify) {
+          await getInverterSnapshot().catch((caught) => {
+            throw new Error(`Saved, but Solar Hub couldn't reach the inverter: ${String(caught)}`);
+          });
+        }
+      },
     );
     if (saved) {
-      setDraft(null);
+      setUserDraft(null);
       setPassword("");
+      setChoices(null);
+      setChosen("");
     }
   };
+
+  const lookup = async (forceChoice: boolean) => {
+    setLookupBusy(true);
+    setLookupError(null);
+    try {
+      const devices = await findSolarDevices(userId, password || undefined, settings?.time_zone);
+      const current = devices.find((device) => device.id === settings?.device_id);
+      if (devices.length === 1) await finish(devices[0]);
+      else if (current && !forceChoice) await finish(current);
+      else {
+        setChoices(devices);
+        setChosen(current?.id ?? "");
+      }
+    } catch (caught) {
+      setLookupError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setLookupBusy(false);
+    }
+  };
+
+  const pending = choices?.find((device) => device.id === chosen);
 
   return (
     <form
       className="space-y-5"
       onSubmit={(event) => {
         event.preventDefault();
-        void submit();
+        if (pending) void finish(pending);
+        else void lookup(false);
       }}
     >
-      <fieldset disabled={!canEdit || busy} className="grid gap-4 disabled:opacity-70 sm:grid-cols-2">
+      <fieldset disabled={!canEdit || busy || lookupBusy} className="grid gap-4 disabled:opacity-70 sm:grid-cols-2">
         <Field id="sot-user" label="User ID (email)">
-          <Input id="sot-user" autoComplete="username" value={form.user_id} onChange={(event) => set({ user_id: event.target.value })} />
+          <Input
+            id="sot-user"
+            autoComplete="username"
+            value={userId}
+            onChange={(event) => {
+              setUserDraft(event.target.value);
+              setChoices(null);
+            }}
+          />
         </Field>
         <Field id="sot-password" label="Password">
           <Input
@@ -136,17 +183,47 @@ export function SolarOfThingsForm({ submitLabel = "Save", onSaved, children, ver
             autoComplete="current-password"
             placeholder={hasSavedLogin ? "Saved — leave blank to keep" : "Same as in the Solar of Things app"}
             value={password}
-            onChange={(event) => setPassword(event.target.value)}
+            onChange={(event) => {
+              setPassword(event.target.value);
+              setChoices(null);
+            }}
           />
         </Field>
-        <Field id="sot-station" label="Station ID" help="Shown under the station's details in the Solar of Things app.">
-          <Input id="sot-station" value={form.station_id} onChange={(event) => set({ station_id: event.target.value })} />
-        </Field>
-        <Field id="sot-device" label="Device ID" help="The inverter's ID, under the device's details.">
-          <Input id="sot-device" value={form.device_id} onChange={(event) => set({ device_id: event.target.value })} />
-        </Field>
+        {choices ? (
+          <Field id="sot-device" label="Inverter" help="This account has more than one inverter. Pick the one to use.">
+            <ShadSelect value={chosen} onValueChange={(value) => setChosen(value ?? "")}>
+              <SelectTrigger id="sot-device" className="w-full">
+                <SelectValue placeholder="Choose an inverter">{pending ? label(pending) : undefined}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {choices.map((device) => (
+                  <SelectItem key={device.id} value={device.id}>
+                    {label(device)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </ShadSelect>
+          </Field>
+        ) : hasSavedLogin && currentName ? (
+          <Field id="sot-current" label="Inverter">
+            <p id="sot-current" className="text-sm break-words">
+              {currentName}
+            </p>
+            {canEdit ? (
+              <Button type="button" variant="link" className="h-auto p-0 text-xs" disabled={!complete} onClick={() => void lookup(true)}>
+                Choose a different inverter
+              </Button>
+            ) : null}
+          </Field>
+        ) : null}
       </fieldset>
-      <FormFooter busy={busy} label={submitLabel} disabled={!complete} message={message} error={error}>
+      <FormFooter
+        busy={busy || lookupBusy}
+        label={submitLabel}
+        disabled={!complete || (choices !== null && !pending)}
+        message={message}
+        error={lookupError ?? error}
+      >
         {children}
       </FormFooter>
     </form>

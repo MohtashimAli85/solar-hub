@@ -17,6 +17,7 @@ export function useAppSettings() {
         user_id: current.user_id,
         station_id: current.station_id,
         device_id: current.device_id,
+        device_name: current.device_name,
         time_zone: current.time_zone || DEFAULT_TIME_ZONE,
         latitude: current.latitude,
         longitude: current.longitude,
