@@ -20,7 +20,7 @@ export function DeviceControls({
 
   if (confirming) {
     return (
-      <div role="alertdialog" aria-label={`Remove the ${label}?`} className="flex shrink-0 items-center gap-2">
+      <div role="alertdialog" aria-label={`Remove the ${label}?`} className="flex flex-wrap items-center justify-end gap-2 sm:shrink-0">
         <span className="text-sm">Remove?</span>
         <Button
           size="sm"

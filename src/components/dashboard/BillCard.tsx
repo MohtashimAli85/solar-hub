@@ -90,7 +90,8 @@ function ExpectedBill({ estimate, configured }: { estimate: BillEstimate; config
           {estimate.basis === "plan" ? "if you follow the switch plan" : "at this pace"}
         </span>
       </p>
-      <table className="mt-3 w-full text-xs tabular-nums">
+      <div className="mt-3 overflow-x-auto">
+      <table className="w-full text-xs tabular-nums">
         <thead className="text-muted-foreground">
           <tr>
             <th scope="col" className="pb-1 text-left font-normal">
@@ -122,6 +123,7 @@ function ExpectedBill({ estimate, configured }: { estimate: BillEstimate; config
           </tr>
         </tbody>
       </table>
+      </div>
       <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
         {meters.map(({ meter, bill }) => (
           <SlabWarning key={meter} label={meterLabel(configured, meter)} bill={bill} />

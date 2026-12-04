@@ -58,15 +58,15 @@ const PROVIDERS: { id: Provider; name: string; icon: typeof Sun; description: st
 function Stepper({ steps, current }: { steps: { id: Step; label: string }[]; current: Step }) {
   const index = steps.findIndex((step) => step.id === current);
   return (
-    <ol className="flex items-center gap-2" aria-label="Setup steps">
+    <ol className="flex items-center gap-1.5 sm:gap-2" aria-label="Setup steps">
       {steps.map((step, position) => (
         <Fragment key={step.id}>
-          {position > 0 ? <li aria-hidden className="h-px min-w-3 flex-1 border-t border-border" /> : null}
-          <li className="flex items-center gap-2" aria-current={position === index ? "step" : undefined}>
-            <Badge variant={position <= index ? "default" : "outline"} className="size-6 justify-center rounded-full p-0">
+          {position > 0 ? <li aria-hidden className="h-px min-w-1.5 flex-1 border-t sm:min-w-3 border-border" /> : null}
+          <li className="flex min-w-0 items-center gap-1.5 sm:gap-2" aria-current={position === index ? "step" : undefined}>
+            <Badge variant={position <= index ? "default" : "outline"} className="size-6 shrink-0 justify-center rounded-full p-0">
               {position < index ? <Check className="size-3" /> : position + 1}
             </Badge>
-            <span className={position === index ? "text-sm font-medium" : "hidden text-sm text-muted-foreground sm:inline"}>
+            <span className={position === index ? "truncate text-sm font-medium" : "hidden text-sm text-muted-foreground sm:inline"}>
               {step.label}
             </span>
           </li>
@@ -279,7 +279,7 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
   const saved = settings.data;
 
   return (
-    <main className="h-dvh w-full overflow-y-auto">
+    <main className="h-dvh w-full overflow-y-auto pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)]">
       <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col justify-center gap-6 p-4 sm:p-8">
         <div className="flex items-center gap-3">
           <SolarHubMark className="size-9 shrink-0" />

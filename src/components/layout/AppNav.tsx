@@ -125,12 +125,12 @@ const BOTTOM_TABS_MAX = 5;
 export function MobileHeader({ tab, onSelect, tabs = TABS, theme, onToggleTheme, device }: NavProps & ThemeProps & { device?: ReactNode }) {
   const settingsHere = tabs.length > BOTTOM_TABS_MAX && tabs.some(({ id }) => id === "settings");
   return (
-    <header className="flex items-center justify-between border-b border-border bg-card px-4 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:hidden">
-      <div className="flex items-center gap-2">
+    <header className="flex items-center justify-between border-b border-border bg-card gap-2 px-4 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:hidden">
+      <div className="flex shrink-0 items-center gap-2">
         <Logo />
-        <p className="text-sm font-semibold">Solar Hub</p>
+        <p className="text-sm font-semibold max-[399px]:hidden">Solar Hub</p>
       </div>
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 items-center gap-1 min-[400px]:gap-2">
         {device}
         <ThemeButton theme={theme} onToggleTheme={onToggleTheme} />
         {settingsHere ? (

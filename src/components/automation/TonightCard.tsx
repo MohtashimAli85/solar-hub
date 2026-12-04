@@ -26,7 +26,7 @@ function mergeSeries(insights: AutomationInsights): Row[] {
 
 function SeriesKey({ measured }: { measured: boolean }) {
   return (
-    <div className="flex items-center gap-4 text-micro text-muted-foreground">
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-micro text-muted-foreground">
       <span className={measured ? "inline-flex items-center gap-1.5" : "hidden"}>
         <svg width="18" height="6" aria-hidden>
           <line x1="0" y1="3" x2="18" y2="3" stroke={VIZ.accent} strokeWidth="2" />
