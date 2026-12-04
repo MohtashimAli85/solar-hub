@@ -212,15 +212,23 @@ impl BillEstimate {
     }
 }
 
+#[derive(Serialize)]
+struct MeterBillOf<'a> {
+    id: u8,
+    bill: &'a MeterBill,
+}
+
 impl Serialize for BillEstimate {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut out = serializer.serialize_struct("BillEstimate", 6)?;
+        let mut out = serializer.serialize_struct("BillEstimate", 7)?;
         out.serialize_field("start", &self.start)?;
         out.serialize_field("end", &self.end)?;
         out.serialize_field("basis", self.basis)?;
         out.serialize_field("meter1", &self.meter(1))?;
         out.serialize_field("meter2", &self.meter(2))?;
         out.serialize_field("total", &self.total)?;
+        let meters: Vec<MeterBillOf> = self.bills.iter().map(|(id, bill)| MeterBillOf { id: *id, bill }).collect();
+        out.serialize_field("meters", &meters)?;
         out.end()
     }
 }

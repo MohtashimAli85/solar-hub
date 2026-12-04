@@ -277,6 +277,7 @@ pub fn run() {
             energy::commands::remove_meter_reading,
             energy::commands::save_last_bill_units,
             energy::commands::set_bill_rates,
+            energy::commands::set_meters,
             remote::commands::get_remote_status,
             remote::commands::set_remote_enabled,
             remote::commands::regenerate_remote_pin,

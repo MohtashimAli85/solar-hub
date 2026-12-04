@@ -1,11 +1,13 @@
+use std::collections::HashMap;
+
 use tauri::{AppHandle, State};
 
 use chrono::NaiveDateTime;
 
 use super::tariff::BillRates;
-use super::units::{BilledUnits, MeterAssignment, MeterReading, MeterSwitch};
+use super::units::{per_meter_from, BilledUnits, MeterAssignment, MeterReading, MeterSwitch, MAX_METERS};
 use super::watchpower::{event_name, WatchPowerEnergy};
-use super::{parse_reading_time, switch_time, EnergyConfig, EnergyState, EnergySummary, MAX_STANDBY_W};
+use super::{parse_reading_time, switch_time, EnergyConfig, MeterInfo, EnergyState, EnergySummary, MAX_STANDBY_W};
 use crate::events;
 
 struct Target {
@@ -81,6 +83,55 @@ pub async fn set_standby_watts(
     }
     let config = EnergyConfig { standby_w: watts.clamp(0.0, MAX_STANDBY_W), ..state.config().await };
     save(&app, &target, config).await
+}
+
+pub const MAX_METER_NAME_CHARS: usize = 24;
+
+pub fn clean_meters(meters: Vec<MeterInfo>) -> Result<Vec<MeterInfo>, String> {
+    if meters.is_empty() || meters.len() > MAX_METERS {
+        return Err(format!("Keep between 1 and {MAX_METERS} meters."));
+    }
+    let mut cleaned: Vec<MeterInfo> = Vec::new();
+    for meter in meters {
+        if !(1..=MAX_METERS as u8).contains(&meter.id) {
+            return Err(format!("Meter numbers run from 1 to {MAX_METERS}."));
+        }
+        if cleaned.iter().any(|kept| kept.id == meter.id) {
+            return Err("Each meter needs its own number.".into());
+        }
+        let name = meter.name.map(|name| name.trim().to_string()).filter(|name| !name.is_empty());
+        if name.as_ref().is_some_and(|name| name.chars().count() > MAX_METER_NAME_CHARS) {
+            return Err(format!("Keep a meter's name to {MAX_METER_NAME_CHARS} characters."));
+        }
+        cleaned.push(MeterInfo { id: meter.id, name });
+    }
+    Ok(cleaned)
+}
+
+#[tauri::command]
+pub async fn set_meters(
+    app: AppHandle,
+    state: State<'_, EnergyState>,
+    watchpower: State<'_, WatchPowerEnergy>,
+    meters: Vec<MeterInfo>,
+    sn: Option<String>,
+) -> Result<EnergySummary, String> {
+    let target = target(&app, &state, &watchpower, sn).await?;
+    let state = &target.state;
+    let config = EnergyConfig { meters: clean_meters(meters)?, ..state.config().await };
+    let summary = save(&app, &target, config).await?;
+    state.wake.notify_one();
+    Ok(summary)
+}
+
+pub fn check_values(values: &HashMap<u8, f64>, ids: &[u8], message: &str) -> Result<(), String> {
+    if values.len() != ids.len() || ids.iter().any(|id| !values.contains_key(id)) {
+        return Err("Give a value for each of your meters.".into());
+    }
+    if values.values().any(|value| !value.is_finite() || *value < 0.0) {
+        return Err(message.into());
+    }
+    Ok(())
 }
 
 async fn save(app: &AppHandle, target: &Target, config: EnergyConfig) -> Result<EnergySummary, String> {
@@ -181,7 +232,7 @@ pub async fn remove_meter_assignment(
 /// new one replaces them.
 const OPENING_WINDOW_DAYS: i64 = 4;
 
-/// Saves what both meters showed around the reading that opened this bill
+/// Saves what every meter showed around the reading that opened this bill
 /// (at `base_at`, the bill start when not given) and at `at` (now when not
 /// given).
 #[tauri::command]
@@ -190,19 +241,17 @@ pub async fn save_meter_readings(
     state: State<'_, EnergyState>,
     watchpower: State<'_, WatchPowerEnergy>,
     base_at: Option<String>,
-    base1: f64,
-    base2: f64,
+    base: HashMap<u8, f64>,
     at: Option<String>,
-    meter1: f64,
-    meter2: f64,
+    values: HashMap<u8, f64>,
     sn: Option<String>,
 ) -> Result<EnergySummary, String> {
     let target = target(&app, &state, &watchpower, sn).await?;
     let state = &target.state;
-    if [base1, base2, meter1, meter2].iter().any(|value| !value.is_finite() || *value < 0.0) {
-        return Err("Enter each reading as a number.".into());
-    }
-    if meter1 < base1 || meter2 < base2 {
+    let ids = state.config().await.meter_ids();
+    check_values(&base, &ids, "Enter each reading as a number.")?;
+    check_values(&values, &ids, "Enter each reading as a number.")?;
+    if ids.iter().any(|id| values[id] < base[id]) {
         return Err("A meter can't read less now than on the last bill.".into());
     }
     let now = state.now().await;
@@ -227,8 +276,9 @@ pub async fn save_meter_readings(
             state.records.remove_reading(old.at)?;
         }
     }
-    state.records.add_reading(MeterReading::pair(base_at, base1, base2))?;
-    state.records.add_reading(MeterReading::pair(at, meter1, meter2))?;
+    let registers = |values: &HashMap<u8, f64>| per_meter_from(&values.iter().map(|(id, value)| (*id, *value)).collect::<Vec<_>>());
+    state.records.add_reading(MeterReading { at: base_at, registers: registers(&base) })?;
+    state.records.add_reading(MeterReading { at, registers: registers(&values) })?;
     state.wake.notify_one();
     let summary = state.rebuild().await;
     events::emit(&app, &target.event, summary.clone());
@@ -243,21 +293,19 @@ pub async fn save_last_bill_units(
     state: State<'_, EnergyState>,
     watchpower: State<'_, WatchPowerEnergy>,
     start: Option<String>,
-    meter1: f64,
-    meter2: f64,
+    values: HashMap<u8, f64>,
     sn: Option<String>,
 ) -> Result<EnergySummary, String> {
     let target = target(&app, &state, &watchpower, sn).await?;
     let state = &target.state;
-    if [meter1, meter2].iter().any(|value| !value.is_finite() || *value < 0.0) {
-        return Err("Enter each meter's units as a number.".into());
-    }
+    check_values(&values, &state.config().await.meter_ids(), "Enter each meter's units as a number.")?;
     let now = state.now().await;
     let start = match start.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
         Some(text) => parse_moment(text)?,
         None => state.config().await.reading().previous_period_start(now),
     };
-    state.records.set_billed_units(BilledUnits::pair(start, meter1, meter2))?;
+    let units = per_meter_from(&values.iter().map(|(id, value)| (*id, *value)).collect::<Vec<_>>());
+    state.records.set_billed_units(BilledUnits { start, units })?;
     let summary = state.rebuild().await;
     events::emit(&app, &target.event, summary.clone());
     Ok(summary)
@@ -297,4 +345,43 @@ pub async fn remove_meter_reading(
     let summary = state.rebuild().await;
     events::emit(&app, &target.event, summary.clone());
     Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meter(id: u8, name: Option<&str>) -> MeterInfo {
+        MeterInfo { id, name: name.map(str::to_string) }
+    }
+
+    #[test]
+    fn meters_are_validated_and_names_trimmed() {
+        let cleaned = clean_meters(vec![meter(1, Some("  Upstairs ")), meter(3, Some("   ")), meter(4, None)]).unwrap();
+        assert_eq!(cleaned, vec![meter(1, Some("Upstairs")), meter(3, None), meter(4, None)]);
+        assert!(clean_meters(Vec::new()).is_err());
+        assert!(clean_meters((1..=5).map(|id| meter(id, None)).collect()).is_err());
+        assert!(clean_meters(vec![meter(1, None), meter(1, None)]).is_err());
+        assert!(clean_meters(vec![meter(0, None)]).is_err());
+        assert!(clean_meters(vec![meter(5, None)]).is_err());
+        assert!(clean_meters(vec![meter(1, Some(&"x".repeat(25)))]).is_err());
+        assert!(clean_meters(vec![meter(1, Some(&"x".repeat(24)))]).is_ok());
+    }
+
+    #[test]
+    fn per_meter_values_must_match_the_configured_meters() {
+        let ids = [1, 2, 3];
+        let good: HashMap<u8, f64> = [(1, 10.0), (2, 0.0), (3, 5.5)].into();
+        assert!(check_values(&good, &ids, "bad").is_ok());
+        let missing: HashMap<u8, f64> = [(1, 10.0), (2, 0.0)].into();
+        assert!(check_values(&missing, &ids, "bad").is_err());
+        let foreign: HashMap<u8, f64> = [(1, 10.0), (2, 0.0), (4, 5.5)].into();
+        assert!(check_values(&foreign, &ids, "bad").is_err());
+        let extra: HashMap<u8, f64> = [(1, 1.0), (2, 1.0), (3, 1.0), (4, 1.0)].into();
+        assert!(check_values(&extra, &ids, "bad").is_err());
+        let negative: HashMap<u8, f64> = [(1, 10.0), (2, -1.0), (3, 5.5)].into();
+        assert_eq!(check_values(&negative, &ids, "bad"), Err("bad".to_string()));
+        let nan: HashMap<u8, f64> = [(1, f64::NAN), (2, 0.0), (3, 5.5)].into();
+        assert!(check_values(&nan, &ids, "bad").is_err());
+    }
 }

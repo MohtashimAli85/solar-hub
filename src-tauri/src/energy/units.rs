@@ -40,6 +40,10 @@ pub fn per_meter_from(pairs: &[(u8, f64)]) -> PerMeter {
     values
 }
 
+pub fn per_meter_map(values: &PerMeter) -> BTreeMap<String, f64> {
+    values.iter().enumerate().map(|(index, kwh)| ((index + 1).to_string(), *kwh)).collect()
+}
+
 fn sum_meters(values: &PerMeter, meters: &[u8]) -> f64 {
     meters.iter().fold(0.0, |total, id| total + per_meter(values, *id))
 }
@@ -112,11 +116,12 @@ pub struct GridSplit {
 
 impl Serialize for GridSplit {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut out = serializer.serialize_struct("GridSplit", 4)?;
+        let mut out = serializer.serialize_struct("GridSplit", 5)?;
         out.serialize_field("grid_kwh", &self.grid_kwh)?;
         out.serialize_field("meter1_kwh", &self.meter(1))?;
         out.serialize_field("meter2_kwh", &self.meter(2))?;
         out.serialize_field("unassigned_kwh", &self.unassigned_kwh)?;
+        out.serialize_field("per_meter", &per_meter_map(&self.meters_kwh))?;
         out.end()
     }
 }
@@ -553,10 +558,11 @@ impl MeterReading {
 
 impl Serialize for MeterReading {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut out = serializer.serialize_struct("MeterReading", 3)?;
+        let mut out = serializer.serialize_struct("MeterReading", 4)?;
         out.serialize_field("at", &self.at)?;
         out.serialize_field("meter1", &self.meter(1))?;
         out.serialize_field("meter2", &self.meter(2))?;
+        out.serialize_field("values", &per_meter_map(&self.registers))?;
         out.end()
     }
 }
@@ -600,13 +606,14 @@ impl MetersNow {
 
 impl Serialize for MetersNow {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut out = serializer.serialize_struct("MetersNow", 6)?;
+        let mut out = serializer.serialize_struct("MetersNow", 7)?;
         out.serialize_field("start", &self.start)?;
         out.serialize_field("latest", &self.latest)?;
         out.serialize_field("counted_kwh", &self.counted_kwh)?;
         out.serialize_field("factor", &self.factor)?;
         out.serialize_field("meter1_kwh", &self.meter(1))?;
         out.serialize_field("meter2_kwh", &self.meter(2))?;
+        out.serialize_field("per_meter", &per_meter_map(&self.meters_kwh))?;
         out.end()
     }
 }
@@ -660,10 +667,11 @@ impl BilledUnits {
 
 impl Serialize for BilledUnits {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut out = serializer.serialize_struct("BilledUnits", 3)?;
+        let mut out = serializer.serialize_struct("BilledUnits", 4)?;
         out.serialize_field("start", &self.start)?;
         out.serialize_field("meter1", &self.meter(1))?;
         out.serialize_field("meter2", &self.meter(2))?;
+        out.serialize_field("values", &per_meter_map(&self.units))?;
         out.end()
     }
 }
@@ -694,12 +702,13 @@ impl MeterBalance {
 
 impl Serialize for MeterBalance {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut out = serializer.serialize_struct("MeterBalance", 5)?;
+        let mut out = serializer.serialize_struct("MeterBalance", 6)?;
         out.serialize_field("target_kwh", &self.target_kwh)?;
         out.serialize_field("switch_to", &self.switch_to)?;
         out.serialize_field("switch_at", &self.switch_at)?;
         out.serialize_field("meter1_kwh", &self.meter(1))?;
         out.serialize_field("meter2_kwh", &self.meter(2))?;
+        out.serialize_field("per_meter", &per_meter_map(&self.meters_kwh))?;
         out.end()
     }
 }
@@ -1164,16 +1173,22 @@ mod tests {
     }
 
     #[test]
-    fn the_summary_json_keeps_its_two_meter_fields() {
+    fn the_summary_json_keeps_its_two_meter_fields_and_adds_per_meter_maps() {
         let split = GridSplit { grid_kwh: 3.0, unassigned_kwh: 0.5, ..GridSplit::default() }.with_meter(1, 1.0).with_meter(2, 1.5);
         assert_eq!(
             serde_json::to_string(&split).unwrap(),
-            r#"{"grid_kwh":3.0,"meter1_kwh":1.0,"meter2_kwh":1.5,"unassigned_kwh":0.5}"#
+            r#"{"grid_kwh":3.0,"meter1_kwh":1.0,"meter2_kwh":1.5,"unassigned_kwh":0.5,"per_meter":{"1":1.0,"2":1.5,"3":0.0,"4":0.0}}"#
         );
         let reading = register(at(21, 12, 0), 1.0, 2.0);
-        assert_eq!(serde_json::to_string(&reading).unwrap(), r#"{"at":"2026-09-21T12:00:00","meter1":1.0,"meter2":2.0}"#);
+        assert_eq!(
+            serde_json::to_string(&reading).unwrap(),
+            r#"{"at":"2026-09-21T12:00:00","meter1":1.0,"meter2":2.0,"values":{"1":1.0,"2":2.0,"3":0.0,"4":0.0}}"#
+        );
         let billed = BilledUnits::pair(at(21, 12, 0), 70.0, 57.0);
-        assert_eq!(serde_json::to_string(&billed).unwrap(), r#"{"start":"2026-09-21T12:00:00","meter1":70.0,"meter2":57.0}"#);
+        assert_eq!(
+            serde_json::to_string(&billed).unwrap(),
+            r#"{"start":"2026-09-21T12:00:00","meter1":70.0,"meter2":57.0,"values":{"1":70.0,"2":57.0,"3":0.0,"4":0.0}}"#
+        );
     }
 
     #[test]

@@ -35,6 +35,7 @@ const DESKTOP_ONLY: &[&str] = &[
     "add_watchpower_appliance",
     "update_watchpower_appliance",
     "remove_watchpower_appliance",
+    "set_meters",
 ];
 
 #[derive(Clone)]
@@ -274,18 +275,17 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
                 app.state(),
                 app.state(),
                 arg(args, "baseAt")?,
-                arg(args, "base1")?,
-                arg(args, "base2")?,
+                arg(args, "base")?,
                 arg(args, "at")?,
-                arg(args, "meter1")?,
-                arg(args, "meter2")?,
+                arg(args, "values")?,
                 arg(args, "sn")?,
             )
             .await,
         ),
         "save_last_bill_units" => {
-            to_json(en::save_last_bill_units(app.clone(), app.state(), app.state(), arg(args, "start")?, arg(args, "meter1")?, arg(args, "meter2")?, arg(args, "sn")?).await)
+            to_json(en::save_last_bill_units(app.clone(), app.state(), app.state(), arg(args, "start")?, arg(args, "values")?, arg(args, "sn")?).await)
         }
+        "set_meters" => to_json(en::set_meters(app.clone(), app.state(), app.state(), arg(args, "meters")?, arg(args, "sn")?).await),
         "set_bill_rates" => to_json(
             en::set_bill_rates(app.clone(), app.state(), app.state(), arg(args, "fpa")?, arg(args, "qtr")?, arg(args, "adjustment")?, arg(args, "sn")?).await,
         ),

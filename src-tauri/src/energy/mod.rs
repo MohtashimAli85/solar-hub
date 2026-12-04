@@ -147,6 +147,7 @@ pub struct EnergySummary {
     pub error: Option<String>,
     pub backfill: Option<Backfill>,
     pub records_dir: String,
+    pub configured_meters: Vec<MeterInfo>,
 }
 
 struct Live {
@@ -476,6 +477,10 @@ impl EnergyState {
             error,
             backfill,
             records_dir: self.records_dir.clone(),
+            configured_meters: meter_ids
+                .iter()
+                .map(|id| config.meters.iter().find(|meter| meter.id == *id).cloned().unwrap_or(MeterInfo { id: *id, name: None }))
+                .collect(),
         };
         *self.summary.lock().await = Some(summary.clone());
         summary
