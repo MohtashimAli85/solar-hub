@@ -3,8 +3,10 @@ import { AlertCircle, ChevronRight, RefreshCw } from "lucide-react";
 import { clock as hourClock, Skeleton } from "@/components/automation/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { BillCard } from "@/components/dashboard/BillCard";
 import { spareNowText } from "@/components/dashboard/spareSun";
 import { SunCurveCard } from "@/components/dashboard/SunCurveCard";
+import { UnitsCard } from "@/components/dashboard/UnitsCard";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import {
@@ -560,6 +562,8 @@ export function WatchPowerDashboardPage({
               <CardSkeleton rows={3} />
               <CardSkeleton rows={4} />
             </div>
+            <Skeleton className="h-64 w-full rounded-xl" />
+            <CardSkeleton rows={4} />
           </>
         ) : null
       ) : (
@@ -571,6 +575,8 @@ export function WatchPowerDashboardPage({
             <ModeCard reading={reading} />
             <EnergyCard reading={reading} />
           </div>
+          <UnitsCard sn={sn} />
+          <BillCard sn={sn} />
           <ParametersCard groups={reading.groups} />
         </>
       )}

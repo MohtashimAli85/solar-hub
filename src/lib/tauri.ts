@@ -187,18 +187,21 @@ export const getGeyserRemote = () => invoke<GeyserRemoteStatus>("get_geyser_remo
 export const pressGeyserButton = (name: GeyserButton) => invoke<void>("press_geyser_button", { name });
 export const switchGeyser = (watts: number | null) => invoke<void>("switch_geyser", { watts });
 export const toggleGeyserElement = (name: "800" | "1200") => invoke<void>("toggle_geyser_element", { name });
-export const getEnergySummary = () => invoke<EnergySummary>("get_energy_summary");
+const withSn = (args: Record<string, unknown>, sn?: string) => (sn === undefined ? args : { ...args, sn });
 
-export const setBillReading = (day: number, time: string) =>
-  invoke<EnergySummary>("set_bill_reading", { day, time });
+export const getEnergySummary = (sn?: string) => invoke<EnergySummary>("get_energy_summary", withSn({}, sn));
 
-export const setActiveMeter = (meter: MeterNumber, at: string | null) =>
-  invoke<EnergySummary>("set_active_meter", { meter, at });
+export const setBillReading = (day: number, time: string, sn?: string) =>
+  invoke<EnergySummary>("set_bill_reading", withSn({ day, time }, sn));
 
-export const assignMeterRange = (from: string, to: string, meter: MeterNumber) =>
-  invoke<EnergySummary>("assign_meter_range", { from, to, meter });
+export const setActiveMeter = (meter: MeterNumber, at: string | null, sn?: string) =>
+  invoke<EnergySummary>("set_active_meter", withSn({ meter, at }, sn));
 
-export const removeMeterAssignment = (from: string) => invoke<EnergySummary>("remove_meter_assignment", { from });
+export const assignMeterRange = (from: string, to: string, meter: MeterNumber, sn?: string) =>
+  invoke<EnergySummary>("assign_meter_range", withSn({ from, to, meter }, sn));
+
+export const removeMeterAssignment = (from: string, sn?: string) =>
+  invoke<EnergySummary>("remove_meter_assignment", withSn({ from }, sn));
 
 export const saveMeterReadings = (
   baseAt: string | null,
@@ -207,17 +210,20 @@ export const saveMeterReadings = (
   at: string | null,
   meter1: number,
   meter2: number,
-) => invoke<EnergySummary>("save_meter_readings", { baseAt, base1, base2, at, meter1, meter2 });
+  sn?: string,
+) => invoke<EnergySummary>("save_meter_readings", withSn({ baseAt, base1, base2, at, meter1, meter2 }, sn));
 
-export const saveLastBillUnits = (start: string | null, meter1: number, meter2: number) =>
-  invoke<EnergySummary>("save_last_bill_units", { start, meter1, meter2 });
+export const saveLastBillUnits = (start: string | null, meter1: number, meter2: number, sn?: string) =>
+  invoke<EnergySummary>("save_last_bill_units", withSn({ start, meter1, meter2 }, sn));
 
-export const setBillRates = (fpa: number, qtr: number, adjustment: number) =>
-  invoke<EnergySummary>("set_bill_rates", { fpa, qtr, adjustment });
+export const setBillRates = (fpa: number, qtr: number, adjustment: number, sn?: string) =>
+  invoke<EnergySummary>("set_bill_rates", withSn({ fpa, qtr, adjustment }, sn));
 
-export const removeMeterReading = (at: string) => invoke<EnergySummary>("remove_meter_reading", { at });
+export const removeMeterReading = (at: string, sn?: string) =>
+  invoke<EnergySummary>("remove_meter_reading", withSn({ at }, sn));
 
-export const setStandbyWatts = (watts: number) => invoke<EnergySummary>("set_standby_watts", { watts });
+export const setStandbyWatts = (watts: number, sn?: string) =>
+  invoke<EnergySummary>("set_standby_watts", withSn({ watts }, sn));
 
 // — Phone access —
 

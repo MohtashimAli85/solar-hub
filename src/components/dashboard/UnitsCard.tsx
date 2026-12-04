@@ -105,9 +105,9 @@ function meterCheck(summary: EnergySummary): MeterCheck | null {
   return { meters, forecastTotal, suspect, extraKwh, hours, suggestedWatts };
 }
 
-export function UnitsCard() {
+export function UnitsCard({ sn }: { sn?: string }) {
   const { summary, saveReading, saveStandby, switchMeter, assignRange, removeAssignment, saveReadings, removeReading, saveBillUnits } =
-    useEnergyUnits();
+    useEnergyUnits(sn);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editor, setEditor] = useState<Editor>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
@@ -150,7 +150,7 @@ export function UnitsCard() {
       </div>
 
       {!summary.configured ? (
-        <p className="px-4 sm:px-5 py-6 text-sm text-muted-foreground">Add your Solar of Things login in Settings to count units.</p>
+        <p className="px-4 sm:px-5 py-6 text-sm text-muted-foreground">{sn ? "Add your WatchPower login in Settings to count units." : "Add your Solar of Things login in Settings to count units."}</p>
       ) : (
         <>
           <PlanBand
@@ -161,7 +161,7 @@ export function UnitsCard() {
             onSwitch={(meter, at) => switchMeter.mutateAsync({ meter, at })}
           />
           <div className="grid grid-cols-1 lg:grid-cols-3 lg:divide-x">
-            <TodayColumn summary={summary} />
+            <TodayColumn summary={summary} solarOnly={sn !== undefined} />
             <BillsColumn
               summary={summary}
               check={check}
@@ -251,8 +251,9 @@ export function UnitsCard() {
                 </SettingRow>
               </dl>
               <p className="mt-5 max-w-3xl border-t pt-3 text-micro leading-relaxed text-muted-foreground">
-                Counted from the inverter's 5-minute log: the house load that solar and the battery didn't cover while the grid was on, plus
-                the inverter's own draw from the grid. Loads not wired through the inverter, and grid charging of the battery, aren't counted.
+                {sn
+                  ? "Counted from the inverter's log: the house load that solar didn't cover while the grid was on, plus the inverter's own draw from the grid. Loads not wired through the inverter aren't counted."
+                  : "Counted from the inverter's 5-minute log: the house load that solar and the battery didn't cover while the grid was on, plus the inverter's own draw from the grid. Loads not wired through the inverter, and grid charging of the battery, aren't counted."}{" "}
                 Meter readings rescale the counts to match what the meters really show.
               </p>
             </AccordionContent>
@@ -763,7 +764,7 @@ function Digit({ digit, dim = false, fraction = false }: { digit: string; dim?: 
   );
 }
 
-function TodayColumn({ summary }: { summary: EnergySummary }) {
+function TodayColumn({ summary, solarOnly }: { summary: EnergySummary; solarOnly: boolean }) {
   const today = summary.today;
   const yesterday = summary.yesterday;
   return (
@@ -778,7 +779,7 @@ function TodayColumn({ summary }: { summary: EnergySummary }) {
           <p className="mt-4 text-sm tabular-nums">
             The house used <span className="font-semibold">{unitsLabel(today.house_kwh)}</span>
           </p>
-          <ShareBar day={today} />
+          <ShareBar day={today} solarOnly={solarOnly} />
         </>
       ) : summary.error ? (
         <p className="mt-2 text-sm text-muted-foreground">Today's numbers show up once the inverter cloud answers.</p>
@@ -792,7 +793,7 @@ function TodayColumn({ summary }: { summary: EnergySummary }) {
         {yesterday && yesterday.house_kwh > 0 ? (
           <>
             Yesterday <span className="font-semibold text-foreground">{unitsLabel(yesterday.grid_kwh)}</span> from the grid ·{" "}
-            {fmtUnits(Math.max(0, yesterday.house_kwh - yesterday.grid_kwh))} from solar and the battery
+            {fmtUnits(Math.max(0, yesterday.house_kwh - yesterday.grid_kwh))} {solarOnly ? "from solar" : "from solar and the battery"}
           </>
         ) : (
           "Yesterday isn't in the records yet."
@@ -802,7 +803,7 @@ function TodayColumn({ summary }: { summary: EnergySummary }) {
   );
 }
 
-function ShareBar({ day }: { day: DayUnits }) {
+function ShareBar({ day, solarOnly }: { day: DayUnits; solarOnly: boolean }) {
   const grid = [
     { label: "Grid · Meter 1", kwh: day.meter1_kwh, fill: GRID_FILL["1"] },
     { label: "Grid · Meter 2", kwh: day.meter2_kwh, fill: GRID_FILL["2"] },
@@ -811,7 +812,7 @@ function ShareBar({ day }: { day: DayUnits }) {
   const parts = [
     ...(grid.length > 0 ? grid : [{ label: "Grid", kwh: 0, fill: GRID_FILL.none }]),
     { label: "Solar", kwh: day.solar_kwh, fill: SOLAR_FILL },
-    { label: "Battery", kwh: day.battery_kwh, fill: BATTERY_FILL },
+    ...(solarOnly && day.battery_kwh <= 0 ? [] : [{ label: "Battery", kwh: day.battery_kwh, fill: BATTERY_FILL }]),
   ];
   const sum = parts.reduce((total, part) => total + part.kwh, 0);
   const total = sum > 0 ? sum : 1;

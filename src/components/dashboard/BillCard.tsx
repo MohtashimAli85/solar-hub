@@ -28,8 +28,8 @@ function monthOf(at: string): string {
   return new Date(year, month - 1, 1).toLocaleDateString("en-GB", { month: "short", year: "numeric" });
 }
 
-export function BillCard() {
-  const { summary, saveBillUnits, saveRates } = useEnergyUnits();
+export function BillCard({ sn }: { sn?: string }) {
+  const { summary, saveBillUnits, saveRates } = useEnergyUnits(sn);
   if (!summary || !summary.configured) return null;
   const estimate = summary.expected_bill;
 
@@ -51,6 +51,7 @@ export function BillCard() {
         </div>
         <div className="border-t px-4 sm:px-5 py-4 lg:col-span-3 lg:border-t-0">
           <SavingsTable
+            solarOnly={sn !== undefined}
             rows={summary.savings}
             pending={saveBillUnits.isPending}
             error={saveBillUnits.error ? String(saveBillUnits.error) : null}
@@ -167,11 +168,13 @@ function SlabWarning({ meter, bill }: { meter: number; bill: MeterBill }) {
 }
 
 function SavingsTable({
+  solarOnly,
   rows,
   pending,
   error,
   onSave,
 }: {
+  solarOnly: boolean;
   rows: PeriodSavings[];
   pending: boolean;
   error: string | null;
@@ -185,7 +188,7 @@ function SavingsTable({
   return (
     <div>
       <p className="flex flex-wrap items-baseline justify-between gap-x-2 text-micro font-medium uppercase tracking-wide text-muted-foreground">
-        <span>Saved by solar &amp; battery</span>
+        <span>{solarOnly ? "Saved by solar" : "Saved by solar & battery"}</span>
         {finished.length > 0 ? (
           <span className="normal-case tracking-normal tabular-nums">
             {rupees(total)} over {finished.length} {finished.length === 1 ? "bill" : "bills"}
