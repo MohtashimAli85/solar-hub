@@ -4,11 +4,40 @@ use chrono::NaiveDateTime;
 
 use super::tariff::BillRates;
 use super::units::{BilledUnits, MeterAssignment, MeterReading, MeterSwitch};
+use super::watchpower::{event_name, WatchPowerEnergy};
 use super::{parse_reading_time, switch_time, EnergyConfig, EnergyState, EnergySummary, MAX_STANDBY_W};
 use crate::events;
 
+struct Target {
+    state: EnergyState,
+    sn: Option<String>,
+    event: String,
+}
+
+async fn target(
+    app: &AppHandle,
+    state: &EnergyState,
+    watchpower: &WatchPowerEnergy,
+    sn: Option<String>,
+) -> Result<Target, String> {
+    match sn {
+        None => Ok(Target { state: state.clone(), sn: None, event: events::ENERGY_UPDATED.to_string() }),
+        Some(sn) => {
+            let state = watchpower.state_for(app, &sn).await?;
+            Ok(Target { event: event_name(sn.trim()), sn: Some(sn.trim().to_string()), state })
+        }
+    }
+}
+
 #[tauri::command]
-pub async fn get_energy_summary(state: State<'_, EnergyState>) -> Result<EnergySummary, String> {
+pub async fn get_energy_summary(
+    app: AppHandle,
+    state: State<'_, EnergyState>,
+    watchpower: State<'_, WatchPowerEnergy>,
+    sn: Option<String>,
+) -> Result<EnergySummary, String> {
+    let target = target(&app, &state, &watchpower, sn).await?;
+    let state = &target.state;
     match state.summary().await {
         Some(summary) => Ok(summary),
         None => Ok(state.rebuild().await),
@@ -19,16 +48,20 @@ pub async fn get_energy_summary(state: State<'_, EnergyState>) -> Result<EnergyS
 pub async fn set_bill_reading(
     app: AppHandle,
     state: State<'_, EnergyState>,
+    watchpower: State<'_, WatchPowerEnergy>,
     day: u32,
     time: String,
+    sn: Option<String>,
 ) -> Result<EnergySummary, String> {
+    let target = target(&app, &state, &watchpower, sn).await?;
+    let state = &target.state;
     let time = parse_reading_time(&time).ok_or_else(|| "Use a time like 11:57.".to_string())?;
     let config = EnergyConfig {
         bill_reading_day: day.clamp(1, 28),
         bill_reading_time: time.format("%H:%M").to_string(),
         ..state.config().await
     };
-    let summary = save(&app, &state, config).await?;
+    let summary = save(&app, &target, config).await?;
     state.wake.notify_one();
     Ok(summary)
 }
@@ -37,20 +70,27 @@ pub async fn set_bill_reading(
 pub async fn set_standby_watts(
     app: AppHandle,
     state: State<'_, EnergyState>,
+    watchpower: State<'_, WatchPowerEnergy>,
     watts: f64,
+    sn: Option<String>,
 ) -> Result<EnergySummary, String> {
+    let target = target(&app, &state, &watchpower, sn).await?;
+    let state = &target.state;
     if !watts.is_finite() {
         return Err("Enter the watts as a number.".into());
     }
     let config = EnergyConfig { standby_w: watts.clamp(0.0, MAX_STANDBY_W), ..state.config().await };
-    save(&app, &state, config).await
+    save(&app, &target, config).await
 }
 
-async fn save(app: &AppHandle, state: &EnergyState, config: EnergyConfig) -> Result<EnergySummary, String> {
-    crate::storage::save_energy_config(app, &config)?;
-    state.set_config(config).await;
-    let summary = state.rebuild().await;
-    events::emit(app, events::ENERGY_UPDATED, summary.clone());
+async fn save(app: &AppHandle, target: &Target, config: EnergyConfig) -> Result<EnergySummary, String> {
+    match &target.sn {
+        Some(sn) => crate::storage::save_watchpower_energy_config(app, sn, &config)?,
+        None => crate::storage::save_energy_config(app, &config)?,
+    }
+    target.state.set_config(config).await;
+    let summary = target.state.rebuild().await;
+    events::emit(app, &target.event, summary.clone());
     Ok(summary)
 }
 
@@ -58,9 +98,13 @@ async fn save(app: &AppHandle, state: &EnergyState, config: EnergyConfig) -> Res
 pub async fn set_active_meter(
     app: AppHandle,
     state: State<'_, EnergyState>,
+    watchpower: State<'_, WatchPowerEnergy>,
     meter: u8,
     at: Option<String>,
+    sn: Option<String>,
 ) -> Result<EnergySummary, String> {
+    let target = target(&app, &state, &watchpower, sn).await?;
+    let state = &target.state;
     if !matches!(meter, 1 | 2) {
         return Err("Pick meter 1 or meter 2.".into());
     }
@@ -71,7 +115,7 @@ pub async fn set_active_meter(
         .append_switch(MeterSwitch { at: when, meter })
         .map_err(|error| format!("Couldn't save the meter change: {error}"))?;
     let summary = state.rebuild().await;
-    events::emit(&app, events::ENERGY_UPDATED, summary.clone());
+    events::emit(&app, &target.event, summary.clone());
     Ok(summary)
 }
 
@@ -85,10 +129,14 @@ fn parse_moment(text: &str) -> Result<NaiveDateTime, String> {
 pub async fn assign_meter_range(
     app: AppHandle,
     state: State<'_, EnergyState>,
+    watchpower: State<'_, WatchPowerEnergy>,
     from: String,
     to: String,
     meter: u8,
+    sn: Option<String>,
 ) -> Result<EnergySummary, String> {
+    let target = target(&app, &state, &watchpower, sn).await?;
+    let state = &target.state;
     if !matches!(meter, 1 | 2) {
         return Err("Pick meter 1 or meter 2.".into());
     }
@@ -101,7 +149,7 @@ pub async fn assign_meter_range(
     }
     state.records.add_assignment(MeterAssignment { from, to, meter })?;
     let summary = state.rebuild().await;
-    events::emit(&app, events::ENERGY_UPDATED, summary.clone());
+    events::emit(&app, &target.event, summary.clone());
     Ok(summary)
 }
 
@@ -109,11 +157,15 @@ pub async fn assign_meter_range(
 pub async fn remove_meter_assignment(
     app: AppHandle,
     state: State<'_, EnergyState>,
+    watchpower: State<'_, WatchPowerEnergy>,
     from: String,
+    sn: Option<String>,
 ) -> Result<EnergySummary, String> {
+    let target = target(&app, &state, &watchpower, sn).await?;
+    let state = &target.state;
     state.records.remove_assignment(parse_moment(&from)?)?;
     let summary = state.rebuild().await;
-    events::emit(&app, events::ENERGY_UPDATED, summary.clone());
+    events::emit(&app, &target.event, summary.clone());
     Ok(summary)
 }
 
@@ -128,13 +180,17 @@ const OPENING_WINDOW_DAYS: i64 = 4;
 pub async fn save_meter_readings(
     app: AppHandle,
     state: State<'_, EnergyState>,
+    watchpower: State<'_, WatchPowerEnergy>,
     base_at: Option<String>,
     base1: f64,
     base2: f64,
     at: Option<String>,
     meter1: f64,
     meter2: f64,
+    sn: Option<String>,
 ) -> Result<EnergySummary, String> {
+    let target = target(&app, &state, &watchpower, sn).await?;
+    let state = &target.state;
     if [base1, base2, meter1, meter2].iter().any(|value| !value.is_finite() || *value < 0.0) {
         return Err("Enter each reading as a number.".into());
     }
@@ -167,7 +223,7 @@ pub async fn save_meter_readings(
     state.records.add_reading(MeterReading { at, meter1, meter2 })?;
     state.wake.notify_one();
     let summary = state.rebuild().await;
-    events::emit(&app, events::ENERGY_UPDATED, summary.clone());
+    events::emit(&app, &target.event, summary.clone());
     Ok(summary)
 }
 
@@ -177,10 +233,14 @@ pub async fn save_meter_readings(
 pub async fn save_last_bill_units(
     app: AppHandle,
     state: State<'_, EnergyState>,
+    watchpower: State<'_, WatchPowerEnergy>,
     start: Option<String>,
     meter1: f64,
     meter2: f64,
+    sn: Option<String>,
 ) -> Result<EnergySummary, String> {
+    let target = target(&app, &state, &watchpower, sn).await?;
+    let state = &target.state;
     if [meter1, meter2].iter().any(|value| !value.is_finite() || *value < 0.0) {
         return Err("Enter each meter's units as a number.".into());
     }
@@ -191,7 +251,7 @@ pub async fn save_last_bill_units(
     };
     state.records.set_billed_units(BilledUnits { start, meter1, meter2 })?;
     let summary = state.rebuild().await;
-    events::emit(&app, events::ENERGY_UPDATED, summary.clone());
+    events::emit(&app, &target.event, summary.clone());
     Ok(summary)
 }
 
@@ -199,22 +259,34 @@ pub async fn save_last_bill_units(
 pub async fn set_bill_rates(
     app: AppHandle,
     state: State<'_, EnergyState>,
+    watchpower: State<'_, WatchPowerEnergy>,
     fpa: f64,
     qtr: f64,
     adjustment: f64,
+    sn: Option<String>,
 ) -> Result<EnergySummary, String> {
+    let target = target(&app, &state, &watchpower, sn).await?;
+    let state = &target.state;
     if [fpa, qtr, adjustment].iter().any(|value| !value.is_finite()) {
         return Err("Enter each rate as a number.".into());
     }
     let rates = BillRates { fpa_per_unit: fpa, qtr_per_unit: qtr, adjustment_per_unit: adjustment };
     let config = EnergyConfig { rates, ..state.config().await };
-    save(&app, &state, config).await
+    save(&app, &target, config).await
 }
 
 #[tauri::command]
-pub async fn remove_meter_reading(app: AppHandle, state: State<'_, EnergyState>, at: String) -> Result<EnergySummary, String> {
+pub async fn remove_meter_reading(
+    app: AppHandle,
+    state: State<'_, EnergyState>,
+    watchpower: State<'_, WatchPowerEnergy>,
+    at: String,
+    sn: Option<String>,
+) -> Result<EnergySummary, String> {
+    let target = target(&app, &state, &watchpower, sn).await?;
+    let state = &target.state;
     state.records.remove_reading(parse_moment(&at)?)?;
     let summary = state.rebuild().await;
-    events::emit(&app, events::ENERGY_UPDATED, summary.clone());
+    events::emit(&app, &target.event, summary.clone());
     Ok(summary)
 }

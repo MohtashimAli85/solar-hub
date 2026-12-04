@@ -34,6 +34,7 @@ hex = "0.4"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
+iana-time-zone = "0.1"
 rand = "0.8"
 btleplug = "0.13"
 uuid = { version = "1", features = ["v4"] }

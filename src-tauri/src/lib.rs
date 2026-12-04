@@ -157,6 +157,7 @@ pub fn run() {
                 .join(&handle.package_info().name);
             let history = automation::history::HistoryStore::new(records_root);
             let energy = energy::EnergyState::new(load_energy_config(&handle), history.clone());
+            let watchpower_energy = energy::watchpower::WatchPowerEnergy::new(&handle, history.root().to_path_buf());
             let automation =
                 AutomationState::new(automation_config, history, storage::load_saved_days(&handle));
             if let Ok(mut appliances) = automation.appliances.try_lock() {
@@ -171,6 +172,7 @@ pub fn run() {
             app.manage(automation.clone());
             app.manage(notifier.clone());
             app.manage(energy.clone());
+            app.manage(watchpower_energy.clone());
             app.manage(scooter.clone());
             app.manage(site_weather.clone());
             app.manage(inverter::watchpower_history::WatchPowerHistory::new());
@@ -194,6 +196,7 @@ pub fn run() {
 
             resume::spawn(handle.clone(), automation.clone(), energy.clone(), battery.clone(), client.clone());
             energy::runner::spawn(energy, client.clone(), handle.clone());
+            energy::watchpower::spawn(watchpower_energy, handle.clone());
             automation::runner::spawn(automation, client, battery, scooter, notifier, site_weather, handle.clone());
             Ok(())
         })

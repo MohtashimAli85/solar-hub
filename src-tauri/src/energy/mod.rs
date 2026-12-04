@@ -3,6 +3,7 @@ pub mod records;
 pub mod runner;
 pub mod tariff;
 pub mod units;
+pub mod watchpower;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

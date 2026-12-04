@@ -101,6 +101,24 @@ pub fn save_watchpower_panel(app: &AppHandle, sn: &str, watts: Option<f64>) -> R
     store.save().map_err(|error| error.to_string())
 }
 
+pub fn load_watchpower_energy_configs(app: &AppHandle) -> HashMap<String, EnergyConfig> {
+    app.store(WATCHPOWER_STORE)
+        .ok()
+        .and_then(|store| store.get("energy"))
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_watchpower_energy_config(app: &AppHandle, sn: &str, config: &EnergyConfig) -> Result<(), String> {
+    let store = app
+        .store(WATCHPOWER_STORE)
+        .map_err(|error| error.to_string())?;
+    let mut configs = load_watchpower_energy_configs(app);
+    configs.insert(sn.to_string(), config.clone());
+    store.set("energy", json!(configs));
+    store.save().map_err(|error| error.to_string())
+}
+
 pub fn load_watchpower_appliances(app: &AppHandle) -> Household {
     app.store(WATCHPOWER_STORE)
         .ok()
