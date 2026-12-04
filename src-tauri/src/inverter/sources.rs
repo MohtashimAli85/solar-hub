@@ -150,7 +150,7 @@ pub async fn get_watchpower_outlook(
     let measured = history
         .today(&app, sn.trim())
         .into_iter()
-        .map(|point| MeasuredPv { at: point.at, watts: point.watts, held_back: false })
+        .filter_map(|point| Some(MeasuredPv { at: point.at, watts: point.pv_w?, held_back: false }))
         .collect();
     let mut outlook = solar_outlook(forecast.as_ref(), panel_watts, measured, Local::now().naive_local());
     outlook.location_set = location.is_some();

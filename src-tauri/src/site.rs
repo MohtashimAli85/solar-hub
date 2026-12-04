@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Timelike, Utc};
 use serde::Serialize;
 use tokio::sync::Mutex;
 
@@ -55,6 +55,22 @@ pub fn solar_outlook(
         _ => Vec::new(),
     };
     SolarOutlook { sunrise, sunset, panel_watts, expected, measured, fetched_at: None, location_set: false }
+}
+
+const PROFILE_MIN_SAMPLES: usize = 3;
+
+pub fn house_profile(samples: &[(NaiveDateTime, f64)], now: NaiveDateTime, days: i64) -> [Option<f64>; 24] {
+    let today = now.date();
+    let from = today - ChronoDuration::days(days);
+    let mut sums = [(0.0_f64, 0_usize); 24];
+    for (at, watts) in samples {
+        if at.date() >= from && at.date() < today && watts.is_finite() {
+            let slot = &mut sums[at.hour() as usize];
+            slot.0 += watts.max(0.0);
+            slot.1 += 1;
+        }
+    }
+    sums.map(|(sum, count)| (count >= PROFILE_MIN_SAMPLES).then(|| sum / count as f64))
 }
 
 pub fn same_place(a: (f64, f64), b: (f64, f64)) -> bool {
@@ -220,5 +236,29 @@ mod tests {
         let measured = vec![MeasuredPv { at: day().and_hms_opt(9, 0, 0).unwrap(), watts: 800.0, held_back: false }];
         let outlook = solar_outlook(None, None, measured.clone(), now());
         assert_eq!(outlook.measured, measured);
+    }
+
+    #[test]
+    fn house_profile_averages_each_hour_over_full_past_days() {
+        let at = |d: u32, h: u32, m: u32| NaiveDate::from_ymd_opt(2026, 12, d).unwrap().and_hms_opt(h, m, 0).unwrap();
+        let mut samples = vec![];
+        for d in [1, 2, 3] {
+            for m in [0, 20, 40] {
+                samples.push((at(d, 9, m), if d == 1 { 600.0 } else { 300.0 }));
+                samples.push((at(d, 14, m), 1000.0));
+            }
+        }
+        samples.push((at(3, 5, 0), 50.0));
+        samples.push((at(4, 9, 0), 9000.0));
+        samples.push((at(4, 9, 5), 9000.0));
+        samples.push((at(4, 9, 10), 9000.0));
+        let profile = house_profile(&samples, at(4, 12, 0), 7);
+        assert_eq!(profile[9], Some(400.0));
+        assert_eq!(profile[14], Some(1000.0));
+        assert_eq!(profile[5], None);
+        assert_eq!(profile[0], None);
+        let recent = house_profile(&samples, at(4, 12, 0), 2);
+        assert_eq!(recent[9], Some(300.0));
+        assert_eq!(recent[14], Some(1000.0));
     }
 }
