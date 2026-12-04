@@ -26,6 +26,24 @@ pub struct InverterSettings {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct SolarDevice {
+    pub id: String,
+    pub name: String,
+    pub station_id: String,
+    pub station_name: String,
+    pub time_zone: String,
+    pub rated_kw: Option<f64>,
+    pub online: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StationLocation {
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub time_zone: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct DeviceDetails {
     pub is_online: bool,
     pub rated_power: Option<f64>,

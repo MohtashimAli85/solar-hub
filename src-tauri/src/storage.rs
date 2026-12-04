@@ -23,6 +23,8 @@ pub struct AppSettings {
     pub user_id: String,
     pub station_id: String,
     pub device_id: String,
+    #[serde(default)]
+    pub device_name: String,
     pub time_zone: String,
     pub saved_ble_device_id: String,
     pub saved_ble_device_name: String,
@@ -162,6 +164,7 @@ pub fn without_solar_account(settings: AppSettings) -> AppSettings {
         user_id: String::new(),
         station_id: String::new(),
         device_id: String::new(),
+        device_name: String::new(),
         ..settings
     }
 }

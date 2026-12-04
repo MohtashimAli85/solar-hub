@@ -25,6 +25,8 @@ const DESKTOP_ONLY: &[&str] = &[
     "reconnect_saved_bms",
     "set_saved_bms_device",
     "update_solar_settings",
+    "find_solar_devices",
+    "fill_site_from_station",
     "open_records_folder",
     "send_test_notification",
     "get_remote_status",

@@ -2,7 +2,8 @@ use serde::Deserialize;
 use tauri::{AppHandle, State};
 
 use super::client::SolarCredentials;
-use super::types::{DeviceDetails, InverterSettings, InverterSnapshot};
+use super::client::SolarClient;
+use super::types::{DeviceDetails, InverterSettings, InverterSnapshot, SolarDevice};
 use super::InverterState;
 use crate::battery::BatteryState;
 use crate::events;
@@ -195,6 +196,8 @@ pub struct SolarSettingsInput {
     pub user_id: String,
     pub station_id: String,
     pub device_id: String,
+    #[serde(default)]
+    pub device_name: String,
     pub time_zone: String,
     #[serde(default)]
     pub password: Option<String>,
@@ -266,6 +269,7 @@ pub async fn update_solar_settings(
         user_id: input.user_id.trim().to_string(),
         station_id: input.station_id.trim().to_string(),
         device_id: input.device_id.trim().to_string(),
+        device_name: input.device_name.trim().to_string(),
         time_zone: input.time_zone.trim().to_string(),
         latitude: input.latitude,
         longitude: input.longitude,
@@ -286,5 +290,56 @@ pub async fn update_solar_settings(
         time_zone: settings.time_zone.clone(),
     };
     state.solar_client().set_credentials(credentials).await;
+    with_secret_flags(settings)
+}
+
+#[tauri::command]
+pub async fn find_solar_devices(
+    user_id: String,
+    password: Option<String>,
+    time_zone: Option<String>,
+) -> Result<Vec<SolarDevice>, String> {
+    let password = match password.filter(|value| !value.is_empty()) {
+        Some(password) => password,
+        None => get_solar_password()?.unwrap_or_default(),
+    };
+    let client = SolarClient::new(SolarCredentials {
+        user_id: user_id.trim().to_string(),
+        password,
+        time_zone: time_zone.unwrap_or_default().trim().to_string(),
+        ..SolarCredentials::default()
+    });
+    let devices = client.list_devices().await.map_err(|error| error.to_string())?;
+    if devices.is_empty() {
+        return Err("No inverter found on this Solar of Things account".into());
+    }
+    Ok(devices)
+}
+
+#[tauri::command]
+pub async fn fill_site_from_station(
+    app: AppHandle,
+    state: State<'_, InverterState>,
+    station_id: String,
+) -> Result<AppSettings, String> {
+    let settings = load_app_settings(&app);
+    let station_id = station_id.trim();
+    if station_id.is_empty() || (settings.latitude.is_some() && settings.longitude.is_some()) {
+        return with_secret_flags(settings);
+    }
+    match state.solar_client().station_location(station_id).await {
+        Ok(location) => {
+            if let (Some(latitude), Some(longitude)) = (location.latitude, location.longitude) {
+                let filled = AppSettings {
+                    latitude: Some(latitude),
+                    longitude: Some(longitude),
+                    ..settings
+                };
+                save_app_settings(&app, &filled)?;
+                return with_secret_flags(filled);
+            }
+        }
+        Err(error) => tracing::warn!("inverter: could not read the station location: {error}"),
+    }
     with_secret_flags(settings)
 }

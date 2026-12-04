@@ -490,6 +490,7 @@ export interface AppSettings {
   user_id: string;
   station_id: string;
   device_id: string;
+  device_name: string;
   time_zone: string;
   saved_ble_device_id: string;
   saved_ble_device_name: string;
@@ -521,12 +522,23 @@ export interface SolarSettingsInput {
   user_id: string;
   station_id: string;
   device_id: string;
+  device_name?: string;
   time_zone: string;
   password?: string;
   latitude?: number | null;
   longitude?: number | null;
   gemini_api_key?: string;
   groq_api_key?: string;
+}
+
+export interface SolarDevice {
+  id: string;
+  name: string;
+  station_id: string;
+  station_name: string;
+  time_zone: string;
+  rated_kw: number | null;
+  online: boolean;
 }
 
 export interface DeviceDetails {
