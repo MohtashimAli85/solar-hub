@@ -27,7 +27,7 @@ use crate::battery::BatteryState;
 use crate::geyser::{Button, GeyserRemote, PressOutcome};
 use crate::inverter::client::SolarClient;
 use crate::inverter::types::output_mode_name;
-use crate::notifications::{NotificationSink, Notifier, Reading as NotifyReading};
+use crate::notifications::{Importance, NotificationSink, Notifier, Reading as NotifyReading};
 use crate::scooter::ScooterState;
 use crate::storage::AppSettings;
 
@@ -448,13 +448,19 @@ impl Engine<'_> {
             capitalize(body)
         };
         self.state.notify_event(message.clone()).await;
-        self.notifier.send("Automation", &message);
+        self.notifier.send(Importance::Info, "Automation", &message);
     }
 
     async fn notify_info(&self, body: &str) {
         let message = if self.config.dry_run { format!("[Dry run] {body}") } else { body.to_string() };
         self.state.notify_event(message.clone()).await;
-        self.notifier.send("Automation", &message);
+        self.notifier.send(Importance::Info, "Automation", &message);
+    }
+
+    async fn notify_alert(&self, body: &str) {
+        let message = if self.config.dry_run { format!("[Dry run] {body}") } else { body.to_string() };
+        self.state.notify_event(message.clone()).await;
+        self.notifier.send(Importance::Alert, "Automation", &message);
     }
 
     async fn set_phase(&self, phase: Phase) {
@@ -777,7 +783,7 @@ async fn enter_blocked(state: &AutomationState, notifier: &dyn NotificationSink,
     if memory.blocked_notified.as_deref() != Some(reason) {
         memory.blocked_notified = Some(reason.to_string());
         state.notify_event(reason.to_string()).await;
-        notifier.send("Automation", reason);
+        notifier.send(Importance::Alert, "Automation", reason);
     }
     Duration::from_secs(60)
 }
@@ -965,7 +971,7 @@ async fn water_reminder(
         },
     );
     if let Some(body) = step.notify.as_ref().filter(|_| !memory.loads.ai_live(ctx.clock.now)) {
-        notifier.send(water::TITLE, body);
+        notifier.send(Importance::Action, water::TITLE, body);
     }
     state.set_status(|status| status.water = step.status).await;
     step.next_at
@@ -999,6 +1005,8 @@ async fn loads_reminder(
     let water_pending =
         config.water_reminder_enabled && state.water_done_on().await != Some(today) && now.hour() < config.water_end_hour;
     let geyser_done_on = state.geyser_done_on().await;
+    let geyser_skip_on = state.geyser_skip_on().await;
+    let geyser_asks = state.geyser_asks().await;
     let ev_skip_on = state.ev_skip_on().await;
     let hotplate_on = state.hotplate_on().await;
     let hotplate_skip_on = state.hotplate_skip_on().await;
@@ -1048,6 +1056,8 @@ async fn loads_reminder(
             config,
             water_pending,
             geyser_done_on,
+            geyser_skip_on,
+            geyser_asks,
             ev_skip_on,
             hotplate_on,
             hotplate_skip_on,
@@ -1080,11 +1090,22 @@ async fn loads_reminder(
             tracing::warn!("could not save the appliances: {error}");
         }
     }
-    for (title, body) in &step.notify {
-        services.notifier.send(title, body);
+    for notice in &step.notify {
+        if notice.importance == Importance::Info {
+            state.notify_event(format!("{}: {}", notice.title, notice.body)).await;
+        }
+        services.notifier.send(notice.importance, notice.title, &notice.body);
     }
     for ask in &step.asks {
         ask_family(state, services, ask, today);
+        if ask.about == loads::AskAbout::Geyser {
+            if let Some(asks) = memory.loads.geyser_asks() {
+                match crate::storage::save_geyser_asks(services.app, &asks) {
+                    Ok(()) => *state.geyser_asks.lock().await = Some(asks),
+                    Err(error) => tracing::warn!("could not save the geyser asks: {error}"),
+                }
+            }
+        }
     }
     let saved = memory.loads.saved(now);
     if memory.loads_saved.as_ref().is_none_or(|last| saved.differs(last)) {
@@ -1119,9 +1140,18 @@ async fn loads_reminder(
             let Some(after_w) = battery_draw_w(services.battery).await else { break };
             let check = loads::BatteryCheck { before_w, after_w };
             loads_log(state, now, &serde_json::json!({ "at": now, "battery_check": { "before_w": before_w, "after_w": after_w, "undoing": undoing } }));
+            if !night {
+                memory.loads.geyser_battery_hint(&command, check, config);
+                break;
+            }
             let (again, message) = memory.loads.geyser_battery_checked(&command, check, undoing, now, config);
             if let Some(message) = message {
-                services.notifier.send(loads::GEYSER_TITLE, &message);
+                let failed = memory.loads.geyser_check_failed();
+                let importance = if failed { Importance::Alert } else { Importance::Info };
+                if !failed {
+                    state.notify_event(format!("{}: {message}", loads::GEYSER_TITLE)).await;
+                }
+                services.notifier.send(importance, loads::GEYSER_TITLE, &message);
             }
             before = Some(after_w);
             next = again.map(|again| (again, true));
@@ -1179,13 +1209,18 @@ async fn geyser_heard(config: &AutomationConfig, now: NaiveDateTime) -> Option<(
 /// dashboard's own buttons would send it.
 fn ask_family(state: &AutomationState, services: &Services<'_>, ask: &loads::Ask, today: chrono::NaiveDate) {
     let (state, app, about) = (state.clone(), services.app.clone(), ask.about);
-    services.notifier.ask(ask.title, &ask.body, move |reply| {
+    services.notifier.ask(ask.title, &ask.body, about.buttons(), move |reply| {
         let Some(yes) = reply else { return };
         tauri::async_runtime::spawn(async move {
             match about {
                 loads::AskAbout::Loads => {
                     *state.loads_answer.lock().await = Some(if yes { loads::LoadsAnswer::Yes } else { loads::LoadsAnswer::No });
                     state.set_status(|status| status.loads.question = None).await;
+                }
+                loads::AskAbout::Geyser => {
+                    if let Err(error) = super::commands::apply_geyser_cloudy(&app, &state, yes).await {
+                        tracing::warn!("could not save the geyser answer: {error}");
+                    }
                 }
                 loads::AskAbout::Tank => {
                     if yes {
@@ -1264,7 +1299,9 @@ async fn press_and_record(
             loads::GeyserIntent::Off => "The ESP32 geyser remote didn't answer, so nothing was pressed and the geyser's elements are still on. Switch them off on the panel.",
             loads::GeyserIntent::On(_) => "The ESP32 geyser remote didn't answer, so nothing was pressed. Back to reminders for today.",
         };
-        services.notifier.send(loads::GEYSER_TITLE, message);
+        services.notifier.send(Importance::Alert, loads::GEYSER_TITLE, message);
+    } else {
+        services.notifier.clear_alerts(loads::GEYSER_TITLE);
     }
     memory.loads.geyser_sent(command, now, sent);
     sent
@@ -1303,7 +1340,7 @@ async fn restore_mode(services: &Services<'_>, memory: &mut EngineMemory, mode: 
             Err(error) => tracing::warn!("geyser check: could not put the output mode back (attempt {attempt}): {error}"),
         }
     }
-    services.notifier.send(loads::GEYSER_TITLE, "The app switched the inverter to SBG to check the geyser and couldn't switch it back. Check the output mode.");
+    services.notifier.send(Importance::Alert, loads::GEYSER_TITLE, "The app switched the inverter to SBG to check the geyser and couldn't switch it back. Check the output mode.");
 }
 
 /// The battery's draw in watts (discharge positive), averaged over a few
@@ -1355,7 +1392,7 @@ fn spawn_scooter_read(state: &AutomationState, services: &Services<'_>, config: 
         match scooter.read(&name, mac, power_cycle).await {
             Ok(_) => wake.notify_one(),
             Err(error) if error.contains("may still be ON") => {
-                notifier.send(loads::EV_TITLE, "Couldn't switch the scooter off after reading its charge — check it and switch it off by hand.");
+                notifier.send(Importance::Alert, loads::EV_TITLE, "Couldn't switch the scooter off after reading its charge — check it and switch it off by hand.");
             }
             Err(_) => {}
         }
@@ -1670,7 +1707,7 @@ async fn apply_smart_load(engine: &Engine<'_>, memory: &mut EngineMemory, readin
                             "The grid is off and the battery is carrying about {average:.0} A. Switch off the geyser, the scooter charger and other heavy things — if it stays this high for {minutes} more minutes, Smart load goes on and cuts them."
                         );
                         engine.state.notify_event(message.clone()).await;
-                        engine.notifier.send("Grid off", &message);
+                        engine.notifier.send(Importance::Action, "Grid off", &message);
                         return Some(SMART_LOAD_POLL);
                     }
                     Some(at) if now - at < chrono::Duration::minutes(minutes as i64) => return Some(SMART_LOAD_POLL),
@@ -2058,7 +2095,7 @@ async fn night_tick(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
         if let Some(estimate) = memory.night.est_soc {
             memory.night.est_notified = true;
             engine
-                .notify_info(&format!(
+                .notify_alert(&format!(
                     "Battery monitor disconnected — estimating the charge from the house load (about {})",
                     fmt_pct(estimate)
                 ))
@@ -2085,7 +2122,7 @@ async fn night_tick(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
                 revert_to_solar(engine, &mut memory.night, "switch to Solar — battery reached the floor").await;
             }
             memory.night.phase = NightPhase::Paused;
-            engine.notify_info("Battery below floor — automation paused for the rest of the night").await;
+            engine.notify_alert("Battery below floor — automation paused for the rest of the night").await;
         }
         engine.set_phase(Phase::Paused).await;
         return FAST_TICK;
@@ -2681,7 +2718,7 @@ async fn recover_stuck_sbg(engine: &Engine<'_>, memory: &mut EngineMemory, readi
         }
         tokio::time::sleep(STUCK_SBG_SETTLE).await;
     }
-    engine.notify_info("Could not switch the inverter back to SBG after resetting it — set SBG by hand").await;
+    engine.notify_alert("Could not switch the inverter back to SBG after resetting it — set SBG by hand").await;
     None
 }
 
@@ -2767,7 +2804,7 @@ async fn watch_low_pv(engine: &Engine<'_>, day: &mut DayMemory, reading: &Engine
         "Solar is only making {pv} W and the battery has been draining ({amps:.1} A) for {minutes} minutes."
     );
     engine.state.notify_event(message.clone()).await;
-    engine.notifier.send("Low solar", &message);
+    engine.notifier.send(Importance::Info, "Low solar", &message);
 }
 
 async fn day_decide(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &EngineReading, ctx: &Context) -> Duration {
@@ -3538,11 +3575,13 @@ mod tests {
     #[derive(Default)]
     struct FakeNotifier {
         sent: StdMutex<Vec<String>>,
+        importance: StdMutex<Vec<Importance>>,
     }
 
     impl NotificationSink for FakeNotifier {
-        fn send(&self, _title: &str, body: &str) {
+        fn send(&self, importance: Importance, _title: &str, body: &str) {
             self.sent.lock().unwrap().push(body.to_string());
+            self.importance.lock().unwrap().push(importance);
         }
     }
 
@@ -3913,6 +3952,7 @@ mod tests {
         assert_eq!(agent.night_calls.load(Ordering::SeqCst), 0);
         assert_eq!(memory.night.phase, NightPhase::Deciding);
         assert!(h.notifier.sent.lock().unwrap()[0].contains("Battery monitor disconnected"));
+        assert_eq!(h.notifier.importance.lock().unwrap()[0], Importance::Alert, "a failure needs attention");
     }
 
     #[tokio::test]
@@ -4681,6 +4721,8 @@ mod tests {
         assert!(memory.day.outage_warned_at.is_some());
         assert_ne!(memory.day.smart_load_applied, Some(true), "the family gets a chance first");
         assert!(h.notifier.sent.lock().unwrap().iter().any(|body| body.contains("The grid is off")));
+        let warning = h.notifier.sent.lock().unwrap().iter().position(|body| body.contains("The grid is off")).unwrap();
+        assert_eq!(h.notifier.importance.lock().unwrap()[warning], Importance::Action, "the family has to switch things off");
         drain_minutes(&engine, &mut memory, at(26, 11, minutes + 1), &drain, outage_drain).await;
         assert_eq!(memory.day.smart_load_applied, Some(true));
         apply_smart_load(&engine, &mut memory, &reading(80.0, SBG_MODE, 300.0), &ctx(at(26, 12, 0))).await;

@@ -200,6 +200,8 @@ export const markWaterDone = () => invoke<AutomationStatus>("mark_water_done");
 
 export const markGeyserDone = () => invoke<AutomationStatus>("mark_geyser_done");
 
+export const answerGeyserCloudy = (onNow: boolean) => invoke<AutomationStatus>("answer_geyser_cloudy", { onNow });
+
 export const skipScooterToday = () => invoke<AutomationStatus>("skip_scooter_today");
 
 export const editLoad = (edit: LoadEdit) => invoke<AutomationStatus>("edit_load", { edit });

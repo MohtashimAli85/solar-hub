@@ -22,7 +22,7 @@ use super::types::{BatterySnapshot, ConnectionStatus, DiscoveredDevice};
 use super::{BatteryMeta, BatteryState};
 use crate::events;
 use crate::automation::config::BatterySource;
-use crate::notifications::{Notifier, Reading};
+use crate::notifications::{Importance, Notifier, Reading};
 use crate::storage::{SavedBleDevice, load_household, load_saved_ble_device, save_saved_ble_device};
 
 const SCAN_DURATION: Duration = Duration::from_millis(6000);
@@ -314,7 +314,7 @@ fn handle_bluetooth_off(state: BatteryState, app: AppHandle) {
         }
         tracing::warn!("could not turn Bluetooth on");
         if let Some(notifier) = tauri::Manager::try_state::<Notifier>(&app) {
-            notifier.send("Bluetooth is off", "Turn Bluetooth on so Solar Hub can read the battery.");
+            notifier.send(Importance::Alert, "Bluetooth is off", "Turn Bluetooth on so Solar Hub can read the battery.");
         }
     });
 }

@@ -258,6 +258,7 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "get_automation_decisions" => to_json(auto::get_automation_decisions(app.state(), arg(args, "limit")?).await),
         "mark_water_done" => to_json(auto::mark_water_done(app.clone(), app.state()).await),
         "mark_geyser_done" => to_json(auto::mark_geyser_done(app.clone(), app.state()).await),
+        "answer_geyser_cloudy" => to_json(auto::answer_geyser_cloudy(app.clone(), app.state(), arg(args, "onNow")?).await),
         "skip_scooter_today" => to_json(auto::skip_scooter_today(app.clone(), app.state()).await),
         "edit_load" => to_json(auto::edit_load(app.clone(), app.state(), arg(args, "edit")?).await),
         "name_load" => to_json(auto::name_load(app.state(), arg(args, "name")?).await),

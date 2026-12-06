@@ -317,6 +317,7 @@ pub fn run() {
             automation::commands::mark_water_done,
             automation::commands::mark_geyser_done,
             automation::commands::read_scooter_now,
+            automation::commands::answer_geyser_cloudy,
             automation::commands::skip_scooter_today,
             automation::commands::answer_loads_question,
             automation::commands::edit_load,

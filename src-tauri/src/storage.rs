@@ -263,6 +263,29 @@ pub fn save_geyser_done_on(app: &AppHandle, date: chrono::NaiveDate) -> Result<(
     save_done_on(app, "geyser_done_on", date)
 }
 
+pub fn load_geyser_skip_on(app: &AppHandle) -> Option<chrono::NaiveDate> {
+    load_done_on(app, "geyser_skip_on")
+}
+
+pub fn save_geyser_skip_on(app: &AppHandle, date: chrono::NaiveDate) -> Result<(), String> {
+    save_done_on(app, "geyser_skip_on", date)
+}
+
+pub fn load_geyser_asks(app: &AppHandle) -> Option<crate::automation::loads::GeyserAsks> {
+    app.store(AUTOMATION_STORE)
+        .ok()
+        .and_then(|store| store.get("geyser_asks"))
+        .and_then(|value| serde_json::from_value(value).ok())
+}
+
+pub fn save_geyser_asks(app: &AppHandle, asks: &crate::automation::loads::GeyserAsks) -> Result<(), String> {
+    let store = app
+        .store(AUTOMATION_STORE)
+        .map_err(|error| error.to_string())?;
+    store.set("geyser_asks", json!(asks));
+    store.save().map_err(|error| error.to_string())
+}
+
 pub fn load_ev_skip_on(app: &AppHandle) -> Option<chrono::NaiveDate> {
     load_done_on(app, "ev_skip_on")
 }
@@ -291,6 +314,8 @@ pub fn load_saved_days(app: &AppHandle) -> crate::automation::SavedDays {
     crate::automation::SavedDays {
         water_done_on: load_water_done_on(app),
         geyser_done_on: load_geyser_done_on(app),
+        geyser_skip_on: load_geyser_skip_on(app),
+        geyser_asks: load_geyser_asks(app),
         ev_skip_on: load_ev_skip_on(app),
         hotplate_on: load_hotplate_on(app),
         hotplate_skip_on: load_hotplate_skip_on(app),
