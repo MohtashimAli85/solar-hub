@@ -9,7 +9,7 @@ use crate::automation::agent::{
     NightInput, NightOutcomeRow, OutageRow, PreviousPlan, RecentDayRow, RefillSummary, SmartLoadBrief, SocRow, SunInfo, SunInput,
     WeatherBrief,
 };
-use crate::automation::config::AutomationConfig;
+use crate::automation::config::{AutomationConfig, BatterySource};
 use crate::automation::guardrails;
 use crate::automation::history::{self, DecisionRow, NightProfile, Outage, Sample};
 use crate::automation::insights::{AutomationInsights, RecordsInfo, RoutineInsight, SmartLoadInsight};
@@ -23,10 +23,12 @@ use crate::automation::water::{self, WaterInput, WaterMemory};
 use crate::automation::weather::{self, Forecast, SummaryInput, WeatherSummary};
 use crate::site::{same_place, SiteWeather};
 use crate::automation::{AutomationState, Phase};
+use crate::battery::reading::BatteryReading;
+use crate::battery::types::BatterySnapshot;
 use crate::battery::BatteryState;
 use crate::geyser::{Button, GeyserRemote, PressOutcome};
 use crate::inverter::client::SolarClient;
-use crate::inverter::types::output_mode_name;
+use crate::inverter::types::{output_mode_name, InverterSnapshot};
 use crate::notifications::{Importance, NotificationSink, Notifier, Reading as NotifyReading};
 use crate::scooter::ScooterState;
 use crate::storage::AppSettings;
@@ -73,7 +75,6 @@ const MAX_RESERVE_SOC: f64 = 95.0;
 const HISTORY_NIGHTS: usize = 7;
 const RECENT_DAYS: i64 = 7;
 const PV_SHAPE_DAYS: i64 = 21;
-const NOMINAL_PACK_VOLTS: f64 = 25.6;
 const INVERTER_EFFICIENCY: f64 = 0.9;
 /// Smart load goes on once the battery drain has been at or above its
 /// trigger for this share of the window, so a few minutes of oven or kettle
@@ -712,9 +713,14 @@ pub struct EngineMemory {
     loads_saved: Option<loads::SavedLoads>,
     geyser_remote: Option<(String, Instant, bool)>,
     mode_probe_at: Option<Instant>,
+    source_generation: Option<u64>,
 }
 
 impl EngineMemory {
+    fn battery_source_changed(&mut self) {
+        self.night = NightMemory::default();
+    }
+
     fn reset_automation(&mut self) {
         self.window = None;
         self.night = NightMemory::default();
@@ -746,16 +752,24 @@ async fn ensure_sun(memory: &mut EngineMemory, agent: &dyn AgentRunner, latitude
     Ok(info)
 }
 
-fn record_sample(state: &AutomationState, memory: &mut EngineMemory, reading: &EngineReading, now: NaiveDateTime) {
+fn sample_source(battery: BatterySource, reading: &EngineReading) -> &'static str {
+    match battery {
+        BatterySource::Ble => match (reading.source, reading.battery_a.is_some()) {
+            ("bms_only", _) => "bms_only",
+            (_, true) => "inverter+bms",
+            _ => "inverter",
+        },
+        BatterySource::Inverter => "inverter_battery",
+        BatterySource::None | BatterySource::Unset => "no_battery",
+    }
+}
+
+fn record_sample(state: &AutomationState, memory: &mut EngineMemory, reading: &EngineReading, battery: BatterySource, now: NaiveDateTime) {
     if memory.last_sample_at.is_some_and(|at| at.elapsed() < SAMPLE_EVERY) {
         return;
     }
     memory.last_sample_at = Some(Instant::now());
-    let source = match (reading.source, reading.battery_a.is_some()) {
-        ("bms_only", _) => "bms_only",
-        (_, true) => "inverter+bms",
-        _ => "inverter",
-    };
+    let source = sample_source(battery, reading);
     let sample = Sample {
         at: now,
         soc: reading.soc,
@@ -797,15 +811,18 @@ async fn tick(
 ) -> Duration {
     let now = Local::now().naive_local().with_nanosecond(0).unwrap_or_else(|| Local::now().naive_local());
     let started = *memory.started_at.get_or_insert_with(Instant::now);
+    let source = config.battery_source;
+    watch_source(memory, state.battery_source_generation());
+    services.notifier.set_battery_source(source);
     let connection = services.battery.connection_status().await;
-    let bms = if connection.connected {
+    let bms = if source == BatterySource::Ble && connection.connected {
         services.battery.latest_snapshot().await
     } else {
         None
     };
     // Right after launch the saved battery takes a few seconds to reconnect;
     // deciding before that means deciding without the battery %.
-    if bms.is_none() && connection.reconnecting && started.elapsed() < STARTUP_BATTERY_WAIT {
+    if source == BatterySource::Ble && bms.is_none() && connection.reconnecting && started.elapsed() < STARTUP_BATTERY_WAIT {
         return STARTUP_RECHECK;
     }
 
@@ -813,16 +830,21 @@ async fn tick(
         Ok(snapshot) => {
             memory.read_failures = 0;
             memory.last_mode = snapshot.output_mode().or(memory.last_mode);
-            EngineReading::from_snapshot(&snapshot, bms.as_ref(), config)
+            services.battery.record_inverter_snapshot(&snapshot, Some(true)).await;
+            let battery = services.battery.resolve_reading(source, config, Utc::now()).await;
+            services.battery.publish(services.app, battery.clone()).await;
+            engine_reading(source, &snapshot, bms.as_ref(), &battery, config)
         }
         Err(error) => {
             tracing::warn!("automation could not read inverter snapshot: {error}");
-            let Some(bms) = bms.as_ref() else {
+            let battery = services.battery.resolve_reading(source, config, Utc::now()).await;
+            services.battery.publish(services.app, battery.clone()).await;
+            let Some(bms) = bms.as_ref().filter(|_| source == BatterySource::Ble) else {
                 return read_retry(memory, config);
             };
             let reading = EngineReading::from_bms_only(bms, memory.last_mode, config);
             services.notifier.observe(NotifyReading { grid_on: reading.grid_on(), ..NotifyReading::default() }).await;
-            record_sample(state, memory, &reading, now);
+            record_sample(state, memory, &reading, source, now);
             state
                 .set_status(|status| status.blocked_reason = Some("Inverter cloud unreachable — recording from the battery only".into()))
                 .await;
@@ -830,17 +852,8 @@ async fn tick(
         }
     };
 
-    let from_inverter = reading.source == "inverter";
-    services
-        .notifier
-        .observe(NotifyReading {
-            grid_on: reading.grid_on(),
-            soc: from_inverter.then_some(reading.soc).flatten(),
-            current_a: from_inverter.then_some(reading.charge_a.or(Some(-reading.discharge_a))).flatten(),
-            ..NotifyReading::default()
-        })
-        .await;
-    record_sample(state, memory, &reading, now);
+    services.notifier.observe(notice_reading(source, &reading)).await;
+    record_sample(state, memory, &reading, source, now);
     state
         .set_status(|status| {
             status.mode_name = reading.mode_name();
@@ -911,34 +924,11 @@ async fn tick(
 
     let sleep_for = if !config.enabled {
         idle(&engine, memory).await
-    } else if let Some(reason) = agent::missing_key_reason() {
+    } else if let Some(reason) = agent::missing_key_reason().filter(|_| config.battery_source.reads_battery()) {
         enter_blocked(state, services.notifier, memory, &reason).await
     } else {
         memory.blocked_notified = None;
-        let window = ctx.clock.window();
-        if memory.window != Some(window) {
-            match window {
-                Window::Night => memory.night = NightMemory::default(),
-                Window::Day => memory.day = DayMemory::default(),
-            }
-            memory.window = Some(window);
-        }
-        if state.force_check.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            memory.night.next_check_at = None;
-            memory.loads.ask_ai_now();
-        }
-        let sleep_for = match window {
-            Window::Night => night_tick(&engine, memory, &reading, &ctx).await,
-            Window::Day => day_tick(&engine, memory, &reading, &ctx).await,
-        };
-        let sleep_for = match apply_smart_load(&engine, memory, &reading, &ctx).await {
-            Some(cap) => sleep_for.min(cap),
-            None => sleep_for,
-        };
-        match recover_stuck_sbg(&engine, memory, &reading).await {
-            Some(cap) => sleep_for.min(cap),
-            None => sleep_for,
-        }
+        automate(&engine, memory, &reading, &ctx).await
     };
 
     sync_plan_status(&engine, memory, &ctx).await;
@@ -946,6 +936,96 @@ async fn tick(
     let water_next = water_reminder(state, services.notifier, memory, &reading, &ctx, config).await;
     let loads_next = loads_reminder(state, services, memory, &reading, &ctx, config).await;
     until(now, water_next.into_iter().chain(loads_next).min(), sleep_for)
+}
+
+fn engine_reading(
+    source: BatterySource,
+    snapshot: &InverterSnapshot,
+    bms: Option<&BatterySnapshot>,
+    battery: &BatteryReading,
+    config: &AutomationConfig,
+) -> EngineReading {
+    let mut reading = match source {
+        BatterySource::Ble => EngineReading::from_snapshot(snapshot, bms, config),
+        _ => EngineReading::from_reading(battery, snapshot, config),
+    };
+    reading.estimates_draw = source == BatterySource::Inverter && !battery.has_current;
+    reading
+}
+
+fn notice_reading(source: BatterySource, reading: &EngineReading) -> NotifyReading {
+    match source {
+        BatterySource::Ble => {
+            let from_inverter = reading.source == "inverter";
+            NotifyReading {
+                grid_on: reading.grid_on(),
+                soc: from_inverter.then_some(reading.soc).flatten(),
+                current_a: from_inverter.then_some(reading.charge_a.or(Some(-reading.discharge_a))).flatten(),
+                ..NotifyReading::default()
+            }
+        }
+        BatterySource::Inverter => NotifyReading {
+            grid_on: reading.grid_on(),
+            soc: reading.soc,
+            current_a: reading.battery_a,
+            ..NotifyReading::default()
+        },
+        BatterySource::None | BatterySource::Unset => NotifyReading { grid_on: reading.grid_on(), ..NotifyReading::default() },
+    }
+}
+
+fn watch_source(memory: &mut EngineMemory, generation: u64) -> bool {
+    let changed = memory.source_generation.is_some_and(|seen| seen != generation);
+    if changed {
+        memory.battery_source_changed();
+    }
+    memory.source_generation = Some(generation);
+    changed
+}
+
+fn smart_load_allowed(source: BatterySource, reading: &EngineReading) -> bool {
+    match source {
+        BatterySource::Ble => true,
+        BatterySource::Inverter => reading.battery_a.is_some(),
+        BatterySource::None | BatterySource::Unset => false,
+    }
+}
+
+async fn automate(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &EngineReading, ctx: &Context) -> Duration {
+    let config = engine.config;
+    let window = ctx.clock.window();
+    if memory.window != Some(window) {
+        match window {
+            Window::Night => memory.night = NightMemory::default(),
+            Window::Day => memory.day = DayMemory::default(),
+        }
+        memory.window = Some(window);
+    }
+    if engine.state.force_check.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        memory.night.next_check_at = None;
+        memory.loads.ask_ai_now();
+    }
+    if !config.battery_source.reads_battery() {
+        engine.set_phase(Phase::NoBattery).await;
+        engine.set_reason("No battery: the loads run on spare sun only").await;
+        return normal_interval(config);
+    }
+    let sleep_for = match window {
+        Window::Night => night_tick(engine, memory, reading, ctx).await,
+        Window::Day => day_tick(engine, memory, reading, ctx).await,
+    };
+    let sleep_for = if smart_load_allowed(config.battery_source, reading) {
+        match apply_smart_load(engine, memory, reading, ctx).await {
+            Some(cap) => sleep_for.min(cap),
+            None => sleep_for,
+        }
+    } else {
+        sleep_for
+    };
+    match recover_stuck_sbg(engine, memory, reading).await {
+        Some(cap) => sleep_for.min(cap),
+        None => sleep_for,
+    }
 }
 
 async fn water_reminder(
@@ -968,6 +1048,7 @@ async fn water_reminder(
             pv_ratio: ctx.pv_ratio,
             config,
             done_on,
+            no_battery: !config.battery_source.reads_battery(),
         },
     );
     if let Some(body) = step.notify.as_ref().filter(|_| !memory.loads.ai_live(ctx.clock.now)) {
@@ -988,6 +1069,8 @@ async fn loads_reminder(
 ) -> Option<NaiveDateTime> {
     let now = ctx.clock.now;
     let today = now.date();
+    let source = config.battery_source;
+    let no_battery = !source.reads_battery();
     let scooter = services.scooter;
     let ev_reading = scooter
         .latest()
@@ -1036,15 +1119,19 @@ async fn loads_reminder(
             daytime: ctx.clock.window() == Window::Day,
             sunset: ctx.clock.sunset_today,
             soc: reading.soc,
-            rated_ah: reading.rated_capacity_ah,
+            rated_ah: if no_battery { 0.0 } else { reading.rated_capacity_ah },
             volts: pack_volts(reading),
             max_charge_a: reading.max_charge_a,
             charge_a: reading.charge_a,
-            battery_w: reading
-                .battery_a
-                .or(reading.charge_a)
-                .or(Some(-reading.discharge_a))
-                .map(|amps| amps * pack_volts(reading)),
+            battery_w: match source {
+                BatterySource::Ble => reading
+                    .battery_a
+                    .or(reading.charge_a)
+                    .or(Some(-reading.discharge_a))
+                    .map(|amps| amps * pack_volts(reading)),
+                BatterySource::Inverter => reading.battery_a.map(|amps| amps * pack_volts(reading)),
+                BatterySource::None | BatterySource::Unset => None,
+            },
             pv_w: reading.pv_w,
             load_w: reading.load_w,
             forecast: ctx.forecast.as_ref(),
@@ -1064,7 +1151,7 @@ async fn loads_reminder(
             ev_checked_on,
             answer,
             edits: &edits,
-            ai_available: agent::missing_key_reason().is_none(),
+            ai_available: agent::missing_key_reason().is_none() && !no_battery,
             recent: &ctx.samples[recent_from..],
             ev_reading,
             ev_reader_busy,
@@ -1076,6 +1163,8 @@ async fn loads_reminder(
             namings: &namings,
             grid_on: reading.grid_on(),
             solar_mode: reading.mode == Some(SOLAR_MODE),
+            no_battery,
+            press_on_load: source != BatterySource::Ble,
         },
     );
     if !step.learned.is_empty() {
@@ -1120,13 +1209,11 @@ async fn loads_reminder(
     if let Some(command) = step.geyser_command {
         tracing::info!("geyser: pressing {:?} for {:?} — {}", command.buttons, command.intent, step.status.geyser.row.note.as_deref().unwrap_or(""));
         let night = ctx.clock.window() != Window::Day || now >= ctx.clock.sunset_today;
-        let day_sbg = !night && reading.mode == Some(SBG_MODE) && services.battery.connection_status().await.connected;
-        let probe = if night && !config.dry_run {
-            battery_probe(services, memory, reading).await
-        } else if day_sbg && !config.dry_run {
-            Some(None)
-        } else {
-            None
+        let ble_connected = source == BatterySource::Ble && services.battery.connection_status().await.connected;
+        let probe = match press_check(source, night, config.dry_run, reading.mode, ble_connected) {
+            PressCheck::NightProbe => battery_probe(services, memory, reading).await,
+            PressCheck::DaySbg => Some(None),
+            PressCheck::HouseLoad => None,
         };
         let mut before = match probe {
             Some(_) => battery_draw_w(services.battery).await,
@@ -1189,6 +1276,26 @@ async fn loads_reminder(
         next_at = Some(now);
     }
     next_at
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PressCheck {
+    NightProbe,
+    DaySbg,
+    HouseLoad,
+}
+
+fn press_check(source: BatterySource, night: bool, dry_run: bool, mode: Option<u32>, ble_connected: bool) -> PressCheck {
+    if source != BatterySource::Ble || dry_run {
+        return PressCheck::HouseLoad;
+    }
+    if night {
+        return PressCheck::NightProbe;
+    }
+    if mode == Some(SBG_MODE) && ble_connected {
+        return PressCheck::DaySbg;
+    }
+    PressCheck::HouseLoad
 }
 
 /// When a geyser button last went out: the family's own remote heard by the
@@ -1827,7 +1934,7 @@ fn night_discharge_a(reading: &EngineReading, dry_run: bool) -> f64 {
 }
 
 fn pack_volts(reading: &EngineReading) -> f64 {
-    reading.batt_v.filter(|v| *v > 0.0).unwrap_or(NOMINAL_PACK_VOLTS)
+    reading.batt_v.filter(|v| *v > 0.0).unwrap_or(reading.nominal_v)
 }
 
 fn current_load_w(reading: &EngineReading, discharge_a: f64) -> f64 {
@@ -2094,11 +2201,13 @@ async fn night_tick(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
     if reading.soc.is_none() && !memory.night.est_notified {
         if let Some(estimate) = memory.night.est_soc {
             memory.night.est_notified = true;
+            let lost = if config.battery_source == BatterySource::Inverter {
+                "The inverter's battery reading is missing"
+            } else {
+                "Battery monitor disconnected"
+            };
             engine
-                .notify_alert(&format!(
-                    "Battery monitor disconnected — estimating the charge from the house load (about {})",
-                    fmt_pct(estimate)
-                ))
+                .notify_alert(&format!("{lost} — estimating the charge from the house load (about {})", fmt_pct(estimate)))
                 .await;
         }
     }
@@ -2669,7 +2778,7 @@ fn day_projection(ctx: &Context, reading: &EngineReading, config: &AutomationCon
 /// inverter really is on SBG; in dry run (inverter still on Solar) it's the
 /// shortfall the battery *would* be covering.
 fn draining_on_sbg(reading: &EngineReading) -> bool {
-    if reading.mode == Some(SBG_MODE) {
+    if reading.mode == Some(SBG_MODE) && !reading.estimates_draw {
         return reading.battery_a.is_some_and(|amps| amps < -DAY_DRAIN_A);
     }
     match (reading.load_w, reading.pv_w) {
@@ -2799,7 +2908,11 @@ async fn watch_low_pv(engine: &Engine<'_>, day: &mut DayMemory, reading: &Engine
     }
     day.low_pv_notified = true;
     let pv = reading.pv_w.unwrap_or_default().round();
-    let amps = reading.battery_a.unwrap_or_default().abs();
+    let amps = reading
+        .battery_a
+        .map(f64::abs)
+        .or_else(|| estimate_discharge_a(reading.load_w, reading.pv_w, reading.batt_v))
+        .unwrap_or_default();
     let message = format!(
         "Solar is only making {pv} W and the battery has been draining ({amps:.1} A) for {minutes} minutes."
     );
@@ -3307,7 +3420,7 @@ fn sky_now(effective: Option<u32>, ctx: &Context, reading: &EngineReading) -> Op
     let recent: Vec<&Sample> = ctx.samples.iter().filter(|sample| sample.at > since && sample.at < now).collect();
     let average = |values: Vec<f64>| (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64);
     let pv = average(recent.iter().filter_map(|sample| sample.pv_w).chain([pv_now]).collect()).unwrap_or(pv_now);
-    let draining = if reading.mode == Some(SBG_MODE) {
+    let draining = if reading.mode == Some(SBG_MODE) && !reading.estimates_draw {
         reading.battery_a.is_some()
             && average(recent.iter().filter_map(|sample| sample.battery_a).chain(reading.battery_a).collect())
                 .is_some_and(|amps| amps < -DAY_DRAIN_A)
@@ -3668,6 +3781,8 @@ mod tests {
             smart_load: Some(false),
             max_charge_a: Some(45.0),
             source: "bms",
+            nominal_v: 25.6,
+            estimates_draw: false,
         }
     }
 
@@ -4923,5 +5038,303 @@ mod tests {
         assert_eq!(refill.lowest_start_filled, Some(17.0));
         assert_eq!(refill.darkest_full.unwrap().date, "Thu 05 Nov");
         assert_eq!(refill.wettest_full.unwrap().rain_prob_pct, Some(80.0));
+    }
+
+    fn inverter_snapshot(fields: &[(&str, &str)], mode: u32) -> InverterSnapshot {
+        let fields = fields.iter().map(|(name, value)| ((*name).to_string(), serde_json::json!({ "value": value }))).collect();
+        InverterSnapshot {
+            device_id: "test".into(),
+            fields,
+            groups: vec![],
+            firing_alarms: vec![],
+            settings: Some(crate::inverter::types::InverterSettings {
+                output_source_priority: output_mode_name(mode),
+                output_source_priority_value: Some(mode),
+                charger_source_priority: "Solar".into(),
+                charger_source_priority_value: Some(0),
+                ac_input_range: None,
+                battery_power_limiting: None,
+                low_battery_cutoff_voltage: None,
+                high_cutoff_voltage: None,
+                low_dc_cutoff_soc: None,
+                max_total_charge_current: None,
+                max_utility_charge_current: None,
+                smart_load: Some(0),
+            }),
+            pv_panel_flow: None,
+            grid_flow: None,
+            load_flow: None,
+            energy_flow_stale: false,
+            grid: None,
+        }
+    }
+
+    fn bms_snapshot(soc: u8, current: f64) -> BatterySnapshot {
+        let mut bms = BatterySnapshot::new("id".into(), "BMS".into());
+        bms.soc = soc;
+        bms.current = current;
+        bms.voltage = 26.4;
+        bms.remaining_capacity = f64::from(soc);
+        bms.rated_capacity = 100.0;
+        bms
+    }
+
+    const NIGHT_FIELDS: [(&str, &str); 4] =
+        [("batterySOC", "80"), ("batteryVoltage", "25.9"), ("outputActivePower", "400"), ("pvInputPower", "0")];
+
+    fn battery_for(source: BatterySource, snapshot: &InverterSnapshot, bms: Option<&BatterySnapshot>, config: &AutomationConfig) -> BatteryReading {
+        use crate::battery::reading::{resolve, BleInput, InverterInput};
+        let ble = BleInput { snapshot: bms, connected: bms.is_some(), reconnecting: false, frame_age: bms.map(|_| Duration::ZERO) };
+        let feed = InverterInput { snapshot, captured_at: Utc::now(), online: Some(true) };
+        resolve(source, Some(&ble), Some(&feed), config, Utc::now())
+    }
+
+    fn tick_reading(source: BatterySource, snapshot: &InverterSnapshot, bms: Option<&BatterySnapshot>, config: &AutomationConfig) -> EngineReading {
+        engine_reading(source, snapshot, bms, &battery_for(source, snapshot, bms, config), config)
+    }
+
+    #[tokio::test]
+    async fn a_tick_runs_the_night_on_each_battery_source() {
+        let snapshot = inverter_snapshot(&NIGHT_FIELDS, SOLAR_MODE);
+        let bms = bms_snapshot(80, -6.0);
+        for (source, night_calls) in [
+            (BatterySource::Ble, 1),
+            (BatterySource::Inverter, 1),
+            (BatterySource::None, 0),
+            (BatterySource::Unset, 0),
+        ] {
+            let mut harness = Harness::new(true);
+            harness.config.battery_source = source;
+            let reading = tick_reading(source, &snapshot, Some(&bms), &harness.config);
+            let agent = FakeAgent::new(vec![plan("sbg", 41.0, 60.0)]);
+            let mut memory = night_memory();
+            automate(&harness.engine(&agent), &mut memory, &reading, &ctx(at(26, 21, 0))).await;
+            assert_eq!(agent.night_calls.load(Ordering::SeqCst), night_calls, "{source:?}");
+            let status = harness.state.status().await;
+            if source.reads_battery() {
+                assert_eq!(memory.night.effective_mode, Some(SBG_MODE), "{source:?}");
+                assert_ne!(status.phase, Phase::NoBattery, "{source:?}");
+            } else {
+                assert_eq!(status.phase, Phase::NoBattery, "{source:?}");
+                assert!(status.ai_reason.unwrap().starts_with("No battery"));
+                assert_eq!(memory.night.effective_mode, None);
+                assert!(harness.notifier.sent.lock().unwrap().is_empty(), "{source:?}");
+                assert!(harness.decisions().is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_battery_the_day_makes_no_mode_switch_either() {
+        let snapshot = inverter_snapshot(&[("outputActivePower", "400"), ("pvInputPower", "100")], SBG_MODE);
+        let mut harness = Harness::new(false);
+        harness.config.battery_source = BatterySource::None;
+        let reading = tick_reading(BatterySource::None, &snapshot, None, &harness.config);
+        let agent = FakeAgent::new(vec![]);
+        let mut memory = EngineMemory { window: Some(Window::Day), ..EngineMemory::default() };
+        automate(&harness.engine(&agent), &mut memory, &reading, &ctx(at(26, 14, 0))).await;
+        assert_eq!(harness.state.status().await.phase, Phase::NoBattery);
+        assert_eq!(agent.day_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(memory.day.effective_mode, None);
+        assert!(harness.decisions().is_empty());
+    }
+
+    #[test]
+    fn each_source_builds_the_engine_reading_from_its_own_battery() {
+        let config = AutomationConfig { battery_nominal_v: 51.2, ..AutomationConfig::default() };
+        let snapshot = inverter_snapshot(&NIGHT_FIELDS, SOLAR_MODE);
+        let bms = bms_snapshot(55, -7.5);
+
+        let ble = tick_reading(BatterySource::Ble, &snapshot, Some(&bms), &config);
+        let owner = EngineReading::from_snapshot(&snapshot, Some(&bms), &config);
+        assert_eq!((ble.soc, ble.battery_a, ble.discharge_a, ble.source), (owner.soc, owner.battery_a, owner.discharge_a, owner.source));
+        assert_eq!((ble.usable_capacity_ah, ble.rated_capacity_ah, ble.batt_v), (owner.usable_capacity_ah, owner.rated_capacity_ah, owner.batt_v));
+        assert_eq!((ble.soc, ble.source, ble.estimates_draw), (Some(55.0), "bms", false));
+
+        let owner_without_bms = tick_reading(BatterySource::Ble, &snapshot, None, &config);
+        assert_eq!((owner_without_bms.soc, owner_without_bms.source, owner_without_bms.estimates_draw), (Some(80.0), "inverter", false));
+
+        let inverter = tick_reading(BatterySource::Inverter, &snapshot, Some(&bms), &config);
+        assert_eq!((inverter.soc, inverter.battery_a, inverter.source, inverter.estimates_draw), (Some(80.0), None, "inverter", true));
+        assert_eq!(inverter.nominal_v, 51.2);
+
+        let with_current = inverter_snapshot(
+            &[("batterySOC", "80"), ("batteryChargeCurrent", "0"), ("batteryDischargeCurrent", "12"), ("outputActivePower", "400")],
+            SOLAR_MODE,
+        );
+        let measured = tick_reading(BatterySource::Inverter, &with_current, None, &config);
+        assert_eq!((measured.battery_a, measured.discharge_a, measured.estimates_draw), (Some(-12.0), 12.0, false));
+
+        for source in [BatterySource::None, BatterySource::Unset] {
+            let none = tick_reading(source, &snapshot, Some(&bms), &config);
+            assert_eq!((none.soc, none.battery_a, none.charge_a), (None, None, None), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn the_nominal_voltage_comes_from_the_household() {
+        let config = AutomationConfig { battery_nominal_v: 51.2, ..AutomationConfig::default() };
+        let snapshot = inverter_snapshot(&[("batterySOC", "80")], SOLAR_MODE);
+        let reading = tick_reading(BatterySource::Inverter, &snapshot, None, &config);
+        assert_eq!(pack_volts(&reading), 51.2);
+        let measured = inverter_snapshot(&[("batterySOC", "80"), ("batteryVoltage", "49.8")], SOLAR_MODE);
+        assert_eq!(pack_volts(&tick_reading(BatterySource::Inverter, &measured, None, &config)), 49.8);
+    }
+
+    #[test]
+    fn without_a_battery_the_grid_is_read_from_the_voltage_or_the_load_beyond_the_panels() {
+        let config = AutomationConfig::default();
+        let on = inverter_snapshot(&[("outputActivePower", "900"), ("pvInputPower", "100")], SOLAR_MODE);
+        let none = tick_reading(BatterySource::None, &on, None, &config);
+        assert_eq!((none.grid_on(), none.grid_basis()), (Some(true), GridBasis::LoadWithoutBattery));
+        let ac = inverter_snapshot(&[("outputActivePower", "900"), ("pvInputPower", "100"), ("acInputVoltage", "5")], SOLAR_MODE);
+        assert_eq!(tick_reading(BatterySource::None, &ac, None, &config).grid_on(), Some(false));
+        let covered = inverter_snapshot(&[("outputActivePower", "300"), ("pvInputPower", "290")], SOLAR_MODE);
+        assert_eq!(tick_reading(BatterySource::None, &covered, None, &config).grid_on(), None);
+    }
+
+    #[test]
+    fn the_estimate_and_the_night_are_cleared_when_the_source_changes() {
+        let mut memory = night_memory();
+        watch_source(&mut memory, 0);
+        memory.night.est_soc = Some(61.0);
+        memory.night.est_updated_at = Some(at(26, 22, 0));
+        memory.night.sim_soc = Some(58.0);
+        memory.night.est_notified = true;
+        memory.night.phase = NightPhase::OnBattery;
+        memory.night.plan = Some(ActivePlan { reserve_soc: 40.0, reason: "x".into() });
+        assert!(!watch_source(&mut memory, 0), "the same source keeps its memory");
+        assert_eq!(memory.night.est_soc, Some(61.0));
+        assert!(watch_source(&mut memory, 1));
+        assert_eq!((memory.night.est_soc, memory.night.sim_soc, memory.night.est_updated_at), (None, None, None));
+        assert!(!memory.night.est_notified && memory.night.plan.is_none() && memory.night.phase == NightPhase::Deciding);
+    }
+
+    #[test]
+    fn the_press_check_uses_the_battery_only_for_bluetooth() {
+        for (night, mode, connected) in [(true, Some(SOLAR_MODE), true), (false, Some(SBG_MODE), true), (false, Some(SOLAR_MODE), true), (true, None, false)] {
+            for source in [BatterySource::Inverter, BatterySource::None, BatterySource::Unset] {
+                assert_eq!(press_check(source, night, false, mode, connected), PressCheck::HouseLoad, "{source:?} night={night}");
+            }
+        }
+        assert_eq!(press_check(BatterySource::Ble, true, false, Some(SOLAR_MODE), true), PressCheck::NightProbe);
+        assert_eq!(press_check(BatterySource::Ble, false, false, Some(SBG_MODE), true), PressCheck::DaySbg);
+        assert_eq!(press_check(BatterySource::Ble, false, false, Some(SBG_MODE), false), PressCheck::HouseLoad);
+        assert_eq!(press_check(BatterySource::Ble, false, false, Some(SOLAR_MODE), true), PressCheck::HouseLoad);
+        assert_eq!(press_check(BatterySource::Ble, true, true, Some(SOLAR_MODE), true), PressCheck::HouseLoad, "dry run");
+    }
+
+    #[test]
+    fn smart_load_runs_for_bluetooth_for_an_inverter_with_current_and_never_without_a_battery() {
+        let snapshot = inverter_snapshot(&NIGHT_FIELDS, SOLAR_MODE);
+        let config = AutomationConfig::default();
+        let bms = bms_snapshot(80, -6.0);
+        assert!(smart_load_allowed(BatterySource::Ble, &tick_reading(BatterySource::Ble, &snapshot, Some(&bms), &config)));
+        assert!(smart_load_allowed(BatterySource::Ble, &tick_reading(BatterySource::Ble, &snapshot, None, &config)));
+        assert!(!smart_load_allowed(BatterySource::Inverter, &tick_reading(BatterySource::Inverter, &snapshot, None, &config)));
+        let with_current = inverter_snapshot(&[("batterySOC", "80"), ("batteryChargeCurrent", "0"), ("batteryDischargeCurrent", "9")], SOLAR_MODE);
+        assert!(smart_load_allowed(BatterySource::Inverter, &tick_reading(BatterySource::Inverter, &with_current, None, &config)));
+        for source in [BatterySource::None, BatterySource::Unset] {
+            assert!(!smart_load_allowed(source, &tick_reading(source, &with_current, None, &config)));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_inverter_without_current_still_plans_the_night_from_its_percent_and_the_house_load() {
+        let snapshot = inverter_snapshot(&NIGHT_FIELDS, SOLAR_MODE);
+        let mut harness = Harness::new(true);
+        harness.config.battery_source = BatterySource::Inverter;
+        let reading = tick_reading(BatterySource::Inverter, &snapshot, None, &harness.config);
+        assert_eq!(reading.battery_a, None);
+        assert!(night_discharge_a(&reading, false) > 0.0, "the draw is worked out from the 400 W load");
+        let agent = FakeAgent::new(vec![plan("sbg", 41.0, 60.0)]);
+        let mut memory = night_memory();
+        automate(&harness.engine(&agent), &mut memory, &reading, &ctx(at(26, 21, 0))).await;
+        assert_eq!(agent.night_calls.load(Ordering::SeqCst), 1);
+        assert!(harness.notifier.sent.lock().unwrap().iter().all(|body| !body.contains("estimating")));
+    }
+
+    #[tokio::test]
+    async fn a_lost_inverter_battery_reading_is_estimated_and_said_in_its_own_words() {
+        let snapshot = inverter_snapshot(&[("outputActivePower", "400")], SOLAR_MODE);
+        let mut harness = Harness::new(true);
+        harness.config.battery_source = BatterySource::Inverter;
+        let reading = tick_reading(BatterySource::Inverter, &snapshot, None, &harness.config);
+        assert_eq!(reading.soc, None);
+        let agent = FakeAgent::new(vec![]);
+        let mut memory = night_memory();
+        memory.night.est_soc = Some(70.0);
+        memory.night.est_updated_at = Some(at(26, 20, 0));
+        automate(&harness.engine(&agent), &mut memory, &reading, &ctx(at(26, 22, 0))).await;
+        let sent = harness.notifier.sent.lock().unwrap().clone();
+        assert!(sent.iter().any(|body| body.contains("The inverter's battery reading is missing — estimating")), "{sent:?}");
+    }
+
+    #[tokio::test]
+    async fn bluetooth_says_the_battery_monitor_disconnected_as_before() {
+        let snapshot = inverter_snapshot(&[("outputActivePower", "400")], SOLAR_MODE);
+        let mut harness = Harness::new(true);
+        harness.config.battery_source = BatterySource::Ble;
+        let reading = tick_reading(BatterySource::Ble, &snapshot, None, &harness.config);
+        let agent = FakeAgent::new(vec![]);
+        let mut memory = night_memory();
+        memory.night.est_soc = Some(70.0);
+        memory.night.est_updated_at = Some(at(26, 20, 0));
+        automate(&harness.engine(&agent), &mut memory, &reading, &ctx(at(26, 22, 0))).await;
+        let sent = harness.notifier.sent.lock().unwrap().clone();
+        assert!(sent.iter().any(|body| body.contains("Battery monitor disconnected — estimating")), "{sent:?}");
+    }
+
+    #[test]
+    fn a_sample_records_the_battery_source() {
+        let snapshot = inverter_snapshot(&NIGHT_FIELDS, SOLAR_MODE);
+        let config = AutomationConfig::default();
+        let bms = bms_snapshot(80, -6.0);
+        assert_eq!(sample_source(BatterySource::Ble, &tick_reading(BatterySource::Ble, &snapshot, Some(&bms), &config)), "inverter+bms");
+        assert_eq!(sample_source(BatterySource::Ble, &tick_reading(BatterySource::Ble, &snapshot, None, &config)), "inverter");
+        assert_eq!(sample_source(BatterySource::Ble, &EngineReading::from_bms_only(&bms, None, &config)), "bms_only");
+        assert_eq!(sample_source(BatterySource::Inverter, &tick_reading(BatterySource::Inverter, &snapshot, None, &config)), "inverter_battery");
+        for source in [BatterySource::None, BatterySource::Unset] {
+            assert_eq!(sample_source(source, &tick_reading(source, &snapshot, None, &config)), "no_battery");
+        }
+    }
+
+    #[test]
+    fn the_notifier_is_fed_what_each_source_can_vouch_for() {
+        let snapshot = inverter_snapshot(&[("batterySOC", "18"), ("batteryVoltage", "25.2"), ("outputActivePower", "400")], SOLAR_MODE);
+        let config = AutomationConfig::default();
+        let bms = bms_snapshot(55, -7.5);
+
+        let ble = notice_reading(BatterySource::Ble, &tick_reading(BatterySource::Ble, &snapshot, Some(&bms), &config));
+        assert_eq!((ble.soc, ble.current_a), (None, None), "the BMS publishes its own");
+        let ble_without_bms = notice_reading(BatterySource::Ble, &tick_reading(BatterySource::Ble, &snapshot, None, &config));
+        assert_eq!(ble_without_bms.soc, Some(18.0));
+        assert!(ble_without_bms.current_a.is_some());
+
+        let inverter = notice_reading(BatterySource::Inverter, &tick_reading(BatterySource::Inverter, &snapshot, None, &config));
+        assert_eq!((inverter.soc, inverter.current_a), (Some(18.0), None));
+        let measured = inverter_snapshot(&[("batterySOC", "18"), ("batteryChargeCurrent", "0"), ("batteryDischargeCurrent", "6")], SOLAR_MODE);
+        let measured = notice_reading(BatterySource::Inverter, &tick_reading(BatterySource::Inverter, &measured, None, &config));
+        assert_eq!((measured.soc, measured.current_a), (Some(18.0), Some(-6.0)));
+
+        for source in [BatterySource::None, BatterySource::Unset] {
+            let none = notice_reading(source, &tick_reading(source, &snapshot, None, &config));
+            assert_eq!((none.soc, none.current_a, none.max_temp_c, none.protection), (None, None, None, None));
+        }
+    }
+
+    #[test]
+    fn an_inverter_without_current_reads_the_sky_from_the_shortfall_while_on_sbg() {
+        let dim = |estimates_draw| EngineReading {
+            battery_a: None,
+            estimates_draw,
+            pv_w: Some(100.0),
+            ..reading(70.0, SBG_MODE, 2000.0)
+        };
+        let context = ctx(at(26, 14, 0));
+        assert_eq!(sky_now(Some(SBG_MODE), &context, &dim(true)), Some(Sky::Dark));
+        assert_eq!(sky_now(Some(SBG_MODE), &context, &dim(false)), Some(Sky::Sun), "Bluetooth without its BMS stays as it was");
+        assert!(draining_on_sbg(&dim(true)));
+        assert!(!draining_on_sbg(&dim(false)));
     }
 }

@@ -34,6 +34,7 @@ pub enum Phase {
     NightVerifying,
     NightOnBattery,
     NightReserve,
+    NoBattery,
     UserHold,
     Paused,
     Blocked,

@@ -30,6 +30,8 @@ pub struct EngineReading {
     /// The inverter's max total charge current setting.
     pub max_charge_a: Option<f64>,
     pub source: &'static str,
+    pub nominal_v: f64,
+    pub estimates_draw: bool,
 }
 
 impl EngineReading {
@@ -65,7 +67,7 @@ impl EngineReading {
         let pack_v = reading.volts.filter(|volts| live && *volts > 0.0);
         let batt_v = pack_v.or_else(|| snapshot.field(&["batteryVoltage", "battery_voltage"]));
         let battery_a = reading.current_a.filter(|_| live && reading.has_current);
-        let grid = snapshot.grid_status(battery_a, pack_v);
+        let grid = snapshot.grid_status_for(battery_a, pack_v, reading.kind == ReadingKind::None);
         let rated_capacity_ah = reading.rated_ah.filter(|rated| *rated > 0.0).unwrap_or(config.capacity_ah);
 
         let Some(soc) = reading.soc.filter(|_| live) else {
@@ -84,6 +86,8 @@ impl EngineReading {
                 smart_load,
                 max_charge_a,
                 source: "inverter",
+                nominal_v: config.battery_nominal_v,
+                estimates_draw: false,
             };
         };
 
@@ -107,6 +111,8 @@ impl EngineReading {
             smart_load,
             max_charge_a,
             source,
+            nominal_v: config.battery_nominal_v,
+            estimates_draw: false,
         }
     }
 
@@ -138,6 +144,8 @@ impl EngineReading {
             smart_load: None,
             max_charge_a: None,
             source: "bms_only",
+            nominal_v: config.battery_nominal_v,
+            estimates_draw: false,
         }
     }
 

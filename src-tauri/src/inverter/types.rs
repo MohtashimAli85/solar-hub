@@ -101,6 +101,7 @@ pub struct GridInputs {
     pub ac_input_v: Option<f64>,
     pub load_w: Option<f64>,
     pub pv_w: Option<f64>,
+    pub no_battery: bool,
 }
 
 /// Whether the battery is carrying the house: discharging over the limit and,
@@ -122,6 +123,15 @@ fn battery_carries_house(inputs: &GridInputs) -> bool {
 /// carries the house once both solar and mains are gone, so that outranks a
 /// possibly stale AC reading.
 pub fn resolve_grid(inputs: GridInputs) -> (Option<bool>, GridBasis) {
+    if inputs.no_battery {
+        if let Some(voltage) = inputs.ac_input_v {
+            return (Some(voltage >= MAINS_PRESENT_VOLTS), GridBasis::AcInput);
+        }
+        return match inputs.load_w {
+            Some(load) if load > inputs.pv_w.unwrap_or(0.0) + LOAD_OVER_PV_MARGIN_W => (Some(true), GridBasis::LoadWithoutBattery),
+            _ => (None, GridBasis::Unknown),
+        };
+    }
     let solar_mode = inputs.mode == Some(SOLAR_OUTPUT_MODE);
     if solar_mode && battery_carries_house(&inputs) {
         return (Some(false), GridBasis::BatteryDrawInSolarMode);
@@ -237,6 +247,10 @@ impl InverterSnapshot {
     }
 
     pub fn grid_status(&self, bms_current_a: Option<f64>, bms_voltage: Option<f64>) -> GridStatus {
+        self.grid_status_for(bms_current_a, bms_voltage, false)
+    }
+
+    pub fn grid_status_for(&self, bms_current_a: Option<f64>, bms_voltage: Option<f64>, no_battery: bool) -> GridStatus {
         let ac_input_v = self.field(&["acInputVoltage"]);
         let (on, basis) = resolve_grid(GridInputs {
             mode: self.output_mode(),
@@ -245,6 +259,7 @@ impl InverterSnapshot {
             ac_input_v,
             load_w: self.load_watts(),
             pv_w: self.pv_watts(),
+            no_battery,
         });
         GridStatus {
             on,
@@ -445,6 +460,7 @@ mod tests {
             ac_input_v: ac,
             load_w: load,
             pv_w: pv,
+            no_battery: false,
         }
     }
 

@@ -361,6 +361,7 @@ export type AutomationPhase =
   | "night_verifying"
   | "night_on_battery"
   | "night_reserve"
+  | "no_battery"
   | "user_hold"
   | "paused"
   | "blocked";

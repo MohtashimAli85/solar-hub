@@ -295,6 +295,9 @@ async fn bluetooth_powered_off(central: &Adapter) -> bool {
 /// turns it back on, and only asks the user when that doesn't work.
 fn handle_bluetooth_off(state: BatteryState, app: AppHandle) {
     tauri::async_runtime::spawn(async move {
+        if load_household(&app).battery_source() != BatterySource::Ble {
+            return;
+        }
         if !load_saved_ble_device(&app).is_some_and(|device| device.is_set()) {
             return;
         }

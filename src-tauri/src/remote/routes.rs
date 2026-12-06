@@ -332,6 +332,7 @@ struct PhoneSetup {
     watchpower_user: String,
     watchpower_password: String,
     bms_name: Option<String>,
+    battery: crate::household::BatterySpec,
 }
 
 fn phone_setup(app: &AppHandle) -> Result<PhoneSetup, String> {
@@ -343,6 +344,7 @@ fn phone_setup(app: &AppHandle) -> Result<PhoneSetup, String> {
         bms_name: crate::storage::load_saved_ble_device(app)
             .map(|device| device.name)
             .filter(|name| !name.is_empty()),
+        battery: crate::storage::load_household(app).battery(),
     })
 }
 

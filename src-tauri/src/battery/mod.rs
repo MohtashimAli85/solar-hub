@@ -161,16 +161,25 @@ impl BatteryState {
     /// sent, and at least every 30 s so the capture time keeps moving.
     pub async fn publish_reading(&self, app: &AppHandle) {
         let reading = self.current_reading(app).await;
+        self.publish(app, reading).await;
+    }
+
+    pub async fn publish(&self, app: &AppHandle, reading: BatteryReading) {
+        if self.should_emit(&reading).await {
+            crate::events::emit(app, crate::events::BATTERY_READING, reading);
+        }
+    }
+
+    pub async fn should_emit(&self, reading: &BatteryReading) -> bool {
         let mut last = self.inner.last_emitted.lock().await;
         let unchanged = last
             .as_ref()
-            .is_some_and(|(previous, at)| previous.same_as(&reading) && at.elapsed() < READING_HEARTBEAT);
+            .is_some_and(|(previous, at)| previous.same_as(reading) && at.elapsed() < READING_HEARTBEAT);
         if unchanged {
-            return;
+            return false;
         }
         *last = Some((reading.clone(), Instant::now()));
-        drop(last);
-        crate::events::emit(app, crate::events::BATTERY_READING, reading);
+        true
     }
 
     pub async fn forget_bms_data(&self) {
@@ -178,5 +187,27 @@ impl BatteryState {
         *self.inner.latest_basic.lock().await = None;
         self.inner.latest_cells.lock().await.clear();
         *self.inner.last_frame_at.lock().await = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reading::{Freshness, ReadingKind};
+    use super::*;
+
+    fn reading(freshness: Freshness) -> BatteryReading {
+        BatteryReading { soc: Some(64.0), ..BatteryReading::empty(ReadingKind::Inverter, freshness) }
+    }
+
+    #[tokio::test]
+    async fn a_reading_is_sent_when_it_changes_and_when_it_goes_from_live_to_stale() {
+        let state = BatteryState::new();
+        let live = reading(Freshness::Live);
+        assert!(state.should_emit(&live).await, "the first reading");
+        assert!(!state.should_emit(&live).await, "the same reading again");
+        let later = BatteryReading { captured_at: Some(Utc::now()), ..live.clone() };
+        assert!(!state.should_emit(&later).await, "only the capture time moved");
+        assert!(state.should_emit(&reading(Freshness::Stale)).await, "live went stale");
+        assert!(!state.should_emit(&reading(Freshness::Stale)).await);
     }
 }
