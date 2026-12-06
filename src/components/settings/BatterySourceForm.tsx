@@ -224,6 +224,8 @@ export function BatterySourceForm({
             </Field>
             {capacityInvalid ? (
               <p className="text-sm text-destructive sm:col-span-2">Enter a number from 1 to 10,000 Ah.</p>
+            ) : capacityMissing ? (
+              <p className="text-sm text-destructive sm:col-span-2">Enter your battery's capacity</p>
             ) : null}
           </div>
         ) : null}
