@@ -77,6 +77,9 @@ impl Reading {
 pub enum Importance {
     /// Routine status, confirmations and automatic changes.
     Info,
+    /// The family needs to know every time it happens, such as the grid going
+    /// off or coming back. The rule's latch already stops repeats.
+    Change,
     /// The family must answer or switch something by hand. Its owner decides
     /// how often it repeats.
     Action,
@@ -97,7 +100,7 @@ impl Gate {
     pub fn allows(&mut self, importance: Importance, title: &str, body: &str, now: Instant) -> bool {
         match importance {
             Importance::Info => false,
-            Importance::Action => true,
+            Importance::Action | Importance::Change => true,
             Importance::Alert => {
                 self.alerts.retain(|_, at| now.duration_since(*at) < ALERT_REPEAT);
                 let key = (title.to_string(), body.to_string());
@@ -196,7 +199,7 @@ const RULES: &[Rule] = &[
     },
     Rule {
         key: "grid_off",
-        importance: Importance::Info,
+        importance: Importance::Change,
         title: "Grid off",
         fires: |reading| reading.grid_on.map(|on| !on),
         clears: |reading| reading.grid_on,
@@ -204,7 +207,7 @@ const RULES: &[Rule] = &[
     },
     Rule {
         key: "grid_back",
-        importance: Importance::Info,
+        importance: Importance::Change,
         title: "Grid back",
         fires: |reading| reading.grid_on,
         clears: |reading| reading.grid_on.map(|on| !on),
@@ -533,7 +536,32 @@ mod tests {
             let expected = matches!(rule.key, "low_soc" | "battery_hot" | "bms_protection");
             assert_eq!(rule.importance == Importance::Alert, expected, "{}", rule.key);
             assert_ne!(rule.importance, Importance::Action, "{}", rule.key);
+            assert_eq!(rule.importance == Importance::Change, matches!(rule.key, "grid_off" | "grid_back"), "{}", rule.key);
         }
+    }
+
+    #[test]
+    fn grid_changes_notify_every_time_even_the_same_afternoon() {
+        let mut gate = Gate::default();
+        let now = Instant::now();
+        for minutes in [0, 20, 40, 60] {
+            let at = now + Duration::from_secs(minutes * 60);
+            assert!(gate.allows(Importance::Change, "Grid off", "Grid input has dropped; running on battery.", at));
+            assert!(gate.allows(Importance::Change, "Grid back", "Grid input has returned.", at));
+        }
+    }
+
+    #[test]
+    fn grid_notifies_on_each_change_only_and_unknown_is_no_change() {
+        let mut latches = HashMap::new();
+        let mut titles = Vec::new();
+        for reading in [grid(true), grid(false), grid(false), Reading::default(), grid(false), grid(true), grid(true), grid(false), grid(true)] {
+            for (importance, title, _) in evaluate(&reading, &mut latches, BatterySource::None) {
+                assert_eq!(importance, Importance::Change);
+                titles.push(title);
+            }
+        }
+        assert_eq!(titles, ["Grid off", "Grid back", "Grid off", "Grid back"]);
     }
 
     #[test]
