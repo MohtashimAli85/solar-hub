@@ -449,6 +449,7 @@ interface SolarLoadsCardProps {
   geyserLevels: number[];
   onWaterDone: () => void;
   onGeyserDone: () => void;
+  onGeyserCloudy: (onNow: boolean) => void;
   onSwitchGeyser: (watts: number | null) => void;
   switchError: string | null;
   onAskAi: () => void;
@@ -538,6 +539,7 @@ export function SolarLoadsCard({
   geyserLevels,
   onWaterDone,
   onGeyserDone,
+  onGeyserCloudy,
   onSwitchGeyser,
   switchError,
   onAskAi,
@@ -595,7 +597,7 @@ export function SolarLoadsCard({
     kind: "geyser",
     icon: Flame,
     name: geyser.auto ? "Geyser · ESP32" : "Geyser",
-    badge: LOAD_PHASES[geyser.phase],
+    badge: geyser.phase === "ask" ? { label: "Asking", variant: "info" } : LOAD_PHASES[geyser.phase],
     line: geyser.note ?? "–",
     status: switchError ?? (geyser.check ? checkText(geyser.check) : undefined),
     meter:
@@ -615,11 +617,13 @@ export function SolarLoadsCard({
           }
         : undefined,
     decidedBy: decidedBy(loads.ai),
-    primary:
-      geyser.phase !== "off" && geyser.phase !== "done"
+    primary: geyser.asking_since
+      ? { label: "On now", icon: Check, run: () => onGeyserCloudy(true), busy: geyserPending }
+      : geyser.phase !== "off" && geyser.phase !== "done"
         ? { label: "Hot enough", icon: Check, run: onGeyserDone, busy: geyserPending }
         : undefined,
     extras: [
+      ...(geyser.asking_since ? [{ value: "x:not-today", label: "Not today", run: () => onGeyserCloudy(false) }] : []),
       ...(canSwitch
         ? [
             ...geyserLevels.map((watts) => ({ value: `x:on-${watts}`, label: `Switch on at ${watts} W`, run: () => onSwitchGeyser(watts) })),

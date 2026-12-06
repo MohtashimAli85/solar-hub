@@ -100,6 +100,27 @@ pub async fn mark_geyser_done(app: AppHandle, state: State<'_, AutomationState>)
     Ok(state.status().await)
 }
 
+/// The cloudy-morning answer: "On now" starts the geyser, "Not today" keeps it
+/// off for the day and is remembered across a restart.
+pub async fn apply_geyser_cloudy(app: &AppHandle, state: &AutomationState, on_now: bool) -> Result<(), String> {
+    if on_now {
+        *state.loads_answer.lock().await = Some(LoadsAnswer::GeyserOnNow);
+    } else {
+        let today = chrono::Local::now().date_naive();
+        crate::storage::save_geyser_skip_on(app, today)?;
+        *state.geyser_skip_on.lock().await = Some(today);
+    }
+    state.set_status(|status| status.loads.geyser.asking_since = None).await;
+    state.loads_touched();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn answer_geyser_cloudy(app: AppHandle, state: State<'_, AutomationState>, on_now: bool) -> Result<AutomationStatus, String> {
+    apply_geyser_cloudy(&app, &state, on_now).await?;
+    Ok(state.status().await)
+}
+
 #[tauri::command]
 pub async fn skip_scooter_today(app: AppHandle, state: State<'_, AutomationState>) -> Result<AutomationStatus, String> {
     let today = chrono::Local::now().date_naive();

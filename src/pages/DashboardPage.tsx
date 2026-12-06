@@ -86,7 +86,7 @@ export function DashboardPage({ onOpenAutomation }: { onOpenAutomation: () => vo
             water={automation.status?.water}
             loads={automation.status?.loads}
             waterPending={automation.waterDone.isPending}
-            geyserPending={automation.geyserDone.isPending}
+            geyserPending={automation.geyserDone.isPending || automation.geyserCloudy.isPending}
             scooterPending={automation.scooterRead.isPending}
             skipPending={automation.scooterSkip.isPending}
             hotplatePending={automation.hotplateFinish.isPending || automation.hotplateSkip.isPending}
@@ -95,6 +95,7 @@ export function DashboardPage({ onOpenAutomation }: { onOpenAutomation: () => vo
             geyserLevels={geyserLevels(automation.config)}
             onWaterDone={() => automation.waterDone.mutate()}
             onGeyserDone={() => automation.geyserDone.mutate()}
+            onGeyserCloudy={(onNow) => automation.geyserCloudy.mutate(onNow)}
             onSwitchGeyser={(watts) => automation.geyserSwitch.mutate(watts)}
             switchError={automation.geyserSwitch.error ? String(automation.geyserSwitch.error) : null}
             onAskAi={() => automation.checkNow.mutate()}

@@ -100,6 +100,8 @@ impl Default for AutomationStatus {
 pub struct SavedDays {
     pub water_done_on: Option<NaiveDate>,
     pub geyser_done_on: Option<NaiveDate>,
+    pub geyser_skip_on: Option<NaiveDate>,
+    pub geyser_asks: Option<loads::GeyserAsks>,
     pub ev_skip_on: Option<NaiveDate>,
     pub hotplate_on: Option<NaiveDate>,
     pub hotplate_skip_on: Option<NaiveDate>,
@@ -118,6 +120,9 @@ pub struct AutomationState {
     pub refresh_forecast: Arc<AtomicBool>,
     pub water_done_on: Arc<Mutex<Option<NaiveDate>>>,
     pub geyser_done_on: Arc<Mutex<Option<NaiveDate>>>,
+    /// The day the family said "Not today" to the geyser.
+    pub geyser_skip_on: Arc<Mutex<Option<NaiveDate>>>,
+    pub geyser_asks: Arc<Mutex<Option<loads::GeyserAsks>>>,
     pub ev_skip_on: Arc<Mutex<Option<NaiveDate>>>,
     /// The last day the family cooked on the hotplate.
     pub hotplate_on: Arc<Mutex<Option<NaiveDate>>>,
@@ -158,6 +163,8 @@ impl AutomationState {
             refresh_forecast: Arc::new(AtomicBool::new(false)),
             water_done_on: Arc::new(Mutex::new(days.water_done_on)),
             geyser_done_on: Arc::new(Mutex::new(days.geyser_done_on)),
+            geyser_skip_on: Arc::new(Mutex::new(days.geyser_skip_on)),
+            geyser_asks: Arc::new(Mutex::new(days.geyser_asks)),
             ev_skip_on: Arc::new(Mutex::new(days.ev_skip_on)),
             hotplate_on: Arc::new(Mutex::new(days.hotplate_on)),
             hotplate_skip_on: Arc::new(Mutex::new(days.hotplate_skip_on)),
@@ -206,6 +213,14 @@ impl AutomationState {
 
     pub async fn geyser_done_on(&self) -> Option<NaiveDate> {
         *self.geyser_done_on.lock().await
+    }
+
+    pub async fn geyser_skip_on(&self) -> Option<NaiveDate> {
+        *self.geyser_skip_on.lock().await
+    }
+
+    pub async fn geyser_asks(&self) -> Option<loads::GeyserAsks> {
+        *self.geyser_asks.lock().await
     }
 
     pub async fn ev_skip_on(&self) -> Option<NaiveDate> {

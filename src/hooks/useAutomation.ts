@@ -2,6 +2,7 @@ import { listen, type UnlistenFn } from "@/lib/transport";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import {
+  answerGeyserCloudy,
   answerLoadsQuestion,
   hotplateDone,
   editLoad,
@@ -129,6 +130,10 @@ export function useAutomation({ withInsights = false, decisionLimit = 0, enabled
     mutationFn: switchGeyser,
     onSettled: () => queryClient.invalidateQueries({ queryKey: STATUS_KEY }),
   });
+  const geyserCloudy = useMutation({
+    mutationFn: answerGeyserCloudy,
+    onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
+  });
   const scooterSkip = useMutation({
     mutationFn: skipScooterToday,
     onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
@@ -173,6 +178,7 @@ export function useAutomation({ withInsights = false, decisionLimit = 0, enabled
     openFolder,
     waterDone,
     geyserDone,
+    geyserCloudy,
     geyserSwitch,
     scooterRead,
     scooterSkip,

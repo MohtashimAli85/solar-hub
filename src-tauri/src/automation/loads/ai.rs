@@ -137,6 +137,9 @@ pub struct Checker {
     /// What the app's own plan takes from the grid for the required loads.
     app_grid_wh: Option<f64>,
     geyser_off: bool,
+    /// The geyser's own run today when the app's fixed rule has it on: not the
+    /// AI's to plan, but the battery checks count it.
+    geyser_fixed: Option<Slot>,
 }
 
 pub(super) fn load_name(kind: LoadKind) -> &'static str {
@@ -397,6 +400,7 @@ impl Checker {
             slots.push(Slot { kind, start, end: end.min(rule.until.max(start)), watts: run.watts, partial: false, topped_up: false });
         }
 
+        slots.extend(self.geyser_fixed.clone());
         for (kind, rule) in &self.rules {
             let running = running.iter().any(|(listed, _, _)| listed == kind);
             if let (Some(why), false, false) = (&rule.required, running, slots.iter().any(|slot| slot.kind == *kind)) {
@@ -492,6 +496,7 @@ pub(super) struct Facts<'a> {
     pub app_grid_wh: Option<f64>,
     /// The ESP32 left the geyser's elements off and nothing was pressed or heard since.
     pub geyser_off: bool,
+    pub geyser_fixed: Option<Slot>,
 }
 
 pub(super) fn checker(facts: &Facts) -> Checker {
@@ -523,7 +528,7 @@ pub(super) fn checker(facts: &Facts) -> Checker {
     rules.insert(
         LoadKind::Geyser,
         Rule {
-            topped_up: false,
+            topped_up: facts.geyser_fixed.is_some(),
             required: None,
             allowed: geyser_allowed,
             levels: Levels::Exact(geyser_levels(config)),
@@ -597,6 +602,7 @@ pub(super) fn checker(facts: &Facts) -> Checker {
         water_run: Duration::minutes(config.water_run_minutes as i64),
         app_grid_wh: facts.app_grid_wh,
         geyser_off: facts.geyser_off,
+        geyser_fixed: facts.geyser_fixed.clone(),
     }
 }
 
@@ -697,7 +703,7 @@ pub(super) fn ai_input(facts: &Facts) -> LoadsAiInput {
             _ => String::new(),
         };
         format!(
-            "Storage water heater with two elements: runs at exactly {} W ({:.0} = both). {:.1} kWh delivered so far today. The app switches it itself by fixed rules (on the sun when the day is sunny, after the battery is full when it isn't, otherwise at night before morning), so never put it in the plan; only say whether it is running.{state}{}",
+            "Storage water heater with two elements: runs at exactly {} W ({:.0} = both). {:.1} kWh delivered so far today. The app switches it itself by fixed rules, so never put it in the plan; only say whether it is running. By day, once the sun gives it 800 W on a half-hour average it goes on at 800 W whatever the source, and only steps up while the sun left today still refills the battery; a drain never takes the 800 W level off (the grid covers what the battery can't refill). On a cloudy morning it asks the family at 9:30, 10:30 and 11:30 and goes on at 12 PM unless they say Not today. If the water still isn't hot by evening it heats on the grid at night. Not today means no heating that day at all.{state}{}",
             geyser_levels(config).iter().rev().map(|w| format!("{w:.0}")).collect::<Vec<_>>().join(", "),
             config.geyser_low_watts + config.geyser_high_watts,
             memory.geyser_delivered_wh / 1000.0,

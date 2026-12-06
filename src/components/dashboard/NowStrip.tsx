@@ -65,10 +65,11 @@ export function NowToasts() {
     <NowStrip
       loads={automation.status?.loads}
       water={automation.status?.water}
-      pending={automation.loadEdit.isPending || automation.questionAnswer.isPending}
+      pending={automation.loadEdit.isPending || automation.questionAnswer.isPending || automation.geyserCloudy.isPending}
       position={position}
       onEdit={(edit) => automation.loadEdit.mutate(edit)}
       onAnswer={(yes) => automation.questionAnswer.mutate(yes)}
+      onGeyserCloudy={(onNow) => automation.geyserCloudy.mutate(onNow)}
     />
   );
 }
@@ -85,6 +86,7 @@ export function NowStrip({
   position,
   onEdit,
   onAnswer,
+  onGeyserCloudy,
 }: {
   loads: LoadsStatus | undefined;
   water: WaterStatus | undefined;
@@ -92,6 +94,7 @@ export function NowStrip({
   position: ToastPosition;
   onEdit: (edit: LoadEdit) => void;
   onAnswer: (yes: boolean) => void;
+  onGeyserCloudy: (onNow: boolean) => void;
 }) {
   const [closed, setClosed] = useState<string[]>([]);
   if (!loads) return null;
@@ -104,6 +107,17 @@ export function NowStrip({
       actions: [
         { label: "Yes", primary: true, run: () => onAnswer(true) },
         { label: "No", run: () => onAnswer(false) },
+      ],
+    });
+  }
+  if (loads.geyser.asking_since) {
+    items.push({
+      key: "geyser-cloudy",
+      icon: Flame,
+      text: "Cloudy today: do you need the geyser?",
+      actions: [
+        { label: "On now", primary: true, run: () => onGeyserCloudy(true) },
+        { label: "Not today", run: () => onGeyserCloudy(false) },
       ],
     });
   }
