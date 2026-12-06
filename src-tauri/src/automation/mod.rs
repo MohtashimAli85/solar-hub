@@ -135,6 +135,9 @@ pub struct AutomationState {
     /// the old state is dropped instead of making them wait for it.
     pub loads_changed: Arc<Notify>,
     pub loads_generation: Arc<std::sync::atomic::AtomicU64>,
+    /// Bumped when the battery source changes; the loop drops its estimated
+    /// SOC and night memory when it sees a new number.
+    pub battery_source_generation: Arc<std::sync::atomic::AtomicU64>,
     /// A mode write that errored, and when: the inverter may still have taken
     /// it, so seeing that mode next isn't the family taking over.
     pub failed_mode_write: Arc<std::sync::Mutex<Option<(u32, std::time::Instant)>>>,
@@ -169,6 +172,7 @@ impl AutomationState {
             geyser_request: Arc::new(Mutex::new(None)),
             loads_changed: Arc::new(Notify::new()),
             loads_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            battery_source_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             failed_mode_write: Arc::new(std::sync::Mutex::new(None)),
         }
     }
@@ -193,6 +197,15 @@ impl AutomationState {
         self.loads_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.loads_changed.notify_waiters();
         self.wake.notify_one();
+    }
+
+    pub fn battery_source_changed(&self) {
+        self.battery_source_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.wake.notify_one();
+    }
+
+    pub fn battery_source_generation(&self) -> u64 {
+        self.battery_source_generation.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub async fn set_status(&self, update: impl FnOnce(&mut AutomationStatus)) {

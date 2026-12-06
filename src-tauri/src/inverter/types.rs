@@ -179,6 +179,18 @@ impl InverterSnapshot {
         None
     }
 
+    /// Every field whose name looks battery-related, with its value, so the
+    /// real Solar of Things field names can be read off a live snapshot.
+    pub fn battery_like_fields(&self) -> Vec<(String, String)> {
+        let mut found: Vec<(String, String)> =
+            self.fields.iter().filter(|(key, _)| battery_like(key)).map(|(key, raw)| (key.clone(), describe_field(raw))).collect();
+        for (index, group) in self.groups.iter().enumerate() {
+            collect_battery_like(group, &format!("groups[{index}]"), &mut found);
+        }
+        found.sort();
+        found
+    }
+
     pub fn flow_watts(flow: &Option<Value>) -> Option<f64> {
         let flow = flow.as_ref()?;
         let (raw_value, unit) = match flow.get("value") {
@@ -240,6 +252,51 @@ impl InverterSnapshot {
             voltage: ac_input_v,
             power_w: Self::flow_watts(&self.grid_flow).or_else(|| self.field(&["gridPower"])),
         }
+    }
+}
+
+const BATTERY_KEY_HINTS: [&str; 5] = ["batt", "soc", "charg", "capacity", "bms"];
+const DESCRIBED_VALUE_CHARS: usize = 80;
+
+fn battery_like(key: &str) -> bool {
+    let key = key.to_lowercase();
+    BATTERY_KEY_HINTS.iter().any(|hint| key.contains(hint))
+}
+
+fn describe_field(raw: &Value) -> String {
+    let item = raw.as_array().and_then(|array| array.last()).unwrap_or(raw);
+    let text = match item.get("value") {
+        Some(value) => {
+            let value = value.as_str().map_or_else(|| value.to_string(), str::to_string);
+            match item.get("unit").and_then(Value::as_str).filter(|unit| !unit.is_empty()) {
+                Some(unit) => format!("{value} {unit}"),
+                None => value,
+            }
+        }
+        None => item.as_str().map_or_else(|| item.to_string(), str::to_string),
+    };
+    text.chars().take(DESCRIBED_VALUE_CHARS).collect()
+}
+
+fn collect_battery_like(value: &Value, path: &str, found: &mut Vec<(String, String)>) {
+    match value {
+        Value::Object(map) => {
+            for (key, inner) in map {
+                let here = format!("{path}.{key}");
+                if battery_like(key) {
+                    found.push((here.clone(), describe_field(inner)));
+                }
+                if inner.is_object() || inner.is_array() {
+                    collect_battery_like(inner, &here, found);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for (index, inner) in items.iter().enumerate() {
+                collect_battery_like(inner, &format!("{path}[{index}]"), found);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -321,6 +378,34 @@ mod tests {
         assert_eq!(snapshot.field(&["batterySOC"]), Some(80.0));
         assert_eq!(snapshot.field(&["batteryDischargeCurrent"]), Some(20.0));
         assert_eq!(snapshot.field(&["batteryCapacity"]), Some(100.0));
+    }
+
+    #[test]
+    fn battery_like_fields_lists_names_and_values_from_a_snapshot() {
+        let mut snapshot = snapshot_with(80.0, 20.0, 100.0, 0);
+        snapshot.fields.insert("batteryVoltage".into(), json!({"value": 25.9, "unit": "V"}));
+        snapshot.fields.insert("batteryChargeCurrent".into(), json!([{"value": "3.5", "unit": "A"}]));
+        snapshot.fields.insert("pvInputPower".into(), json!({"value": "900"}));
+        snapshot.fields.insert("acInputVoltage".into(), json!({"value": "230"}));
+        snapshot.groups = vec![json!({ "name": "Battery", "attrs": [{ "batteryPower": {"value": "120", "unit": "W"} }] })];
+        let found = snapshot.battery_like_fields();
+        let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "batteryCapacity",
+                "batteryChargeCurrent",
+                "batteryDischargeCurrent",
+                "batterySOC",
+                "batteryVoltage",
+                "groups[0].attrs[0].batteryPower"
+            ]
+        );
+        let value = |name: &str| found.iter().find(|(key, _)| key == name).unwrap().1.clone();
+        assert_eq!(value("batteryVoltage"), "25.9 V");
+        assert_eq!(value("batteryChargeCurrent"), "3.5 A");
+        assert_eq!(value("batterySOC"), "80");
+        assert_eq!(value("groups[0].attrs[0].batteryPower"), "120 W");
     }
 
     #[test]

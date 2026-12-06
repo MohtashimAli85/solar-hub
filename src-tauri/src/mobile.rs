@@ -125,6 +125,14 @@ pub async fn import_mac_setup(
         if !known {
             save_saved_ble_device(&app, &SavedBleDevice { id: String::new(), name })?;
         }
+        crate::storage::update_household(&app, |household| {
+            let mut battery = household.battery();
+            if battery.source == crate::automation::config::BatterySource::Unset {
+                battery.source = crate::automation::config::BatterySource::Ble;
+                household.set_battery(battery);
+            }
+            Ok(())
+        })?;
     }
     Ok(())
 }

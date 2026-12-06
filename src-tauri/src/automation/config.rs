@@ -1,6 +1,42 @@
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 
+pub const DEFAULT_NOMINAL_V: f64 = 25.6;
+pub const CAPACITY_AH_RANGE: (f64, f64) = (1.0, 10_000.0);
+pub const NOMINAL_V_RANGE: (f64, f64) = (5.0, 120.0);
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BatterySource {
+    #[default]
+    Unset,
+    Ble,
+    Inverter,
+    None,
+}
+
+impl BatterySource {
+    pub fn reads_battery(self) -> bool {
+        matches!(self, BatterySource::Ble | BatterySource::Inverter)
+    }
+}
+
+pub fn clamp_capacity_ah(value: f64) -> f64 {
+    if value.is_finite() { value.clamp(CAPACITY_AH_RANGE.0, CAPACITY_AH_RANGE.1) } else { 100.0 }
+}
+
+pub fn clamp_nominal_v(value: f64) -> f64 {
+    if value.is_finite() { value.clamp(NOMINAL_V_RANGE.0, NOMINAL_V_RANGE.1) } else { DEFAULT_NOMINAL_V }
+}
+
+fn saved_before_sources() -> BatterySource {
+    BatterySource::Ble
+}
+
+fn default_nominal_v() -> f64 {
+    DEFAULT_NOMINAL_V
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AutomationConfig {
@@ -9,6 +45,10 @@ pub struct AutomationConfig {
     pub check_interval_minutes: u64,
     pub min_soc_percent: f64,
     pub capacity_ah: f64,
+    #[serde(default = "saved_before_sources")]
+    pub battery_source: BatterySource,
+    #[serde(default = "default_nominal_v")]
+    pub battery_nominal_v: f64,
     pub sunrise_buffer_hours: f64,
     pub night_start_hour: u32,
     pub pv_array_watts: f64,
@@ -91,6 +131,8 @@ impl Default for AutomationConfig {
             check_interval_minutes: 15,
             min_soc_percent: 20.0,
             capacity_ah: 100.0,
+            battery_source: BatterySource::Unset,
+            battery_nominal_v: DEFAULT_NOMINAL_V,
             sunrise_buffer_hours: 1.0,
             night_start_hour: 21,
             pv_array_watts: 0.0,
@@ -148,7 +190,8 @@ impl AutomationConfig {
     pub fn clamp_for_ui(&mut self) {
         self.check_interval_minutes = self.check_interval_minutes.clamp(1, 240);
         self.min_soc_percent = self.min_soc_percent.clamp(0.0, 100.0);
-        self.capacity_ah = self.capacity_ah.clamp(1.0, 10_000.0);
+        self.capacity_ah = clamp_capacity_ah(self.capacity_ah);
+        self.battery_nominal_v = clamp_nominal_v(self.battery_nominal_v);
         self.sunrise_buffer_hours = self.sunrise_buffer_hours.clamp(0.0, 6.0);
         self.night_start_hour = self.night_start_hour.clamp(17, 23);
         self.pv_array_watts = self.pv_array_watts.clamp(0.0, 100_000.0);
@@ -221,6 +264,45 @@ mod tests {
         assert_eq!(config.check_interval_minutes, 10);
         assert!(config.dry_run, "dry_run defaults true even from a legacy save");
         assert_eq!(config.night_start_hour, 21);
+    }
+
+    #[test]
+    fn a_fresh_config_has_no_battery_source_but_a_saved_one_without_it_is_bluetooth() {
+        assert_eq!(AutomationConfig::default().battery_source, BatterySource::Unset);
+        assert_eq!(AutomationConfig::default().battery_nominal_v, 25.6);
+        let legacy: AutomationConfig = serde_json::from_value(serde_json::json!({ "enabled": true, "capacity_ah": 120.0 })).unwrap();
+        assert_eq!(legacy.battery_source, BatterySource::Ble);
+        assert_eq!(legacy.battery_nominal_v, 25.6);
+        let empty: AutomationConfig = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(empty.battery_source, BatterySource::Ble);
+    }
+
+    #[test]
+    fn battery_source_uses_the_contract_names() {
+        for (source, name) in [
+            (BatterySource::Unset, "unset"),
+            (BatterySource::Ble, "ble"),
+            (BatterySource::Inverter, "inverter"),
+            (BatterySource::None, "none"),
+        ] {
+            assert_eq!(serde_json::to_value(source).unwrap(), name);
+            assert_eq!(serde_json::from_value::<BatterySource>(serde_json::json!(name)).unwrap(), source);
+        }
+    }
+
+    #[test]
+    fn clamp_bounds_the_battery_values() {
+        let mut config = AutomationConfig { capacity_ah: 0.0, battery_nominal_v: 900.0, ..AutomationConfig::default() };
+        config.clamp_for_ui();
+        assert_eq!((config.capacity_ah, config.battery_nominal_v), (1.0, 120.0));
+        config.capacity_ah = 99_999.0;
+        config.battery_nominal_v = 0.5;
+        config.clamp_for_ui();
+        assert_eq!((config.capacity_ah, config.battery_nominal_v), (10_000.0, 5.0));
+        config.capacity_ah = f64::NAN;
+        config.battery_nominal_v = f64::INFINITY;
+        config.clamp_for_ui();
+        assert_eq!((config.capacity_ah, config.battery_nominal_v), (100.0, 25.6));
     }
 
     #[test]

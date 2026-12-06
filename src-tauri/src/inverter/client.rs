@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,9 @@ use super::types::{
     DeviceDetails, EnergyFlowData, SolarDevice, StationLocation, InverterSettings, InverterSnapshot, charger_mode_name, output_mode_name,
 };
 use super::InverterError;
+
+static BATTERY_FIELDS_LOGGED: AtomicBool = AtomicBool::new(false);
+pub const BATTERY_FIELDS_LOG_TARGET: &str = "battery_fields";
 
 const API_BASE: &str = "https://solar.siseli.com";
 const DEVICE_LIST_ENDPOINT: &str = "/apis/device/list";
@@ -411,6 +415,9 @@ impl SolarClient {
             grid: None,
         };
         snapshot.grid = Some(snapshot.grid_status(None, None));
+        if !BATTERY_FIELDS_LOGGED.swap(true, Ordering::Relaxed) {
+            log_battery_fields(&snapshot);
+        }
         Ok(snapshot)
     }
 
@@ -829,6 +836,18 @@ impl SolarClient {
             nox_emission_reduction: number("noxEmissionReduction"),
         })
     }
+}
+
+fn log_battery_fields(snapshot: &InverterSnapshot) {
+    let fields = snapshot.battery_like_fields();
+    let listing: Vec<String> = fields.iter().map(|(name, value)| format!("{name}={value}")).collect();
+    tracing::debug!(
+        target: BATTERY_FIELDS_LOG_TARGET,
+        "Solar of Things battery-like fields ({} of {}): {}",
+        fields.len(),
+        snapshot.fields.len(),
+        listing.join(", ")
+    );
 }
 
 fn ensure_code_ok(data: &Value) -> Result<(), InverterError> {

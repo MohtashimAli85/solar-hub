@@ -30,6 +30,8 @@ pub async fn get_inverter_snapshot(
     };
     snapshot.grid = Some(snapshot.grid_status(bms.as_ref().map(|b| b.current), bms.as_ref().map(|b| b.voltage)));
     events::emit(&app, events::INVERTER_SNAPSHOT, &snapshot);
+    battery.record_inverter_snapshot(&snapshot, None).await;
+    battery.publish_reading(&app).await;
     Ok(snapshot)
 }
 

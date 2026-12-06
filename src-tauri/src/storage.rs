@@ -363,7 +363,8 @@ fn load_household_unlocked(app: &AppHandle) -> Household {
         .and_then(|store| store.get(APPLIANCES_KEY))
         .and_then(|value| serde_json::from_value(value).ok())
         .unwrap_or_default();
-    let household = Household::seed(&config, &appliances, existing);
+    let has_saved_ble_device = load_saved_ble_device(app).is_some_and(|device| device.is_set());
+    let household = Household::seed_with_saved_battery(config, &appliances, existing, has_saved_ble_device);
     if let Err(error) = write_household(app, &household) {
         tracing::warn!("could not save the first device list: {error}");
     }

@@ -1,4 +1,5 @@
 pub const BATTERY_SNAPSHOT: &str = "battery://snapshot";
+pub const BATTERY_READING: &str = "battery://reading";
 pub const BATTERY_CONNECTION: &str = "battery://connection";
 pub const INVERTER_SNAPSHOT: &str = "inverter://snapshot";
 pub const AUTOMATION_STATUS: &str = "automation://status";
