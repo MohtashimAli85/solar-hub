@@ -199,6 +199,7 @@ pub fn run() {
         .setup(|app| {
             storage::init_keychain_service(&app.config().identifier);
             let handle = start_logging(app);
+            automation::agent::locate_agent(handle.path().resource_dir().ok());
             let client = solar_client(&handle);
 
             let inverter = InverterState::new(client.clone());

@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -529,8 +530,26 @@ fn model_keys() -> Result<Vec<(&'static str, String)>, AgentError> {
     Ok(keys)
 }
 
-fn agent_dir() -> PathBuf {
+static AGENT_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+fn source_agent_dir() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../agent"))
+}
+
+fn bundled_agent_dir(resource_dir: Option<&Path>) -> Option<PathBuf> {
+    let dir = resource_dir?.join("agent");
+    (dir.join("lib.js").is_file() && dir.join("node_modules").is_dir()).then_some(dir)
+}
+
+pub fn locate_agent(resource_dir: Option<PathBuf>) {
+    let bundled = if tauri::is_dev() { None } else { bundled_agent_dir(resource_dir.as_deref()) };
+    let dir = bundled.unwrap_or_else(source_agent_dir);
+    tracing::info!("agent folder: {}", dir.display());
+    let _ = AGENT_DIR.set(dir);
+}
+
+fn agent_dir() -> PathBuf {
+    AGENT_DIR.get().cloned().unwrap_or_else(source_agent_dir)
 }
 
 async fn run_script<I, O>(script: &str, input: &I, keys: &[(&str, String)], node_path: &str) -> Result<O, AgentError>
@@ -601,6 +620,18 @@ async fn run_once(script: &str, payload: &[u8], keys: &[(&str, String)], node_pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_agent_is_used_only_when_complete() {
+        let root = std::env::temp_dir().join(format!("solar-hub-agent-test-{}", std::process::id()));
+        let agent = root.join("agent");
+        std::fs::create_dir_all(agent.join("node_modules")).unwrap();
+        assert_eq!(bundled_agent_dir(Some(&root)), None);
+        std::fs::write(agent.join("lib.js"), "").unwrap();
+        assert_eq!(bundled_agent_dir(Some(&root)), Some(agent.clone()));
+        assert_eq!(bundled_agent_dir(None), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn failures_are_named_by_their_cause() {
