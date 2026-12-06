@@ -9,11 +9,10 @@ use tokio::process::Command;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const RETRY_DELAY: Duration = Duration::from_secs(20);
-const NODE_CANDIDATES: &[&str] = &["node", "/opt/homebrew/bin/node", "/usr/local/bin/node"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
-    #[error("node was not found on PATH or in the usual homebrew locations")]
+    #[error("Node.js wasn't found: install it from nodejs.org, or set its location in Settings")]
     NodeNotFound,
     #[error("agent script failed: {0}")]
     ScriptFailed(String),
@@ -450,37 +449,44 @@ pub trait AgentRunner: Send + Sync {
     fn run_loads(&self, input: LoadsAiInput) -> BoxFuture<'_, Result<LoadsDecision, AgentError>>;
 }
 
-pub struct NodeAgent;
-
-impl NodeAgent {
-    pub fn new() -> Self {
-        Self
-    }
+pub struct NodeAgent {
+    app: tauri::AppHandle,
 }
 
-impl Default for NodeAgent {
-    fn default() -> Self {
-        Self::new()
+impl NodeAgent {
+    pub fn new(app: tauri::AppHandle) -> Self {
+        Self { app }
+    }
+
+    fn node_path(&self) -> String {
+        crate::storage::load_app_settings(&self.app).node_path
     }
 }
 
 impl AgentRunner for NodeAgent {
     fn run_sun(&self, input: SunInput) -> BoxFuture<'_, Result<SunInfo, AgentError>> {
-        Box::pin(async move { run_script("sun.js", &input, &[]).await })
+        Box::pin(async move {
+            let node_path = self.node_path();
+            if super::node::find_node(&node_path).is_none() {
+                return super::sun::sun_info_now(input.latitude, input.longitude)
+                    .ok_or_else(|| AgentError::ScriptFailed("the sun doesn't rise or set at this location today".into()));
+            }
+            run_script("sun.js", &input, &[], &node_path).await
+        })
     }
 
     fn run_night(&self, input: NightInput) -> BoxFuture<'_, Result<NightPlan, AgentError>> {
         Box::pin(async move {
-            run_script("night.js", &input, &model_keys()?).await
+            run_script("night.js", &input, &model_keys()?, &self.node_path()).await
         })
     }
 
     fn run_day(&self, input: DayInput) -> BoxFuture<'_, Result<DayDecision, AgentError>> {
-        Box::pin(async move { run_script("day.js", &input, &model_keys()?).await })
+        Box::pin(async move { run_script("day.js", &input, &model_keys()?, &self.node_path()).await })
     }
 
     fn run_loads(&self, input: LoadsAiInput) -> BoxFuture<'_, Result<LoadsDecision, AgentError>> {
-        Box::pin(async move { run_script("loads.js", &input, &model_keys()?).await })
+        Box::pin(async move { run_script("loads.js", &input, &model_keys()?, &self.node_path()).await })
     }
 }
 
@@ -490,6 +496,16 @@ const MODEL_KEYS: [(&str, &str, fn() -> Result<Option<String>, String>); 2] = [
     ("GROQ_API_KEY", "Groq", crate::storage::get_groq_api_key),
     ("GEMINI_API_KEY", "Gemini", crate::storage::get_gemini_api_key),
 ];
+
+pub const NODE_MISSING: &str = "The AI needs Node.js, which wasn't found. Install it from nodejs.org.";
+
+/// Why the AI can't run yet: Node.js is missing, or a required key is.
+pub fn unavailable_reason(node_path: &str) -> Option<String> {
+    if super::node::find_node(node_path).is_none() {
+        return Some(NODE_MISSING.into());
+    }
+    missing_key_reason()
+}
 
 /// Why automation can't run yet, if a required key is missing.
 pub fn missing_key_reason() -> Option<String> {
@@ -518,7 +534,7 @@ fn agent_dir() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../agent"))
 }
 
-async fn run_script<I, O>(script: &str, input: &I, keys: &[(&str, String)]) -> Result<O, AgentError>
+async fn run_script<I, O>(script: &str, input: &I, keys: &[(&str, String)], node_path: &str) -> Result<O, AgentError>
 where
     I: Serialize,
     O: DeserializeOwned,
@@ -529,7 +545,7 @@ where
         if attempt > 1 {
             tokio::time::sleep(RETRY_DELAY).await;
         }
-        match run_once(script, &payload, keys).await {
+        match run_once(script, &payload, keys, node_path).await {
             Ok(bytes) => return Ok(serde_json::from_slice(&bytes)?),
             Err(error) => {
                 tracing::warn!("{script} attempt {attempt}/2 failed: {error}");
@@ -543,50 +559,44 @@ where
     Err(last_error)
 }
 
-async fn run_once(script: &str, payload: &[u8], keys: &[(&str, String)]) -> Result<Vec<u8>, AgentError> {
-    let mut last_error = AgentError::NodeNotFound;
-    for node in NODE_CANDIDATES {
-        let mut command = Command::new(node);
-        command
-            .current_dir(agent_dir())
-            .arg(script)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .envs(keys.iter().map(|(name, value)| (*name, value.as_str())));
+async fn run_once(script: &str, payload: &[u8], keys: &[(&str, String)], node_path: &str) -> Result<Vec<u8>, AgentError> {
+    let node = super::node::find_node(node_path).ok_or(AgentError::NodeNotFound)?;
+    let mut command = Command::new(node);
+    command
+        .current_dir(agent_dir())
+        .arg(script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .envs(keys.iter().map(|(name, value)| (*name, value.as_str())));
 
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(error) => {
-                last_error = AgentError::Io(error);
-                continue;
-            }
-        };
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(payload).await;
+    let mut child = command.spawn().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            AgentError::NodeNotFound
+        } else {
+            AgentError::Io(error)
         }
+    })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(payload).await;
+    }
 
-        let output = match tokio::time::timeout(TIMEOUT, child.wait_with_output()).await {
-            Ok(result) => result?,
-            Err(_) => return Err(AgentError::Timeout),
-        };
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        if !stderr.trim().is_empty() {
-            tracing::debug!("{script} stderr: {stderr}");
-        }
-        for line in stderr.lines().filter(|line| line.contains(" failed after ") || line.starts_with("Got a response from ")) {
-            tracing::info!("{script}: {}", line.chars().take(300).collect::<String>());
-        }
-        if !output.status.success() {
-            return Err(AgentError::ScriptFailed(classify_failure(&stderr).into()));
-        }
-        return Ok(output.stdout);
+    let output = match tokio::time::timeout(TIMEOUT, child.wait_with_output()).await {
+        Ok(result) => result?,
+        Err(_) => return Err(AgentError::Timeout),
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if !stderr.trim().is_empty() {
+        tracing::debug!("{script} stderr: {stderr}");
     }
-    if matches!(last_error, AgentError::Io(ref error) if error.kind() == std::io::ErrorKind::NotFound) {
-        return Err(AgentError::NodeNotFound);
+    for line in stderr.lines().filter(|line| line.contains(" failed after ") || line.starts_with("Got a response from ")) {
+        tracing::info!("{script}: {}", line.chars().take(300).collect::<String>());
     }
-    Err(last_error)
+    if !output.status.success() {
+        return Err(AgentError::ScriptFailed(classify_failure(&stderr).into()));
+    }
+    Ok(output.stdout)
 }
 
 #[cfg(test)]

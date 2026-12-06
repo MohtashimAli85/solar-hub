@@ -3015,7 +3015,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         out: Vec::new(),
     };
 
-    let remote = config.geyser_auto_control && input.remote_ready;
+    let remote = config.geyser_enabled && config.geyser_auto_control && input.remote_ready;
     let auto = remote && memory.geyser.failed_on != Some(today);
     let watching = watch_geyser(&mut memory.geyser, geyser_running.as_ref(), input, sunset);
     let reheat_from = geyser_until - Duration::hours(GEYSER_REHEAT_HOURS_BEFORE_END);
@@ -3172,7 +3172,8 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         sun.full && !sun.explained && geyser_levels(config).into_iter().any(|level| level <= sun.spare + GEYSER_LEND_W)
     });
     if let (Some(sun), Some(load)) = (sun_wasted, input.load_w) {
-        let free_to_ask = (!hot || reheat_open)
+        let free_to_ask = config.hotplate_enabled
+            && (!hot || reheat_open)
             && geyser_running.is_none()
             && water_running.is_none()
             && memory.hotplate.running.is_none()
@@ -3621,7 +3622,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
     if drain_started || memory.geyser.watch.as_ref().is_some_and(|watch| watch.ended_at == Some(now) && !watch.announced) {
         memory.ai.next_at = Some(now);
     }
-    if input.ai_available && daytime && memory.ai.due(now, input.load_w, &ai_state) {
+    if input.ai_available && daytime && config.any_load_planned() && memory.ai.due(now, input.load_w, &ai_state) {
         let app_plan = plan(&sun, &needs_for(ev_charge, ev_need, ev_required, geyser_level));
         let required_kinds: Vec<LoadKind> = [(LoadKind::Geyser, geyser_required.is_some()), (LoadKind::Ev, ev_required)]
             .into_iter()
@@ -3654,7 +3655,8 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
     }
     result.hotplate_cooked = daytime && memory.hotplate.running.as_ref().is_some_and(|run| run.counts(now)) && !cooked_today;
     result.ev_checked = checked_at.is_some() && input.ev_checked_on != Some(today);
-    let check_failed = config.ev_daily_check
+    let check_failed = config.ev_enabled
+        && config.ev_daily_check
         && !checked
         && !input.ev_reader_busy
         && memory.ev.check.attempts >= EV_CHECK_ATTEMPTS
@@ -6667,7 +6669,7 @@ mod tests {
 
     #[test]
     fn beside_the_hotplate_the_geyser_runs_at_800_and_goes_off_above_3300_w() {
-        let config = AutomationConfig { geyser_auto_control: true, geyser_esp32_host: "geyser".into(), ..config() };
+        let config = AutomationConfig { geyser_auto_control: true, geyser_esp32_host: "geyser".into(), hotplate_enabled: true, ..config() };
         let sun = sunny(800.0);
         let mut memory = running_app();
         step(&mut memory, &auto_input(at(12, 40), 1100.0, &sun, &config));
@@ -6944,7 +6946,7 @@ mod tests {
 
     #[test]
     fn spare_sun_held_off_by_an_unplaced_load_asks_and_a_no_lets_the_geyser_on() {
-        let config = AutomationConfig { geyser_auto_control: true, geyser_esp32_host: "geyser".into(), ..config() };
+        let config = AutomationConfig { geyser_auto_control: true, geyser_esp32_host: "geyser".into(), hotplate_enabled: true, ..config() };
         let sun = sunny(800.0);
         let mut memory = running_app();
         let first = step(&mut memory, &auto_input(at(12, 40), 850.0, &sun, &config));
@@ -6962,7 +6964,7 @@ mod tests {
 
     #[test]
     fn the_motor_stopping_beside_the_esp32_geyser_isnt_taken_as_hot_water() {
-        let config = AutomationConfig { geyser_auto_control: true, geyser_esp32_host: "geyser".into(), ..config() };
+        let config = AutomationConfig { geyser_auto_control: true, geyser_esp32_host: "geyser".into(), hotplate_enabled: true, ..config() };
         let sun = sunny(800.0);
         let mut memory = running_app();
         step(&mut memory, &auto_input(at(13, 22), 830.0, &sun, &config));

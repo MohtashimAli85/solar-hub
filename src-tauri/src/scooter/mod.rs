@@ -93,6 +93,9 @@ impl ScooterState {
 
     /// Serialized by an internal op lock; stores latest / last_error.
     pub async fn read(&self, name: &str, mac: Option<&str>, power_cycle: bool) -> Result<ScooterReading, String> {
+        if name.trim().is_empty() {
+            return Err("Enter the scooter's Bluetooth name in its settings first".into());
+        }
         let _op = self.inner.op_lock.lock().await;
         self.inner.busy.store(true, Ordering::SeqCst);
         let _busy = BusyGuard(&self.inner.busy);

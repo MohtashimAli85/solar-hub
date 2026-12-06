@@ -463,6 +463,9 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
                         {saved?.has_groq_api_key || saved?.has_gemini_api_key ? "AI key saved" : "No AI key yet. The automation needs one."}
                       </SummaryRow>
                       <SummaryRow done={false}>The automation is off until you turn it on in the Automation tab.</SummaryRow>
+                      <SummaryRow done={false}>
+                        The geyser, scooter, hotplate and water motor start off. Add them later on the Devices tab.
+                      </SummaryRow>
                     </>
                   )}
                 </ul>

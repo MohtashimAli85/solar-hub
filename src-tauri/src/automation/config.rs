@@ -38,7 +38,7 @@ fn default_nominal_v() -> f64 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
+#[serde(default = "AutomationConfig::default")]
 pub struct AutomationConfig {
     pub enabled: bool,
     pub dry_run: bool,
@@ -118,6 +118,29 @@ pub struct AutomationConfig {
 }
 
 impl AutomationConfig {
+    /// What a first run starts with: no household device is planned until it is set up.
+    pub fn fresh() -> Self {
+        Self {
+            geyser_enabled: false,
+            water_reminder_enabled: false,
+            hotplate_enabled: false,
+            ev_enabled: false,
+            ev_ble_name: String::new(),
+            ..Self::default()
+        }
+    }
+
+    pub fn from_saved(saved: Option<serde_json::Value>) -> Self {
+        match saved {
+            Some(value) => serde_json::from_value(value).unwrap_or_default(),
+            None => Self::fresh(),
+        }
+    }
+
+    pub fn any_load_planned(&self) -> bool {
+        self.water_reminder_enabled || self.geyser_enabled || self.ev_enabled || self.hotplate_enabled
+    }
+
     pub fn geyser_planned_on(&self, date: NaiveDate) -> bool {
         self.geyser_enabled && (!self.geyser_winter_only || matches!(date.month(), 11 | 12 | 1 | 2))
     }
@@ -175,7 +198,7 @@ impl Default for AutomationConfig {
             ev_battery_kwh: 2.16,
             ev_charger_watts: 600.0,
             ev_daily_use_pct: 25.0,
-            ev_ble_name: "YD64071540".into(),
+            ev_ble_name: String::new(),
             ev_ble_mac: String::new(),
             ev_power_cycle_reads: false,
             ev_daily_check: true,
@@ -275,6 +298,61 @@ mod tests {
         assert_eq!(legacy.battery_nominal_v, 25.6);
         let empty: AutomationConfig = serde_json::from_value(serde_json::json!({})).unwrap();
         assert_eq!(empty.battery_source, BatterySource::Ble);
+    }
+
+    const DEVICE_FLAGS: [&str; 4] = ["geyser_enabled", "water_reminder_enabled", "ev_enabled", "hotplate_enabled"];
+
+    fn flags(config: &AutomationConfig) -> [bool; 4] {
+        [config.geyser_enabled, config.water_reminder_enabled, config.ev_enabled, config.hotplate_enabled]
+    }
+
+    #[test]
+    fn a_fresh_install_starts_with_every_household_device_off_and_unnamed() {
+        let config = AutomationConfig::from_saved(None);
+        assert_eq!(flags(&config), [false; 4]);
+        assert!(!config.any_load_planned());
+        assert!(config.geyser_esp32_host.is_empty() && !config.geyser_auto_control);
+        assert!(config.ev_ble_name.is_empty() && config.ev_ble_mac.is_empty());
+        assert!(!config.enabled && config.dry_run);
+    }
+
+    #[test]
+    fn a_saved_file_missing_a_device_flag_keeps_it_on() {
+        for missing in DEVICE_FLAGS {
+            let mut saved = serde_json::to_value(AutomationConfig::default()).unwrap();
+            saved.as_object_mut().unwrap().remove(missing);
+            let config = AutomationConfig::from_saved(Some(saved));
+            assert_eq!(flags(&config), [true; 4], "{missing} missing from a saved file means on");
+        }
+        let nearly_empty = AutomationConfig::from_saved(Some(serde_json::json!({ "enabled": true })));
+        assert_eq!(flags(&nearly_empty), [true; 4]);
+    }
+
+    #[test]
+    fn a_saved_file_keeps_every_value_it_has() {
+        let owners = AutomationConfig {
+            enabled: true,
+            dry_run: false,
+            geyser_enabled: true,
+            geyser_esp32_host: "192.168.1.100".into(),
+            geyser_auto_control: true,
+            hotplate_enabled: false,
+            ev_enabled: true,
+            ev_ble_name: "SCOOTER-1".into(),
+            water_reminder_enabled: false,
+            battery_source: BatterySource::Inverter,
+            ..AutomationConfig::default()
+        };
+        let saved = serde_json::to_value(&owners).unwrap();
+        assert_eq!(AutomationConfig::from_saved(Some(saved.clone())), owners);
+        let again = serde_json::to_value(AutomationConfig::from_saved(Some(saved.clone()))).unwrap();
+        assert_eq!(again, saved);
+    }
+
+    #[test]
+    fn an_unreadable_saved_file_is_not_treated_as_a_fresh_install() {
+        let config = AutomationConfig::from_saved(Some(serde_json::json!("garbage")));
+        assert_eq!(flags(&config), [true; 4]);
     }
 
     #[test]

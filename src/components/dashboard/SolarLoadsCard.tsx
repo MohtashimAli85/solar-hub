@@ -695,7 +695,13 @@ export function SolarLoadsCard({
     ],
   };
 
-  const items = [waterItem, geyserItem, hotplateItem, scooterItem];
+  const switchedOn: Record<LoadItem["kind"], boolean> = {
+    water: config?.water_reminder_enabled ?? true,
+    geyser: config?.geyser_enabled ?? true,
+    hotplate: config?.hotplate_enabled ?? true,
+    ev: config?.ev_enabled ?? true,
+  };
+  const items = [waterItem, geyserItem, hotplateItem, scooterItem].filter((item) => switchedOn[item.kind]);
 
   return (
     <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
@@ -705,41 +711,49 @@ export function SolarLoadsCard({
         </h3>
         {header ? <span className="text-xs tabular-nums text-muted-foreground">{header}</span> : null}
       </div>
-      <ul className="divide-y divide-border border-y border-border">
-        {items.map((item) => (
-          <Fragment key={item.kind}>
-            <LoadRowView
-              item={item}
-              menu={
-                <MoreMenu
+      {items.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          Nothing to plan yet. Add a geyser, water motor, scooter or hotplate in Devices.
+        </p>
+      ) : (
+        <>
+          <ul className="divide-y divide-border border-y border-border">
+            {items.map((item) => (
+              <Fragment key={item.kind}>
+                <LoadRowView
                   item={item}
-                  value={currentValue(item.kind, loads, water, geyserLevels)}
-                  options={stateOptions(item.kind, geyserLevels)}
-                  pending={editPending}
-                  onEdit={onEdit}
+                  menu={
+                    <MoreMenu
+                      item={item}
+                      value={currentValue(item.kind, loads, water, geyserLevels)}
+                      options={stateOptions(item.kind, geyserLevels)}
+                      pending={editPending}
+                      onEdit={onEdit}
+                    />
+                  }
                 />
-              }
-            />
-            {item.kind === "geyser" && canSwitch ? (
-              <li className="pb-2.5">
-                <GeyserRemotePanel />
-              </li>
-            ) : null}
-            {item.kind === "geyser" && heatTimeOpen ? (
-              <li className="pb-2.5">
-                <GeyserHeatTime
-                  litres={config?.geyser_tank_litres ?? 50}
-                  levels={geyserLevels}
-                  runningW={geyser.running_w}
-                  onClose={() => setHeatTimeOpen(false)}
-                />
-              </li>
-            ) : null}
-          </Fragment>
-        ))}
-        <OtherLoadsRow loads={loads} onName={onNameLoad} pending={namePending} error={nameError} />
-      </ul>
-      <AiLine ai={loads.ai} onAsk={onAskAi} asking={askingAi} />
+                {item.kind === "geyser" && canSwitch ? (
+                  <li className="pb-2.5">
+                    <GeyserRemotePanel />
+                  </li>
+                ) : null}
+                {item.kind === "geyser" && heatTimeOpen ? (
+                  <li className="pb-2.5">
+                    <GeyserHeatTime
+                      litres={config?.geyser_tank_litres ?? 50}
+                      levels={geyserLevels}
+                      runningW={geyser.running_w}
+                      onClose={() => setHeatTimeOpen(false)}
+                    />
+                  </li>
+                ) : null}
+              </Fragment>
+            ))}
+            <OtherLoadsRow loads={loads} onName={onNameLoad} pending={namePending} error={nameError} />
+          </ul>
+          <AiLine ai={loads.ai} onAsk={onAskAi} asking={askingAi} />
+        </>
+      )}
     </section>
   );
 }

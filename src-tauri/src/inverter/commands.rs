@@ -211,6 +211,8 @@ pub struct SolarSettingsInput {
     pub gemini_api_key: Option<String>,
     #[serde(default)]
     pub groq_api_key: Option<String>,
+    #[serde(default)]
+    pub node_path: Option<String>,
 }
 
 /// Secrets live in the OS keychain and are never returned; the UI only learns
@@ -267,6 +269,7 @@ pub async fn update_solar_settings(
     state: State<'_, InverterState>,
     input: SolarSettingsInput,
 ) -> Result<AppSettings, String> {
+    let saved = load_app_settings(&app);
     let settings = AppSettings {
         user_id: input.user_id.trim().to_string(),
         station_id: input.station_id.trim().to_string(),
@@ -275,7 +278,8 @@ pub async fn update_solar_settings(
         time_zone: input.time_zone.trim().to_string(),
         latitude: input.latitude,
         longitude: input.longitude,
-        ..load_app_settings(&app)
+        node_path: input.node_path.map_or_else(|| saved.node_path.clone(), |path| path.trim().to_string()),
+        ..saved
     };
     save_app_settings(&app, &settings)?;
     save_secret(input.password, save_solar_password)?;

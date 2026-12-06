@@ -1,5 +1,4 @@
 import { AlertCircle, Copy, Plus } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { SectionTitle, Skeleton } from "@/components/automation/shared";
 import { GeyserSettings, HotplateSettings, ScooterSettings, type SettingsProps } from "@/components/automation/LoadsSettings";
@@ -11,7 +10,6 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { useAutomation } from "@/hooks/useAutomation";
 import { useHousehold } from "@/hooks/useHousehold";
-import { getSavedBmsDevice } from "@/lib/tauri";
 import type { DeviceKind, HouseholdDevice } from "@/lib/types";
 
 type LoadKind = Extract<DeviceKind, "geyser" | "water_motor" | "scooter" | "hotplate">;
@@ -26,7 +24,6 @@ const LOADS: { kind: LoadKind; label: string; form: (props: SettingsProps) => Re
 export function DevicesPage() {
   const automation = useAutomation();
   const { household, add, update, remove, copyFromProduction } = useHousehold();
-  const savedBms = useQuery({ queryKey: ["battery", "saved-device"], queryFn: getSavedBmsDevice });
   const config = automation.config;
   const devices = household.data?.devices;
   const busy = add.isPending || update.isPending || remove.isPending || copyFromProduction.isPending;
@@ -83,11 +80,17 @@ export function DevicesPage() {
 
           <section className="space-y-3">
             <SectionTitle eyebrow="System" title="Inverter and battery" />
-            <SystemSettings {...formProps(config)} batteryName={savedBms.data?.name || null} />
+            <SystemSettings {...formProps(config)} />
           </section>
 
           <section className="space-y-3">
             <SectionTitle eyebrow="Loads" title="What the app plans on the sun" />
+            {missing.length === LOADS.length ? (
+              <p className="text-sm text-muted-foreground">
+                Nothing is switched on yet. Add what you have, then fill in what it needs, like the geyser's ESP32 address or the
+                scooter's Bluetooth name.
+              </p>
+            ) : null}
             {LOADS.map(({ kind, form }) => {
               const device = find(kind);
               return device ? <div key={kind}>{form({ ...formProps(config), actions: controls(device) })}</div> : null;

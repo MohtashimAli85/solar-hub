@@ -169,7 +169,7 @@ macro_rules! spec {
 
         impl Default for $name {
             fn default() -> Self {
-                Self::from_config(&AutomationConfig::default())
+                Self::from_config(&AutomationConfig::fresh())
             }
         }
     };
@@ -459,7 +459,7 @@ impl Household {
                 id: kind.id().into(),
                 name: if name.is_empty() { kind.name().into() } else { name.into() },
                 enabled: true,
-                spec: kind.spec_from(&AutomationConfig::default()),
+                spec: kind.spec_from(&AutomationConfig::fresh()),
             }
         };
         self.devices.push(device.clone());
@@ -567,6 +567,70 @@ mod tests {
         assert!(!config.geyser_enabled && !config.water_reminder_enabled && !config.ev_enabled && !config.hotplate_enabled);
     }
 
+    fn planned(config: &AutomationConfig) -> [bool; 4] {
+        [config.geyser_enabled, config.water_reminder_enabled, config.ev_enabled, config.hotplate_enabled]
+    }
+
+    #[test]
+    fn a_fresh_install_plans_nothing_until_each_device_is_added() {
+        let fresh = AutomationConfig::from_saved(None);
+        let mut household = Household::seed_with_saved_battery(fresh.clone(), &[], false, false);
+        assert_eq!(planned(&household.apply(fresh.clone())), [false; 4]);
+        assert!(!household.has_loads());
+
+        household.add(DeviceKind::Geyser, "", None).unwrap();
+        let config = household.apply(fresh.clone());
+        assert_eq!(planned(&config), [true, false, false, false]);
+        assert!(config.geyser_esp32_host.is_empty() && !config.geyser_auto_control);
+
+        household.add(DeviceKind::Scooter, "", None).unwrap();
+        household.add(DeviceKind::Hotplate, "", None).unwrap();
+        household.add(DeviceKind::WaterMotor, "", None).unwrap();
+        let config = household.apply(fresh);
+        assert_eq!(planned(&config), [true; 4]);
+        assert!(config.ev_ble_name.is_empty(), "a new scooter has no Bluetooth name until it is set up");
+    }
+
+    #[test]
+    fn switching_a_new_device_off_keeps_it_unplanned() {
+        let fresh = AutomationConfig::from_saved(None);
+        let mut household = Household::seed(&fresh, &[], false);
+        let mut hotplate = household.add(DeviceKind::Hotplate, "", None).unwrap();
+        hotplate.enabled = false;
+        household.update(&hotplate).unwrap();
+        assert!(!household.apply(fresh).hotplate_enabled);
+    }
+
+    #[test]
+    fn an_existing_install_keeps_its_devices_and_their_settings() {
+        let saved = serde_json::json!({
+            "enabled": true,
+            "dry_run": false,
+            "geyser_enabled": true,
+            "geyser_esp32_host": "192.168.1.100",
+            "geyser_auto_control": true,
+            "hotplate_enabled": true,
+            "water_reminder_enabled": true,
+            "ev_enabled": true,
+            "ev_ble_name": "SCOOTER-1",
+        });
+        let config = AutomationConfig::from_saved(Some(saved));
+        let household = Household::seed_with_saved_battery(config.clone(), &[], true, true);
+        assert_eq!(household.devices.len(), 6);
+        assert!(household.devices.iter().all(|device| device.enabled));
+        assert_eq!(household.apply(config.clone()), config);
+        let applied = household.apply(AutomationConfig::from_saved(None));
+        assert_eq!((applied.ev_ble_name.as_str(), applied.geyser_esp32_host.as_str()), ("SCOOTER-1", "192.168.1.100"));
+        assert_eq!(planned(&applied), [true; 4]);
+    }
+
+    #[test]
+    fn an_existing_install_whose_file_predates_the_flags_still_plans_everything() {
+        let config = AutomationConfig::from_saved(Some(serde_json::json!({ "enabled": true, "capacity_ah": 100.0 })));
+        let household = Household::seed(&config, &[], true);
+        assert_eq!(planned(&household.apply(config)), [true; 4]);
+    }
+
     #[test]
     fn form_edits_are_absorbed_into_existing_devices_only() {
         let mut household = Household::seed(&house_config(), &[], true);
@@ -620,6 +684,10 @@ mod tests {
         let household = Household::seed(&config, &appliances, true);
         assert_eq!(household.apply(config.clone()), config);
         assert_eq!(household.appliances(), appliances);
+        let written = serde_json::to_value(&config).unwrap();
+        for (key, value) in saved["config"].as_object().unwrap() {
+            assert_eq!(&written[key], value, "{key} changed when read and written back");
+        }
     }
 
     #[test]

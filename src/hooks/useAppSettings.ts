@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getSolarSettings, updateSolarSettings } from "@/lib/tauri";
 import type { AppSettings, SolarSettingsInput } from "@/lib/types";
+import { computerTimeZone } from "@/lib/timeZone";
 import { SOURCES_KEY } from "./useSources";
 
 export const APP_SETTINGS_KEY = ["app-settings"] as const;
 
-export const DEFAULT_TIME_ZONE = "Asia/Karachi";
+export const DEFAULT_TIME_ZONE = computerTimeZone();
 
 export function useAppSettings() {
   const queryClient = useQueryClient();

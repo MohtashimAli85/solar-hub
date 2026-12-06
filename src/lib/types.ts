@@ -540,6 +540,7 @@ export interface AppSettings {
   saved_ble_device_name: string;
   latitude: number | null;
   longitude: number | null;
+  node_path: string;
   has_gemini_api_key: boolean;
   has_groq_api_key: boolean;
 }
@@ -573,6 +574,7 @@ export interface SolarSettingsInput {
   longitude?: number | null;
   gemini_api_key?: string;
   groq_api_key?: string;
+  node_path?: string;
 }
 
 export interface SolarDevice {

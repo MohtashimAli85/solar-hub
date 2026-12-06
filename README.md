@@ -5,8 +5,8 @@ and battery are doing right now, and uses Gemini to decide when the house
 should run on battery (SBG) and when it should be in Solar mode, day and night.
 
 Built with Tauri 2 (Rust) + React 19 + TypeScript. The inverter is read from
-its cloud (Solar of Things / siseli), and the battery is read directly from its
-JBD BMS over Bluetooth. Inverters on a **WatchPower** account can be added too;
+its cloud (Solar of Things / siseli), and the battery is read from a JBD BMS over
+Bluetooth, from the inverter, or left out. Inverters on a **WatchPower** account can be added too;
 they are read-only and get their own dashboard (see
 [Sources and devices](#sources-and-devices)).
 
@@ -18,8 +18,8 @@ they are read-only and get their own dashboard (see
 | **Battery** | Pack health, cell voltages and balance, temperatures, protection flags and short trend charts from the BMS. |
 | **Inverter** | Live power flows (solar in, house load, grid), output source, device summary, advanced charger/cutoff settings and every raw field from the cloud. |
 | **Automation** | Tonight's plan and battery projection, the day rule, the household routine it has learned, the weather outlook, recent outages, a log of every decision and why, the CSV records folder, and the automation's own settings (night start, floors, smart load, oven boost). |
-| **Devices** | Everything in the house the app knows about: the inverter and battery (size, PV array, capacity), the loads it plans (geyser and its ESP32 remote, water motor, scooter, hotplate) and other appliances (kettle, iron…). Add, edit, switch off or remove each one. |
-| **Settings** | Four sections. **Inverter**: the Solar of Things account and the WatchPower login. **Site**: the location, for every user. **Automation**: the Groq and Gemini API keys (both needed; Groq is tried first). **App**: phone access. A WatchPower-only user sees just Inverter and Site. |
+| **Devices** | Everything in the house the app knows about: the inverter (size, PV array), the loads it plans (geyser and its ESP32 remote, water motor, scooter, hotplate) and other appliances (kettle, iron…). Add, edit, switch off or remove each one. |
+| **Settings** | Four sections. **Inverter**: the Solar of Things account and the WatchPower login. **Site**: the location and time zone, for every user. **Battery**: where the battery's data comes from. **Automation**: the Groq and Gemini API keys (both needed; Groq is tried first) and, if the app can't find it, where Node.js is. **App**: phone access. A WatchPower-only user sees just Inverter and Site. |
 
 The **Device** picker at the top of every page switches between the home
 inverter (all the tabs above) and any WatchPower inverter (Dashboard and
@@ -33,7 +33,7 @@ battery temperature, BMS protection and every automation switch.
 - macOS
 - [pnpm](https://pnpm.io)
 - Rust (stable) and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for macOS
-- Node.js 20 or newer (the automation agent in `agent/` runs on Node)
+- Node.js 20 or newer (the AI runs on it). The app looks for it on your PATH, then in the usual Homebrew, nvm and Volta places. If it can't find it, the AI is off, and you can enter its location under **Settings → Automation**.
 - A [Groq API key](https://console.groq.com/keys) and a [Gemini API key](https://aistudio.google.com/) for automation
 
 ## Getting started
@@ -47,19 +47,24 @@ pnpm tauri build    # build a release .app / .dmg
 Then, in the app:
 
 1. **Setup** → a new install opens on a short setup. Pick **Solar of
-   Things** or **WatchPower**, sign in (Solar of Things: user ID, password,
-   station and device ID; WatchPower: username and password, then
+   Things** or **WatchPower**, sign in (Solar of Things: user ID and password,
+   then pick your inverter; WatchPower: username and password, then
    **Connect**), then add your **location** and your **panel size** (the total
-   watts of all panels). Solar of Things also asks for the Groq and Gemini API
-   keys. Location and panel size can be skipped and added later. The passwords
+   watts of all panels). Solar of Things also asks where the **battery** data
+   comes from, then for the Groq and Gemini API keys. Location and panel size
+   can be skipped and added later. The time zone starts as your computer's. The passwords
    and API keys go into the system's password store (Keychain on a Mac), never
    onto disk. All of it can be changed later in **Settings** (inverter logins,
-   location, AI keys); the panel size is on the **Devices** tab for Solar of
-   Things and on the inverter's dashboard for WatchPower.
-2. **Battery** → scan for the BMS and connect. The app reconnects to it
-   automatically afterwards.
-3. **Devices** → check the inverter and battery sizes, and add the loads you
-   have (geyser, water motor, scooter, hotplate) and any other appliances.
+   location, battery, AI keys); the panel size is on the **Devices** tab for
+   Solar of Things and on the inverter's dashboard for WatchPower.
+2. **Settings → Battery** (if you skipped it in setup) → pick Bluetooth BMS,
+   the inverter, or no battery. For Bluetooth, scan and connect; the app
+   reconnects to it automatically afterwards and reads the capacity from the
+   BMS. For the inverter, enter the capacity and voltage.
+3. **Devices** → check the inverter size, and add the loads you have (geyser,
+   water motor, scooter, hotplate) and any other appliances. They all start
+   off: nothing is planned, asked or shown for one until you add it, and for the
+   geyser's ESP32 address and the scooter's Bluetooth name you enter your own.
 4. **Automation** → turn it on. It starts in **dry run**, so it only says what
    it *would* do.
 5. *(Optional)* **Settings → WatchPower** → enter the WatchPower app's
@@ -112,7 +117,7 @@ read actions, so it never changes an inverter setting. Things to know:
 
 The **Devices** tab is the one list of what's in the house. It's saved in
 `household.json` in the app's data folder, and the automation reads every
-household fact from it (inverter size, PV array, battery capacity, each load's
+household fact from it (inverter size, PV array, each load's
 power, hours and rules, the ESP32 address, the scooter's Bluetooth name).
 
 - **Add** a geyser, water motor, scooter or hotplate (one of each for now), or
@@ -395,7 +400,7 @@ own, that's the thermostat: the water is hot, and the card says how many kWh
 it took. When the charger drops out above about 80%, the scooter is full.
 
 **The scooter's %.** The app reads it over Bluetooth from the scooter
-(`YD64071540`, after the pairing handshake in `src-tauri/src/scooter/`). The
+(by the Bluetooth name set on the Devices tab, after the pairing handshake in `src-tauri/src/scooter/`). The
 scooter only updates its % while switched on, so a normal read gives the % it
 held when it was last switched off, and while the charger runs the app
 estimates it at about 25% an hour. With **Read a live % while charging** on,

@@ -32,6 +32,8 @@ pub struct AppSettings {
     pub latitude: Option<f64>,
     #[serde(default)]
     pub longitude: Option<f64>,
+    #[serde(default)]
+    pub node_path: String,
     #[serde(skip)]
     pub has_gemini_api_key: bool,
     #[serde(skip)]
@@ -232,11 +234,7 @@ pub fn save_saved_ble_device(app: &AppHandle, device: &SavedBleDevice) -> Result
 }
 
 pub fn load_automation_config(app: &AppHandle) -> AutomationConfig {
-    app.store(AUTOMATION_STORE)
-        .ok()
-        .and_then(|store| store.get("config"))
-        .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default()
+    AutomationConfig::from_saved(app.store(AUTOMATION_STORE).ok().and_then(|store| store.get("config")))
 }
 
 pub fn save_automation_config(app: &AppHandle, config: &AutomationConfig) -> Result<(), String> {
@@ -383,7 +381,7 @@ fn load_household_unlocked(app: &AppHandle) -> Household {
     let automation = app.store(AUTOMATION_STORE).ok();
     let saved_config = automation.as_ref().and_then(|store| store.get("config"));
     let existing = saved_config.is_some();
-    let config: AutomationConfig = saved_config.and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default();
+    let config = AutomationConfig::from_saved(saved_config);
     let appliances: Vec<crate::automation::loads::Appliance> = automation
         .and_then(|store| store.get(APPLIANCES_KEY))
         .and_then(|value| serde_json::from_value(value).ok())

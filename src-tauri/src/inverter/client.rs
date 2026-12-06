@@ -73,8 +73,12 @@ pub struct SolarCredentials {
 
 impl SolarCredentials {
     pub fn time_zone_or_default(&self) -> String {
+        self.time_zone_or(crate::computer::time_zone())
+    }
+
+    pub fn time_zone_or(&self, fallback: Tz) -> String {
         if self.time_zone.is_empty() {
-            "Asia/Karachi".to_string()
+            fallback.name().to_string()
         } else {
             self.time_zone.clone()
         }
@@ -129,7 +133,7 @@ impl SolarClient {
             .await
             .time_zone_or_default()
             .parse()
-            .unwrap_or(chrono_tz::Asia::Karachi)
+            .unwrap_or_else(|_| crate::computer::time_zone())
     }
 
     pub fn is_configured(&self) -> bool {
@@ -143,7 +147,7 @@ impl SolarClient {
             .credentials
             .try_lock()
             .map(|credentials| credentials.time_zone_or_default())
-            .unwrap_or_else(|_| "Asia/Karachi".to_string());
+            .unwrap_or_else(|_| crate::computer::time_zone().name().to_string());
         let tz: Tz = tz_name
             .parse()
             .map_err(|_| InverterError::TimeZone("unknown time zone".into()))?;
@@ -1174,6 +1178,15 @@ mod tests {
             .with_timezone(&Utc);
         let formatted = client.solar_time(instant).unwrap();
         assert!(formatted.starts_with("2026-09-23T05:00:00+05:00"));
+    }
+
+    #[test]
+    fn an_empty_time_zone_follows_the_computer_and_a_saved_one_stays() {
+        let fresh = SolarCredentials::default();
+        assert_eq!(fresh.time_zone_or(chrono_tz::Europe::Berlin), "Europe/Berlin");
+        let saved = SolarCredentials { time_zone: "Asia/Karachi".into(), ..Default::default() };
+        assert_eq!(saved.time_zone_or(chrono_tz::Europe::Berlin), "Asia/Karachi");
+        assert_eq!(fresh.time_zone_or_default(), crate::computer::time_zone().name());
     }
 
     #[test]

@@ -162,44 +162,6 @@ impl EngineReading {
     }
 }
 
-pub struct BatteryTelemetry {
-    pub soc: f64,
-    pub discharge_a: f64,
-    pub usable_capacity_ah: f64,
-    pub source: &'static str,
-}
-
-pub fn resolve_telemetry(
-    bms: Option<&BatterySnapshot>,
-    snapshot: &InverterSnapshot,
-    config: &AutomationConfig,
-) -> Option<BatteryTelemetry> {
-    if let Some(bms) = bms {
-        let discharge_a = if bms.current < 0.0 { -bms.current } else { 0.0 };
-        let usable_capacity_ah =
-            (bms.remaining_capacity - bms.rated_capacity * config.min_soc_percent / 100.0).max(0.0);
-        return Some(BatteryTelemetry {
-            soc: bms.soc as f64,
-            discharge_a,
-            usable_capacity_ah,
-            source: "bms",
-        });
-    }
-
-    let soc = snapshot.field(&["batterySOC"])?;
-    // No BMS connected means no real current reading — the inverter has no
-    // current sensor of its own on the battery side of the wiring.
-    let discharge_a = 0.0;
-    let capacity_ah = snapshot.field(&["batteryCapacity"]).unwrap_or(config.capacity_ah);
-    let usable_capacity_ah = ((soc - config.min_soc_percent) * capacity_ah / 100.0).max(0.0);
-    Some(BatteryTelemetry {
-        soc,
-        discharge_a,
-        usable_capacity_ah,
-        source: "inverter",
-    })
-}
-
 pub fn estimate_discharge_a(load_w: Option<f64>, pv_w: Option<f64>, batt_v: Option<f64>) -> Option<f64> {
     let load = load_w?;
     let voltage = batt_v.filter(|voltage| *voltage > 0.0)?;
@@ -418,37 +380,6 @@ mod tests {
             energy_flow_stale: false,
             grid: None,
         }
-    }
-
-    #[test]
-    fn resolver_prefers_connected_bms() {
-        let config = AutomationConfig {
-            min_soc_percent: 15.0,
-            ..AutomationConfig::default()
-        };
-        let bms = bms_with(77, -18.5, 77.0, 100.0);
-        let telemetry = resolve_telemetry(Some(&bms), &empty_snapshot(), &config).unwrap();
-        assert_eq!(telemetry.source, "bms");
-        assert_eq!(telemetry.soc, 77.0);
-        assert!((telemetry.discharge_a - 18.5).abs() < 1e-9);
-        assert!((telemetry.usable_capacity_ah - (77.0 - 15.0)).abs() < 1e-9);
-    }
-
-    #[test]
-    fn resolver_returns_none_without_any_soc() {
-        let config = AutomationConfig::default();
-        assert!(resolve_telemetry(None, &empty_snapshot(), &config).is_none());
-    }
-
-    #[test]
-    fn resolver_never_reads_current_from_the_inverter() {
-        let mut fields = serde_json::Map::new();
-        fields.insert("batterySOC".into(), serde_json::json!({"value": "80"}));
-        fields.insert("batteryDischargeCurrent".into(), serde_json::json!({"value": "20"}));
-        let snapshot = InverterSnapshot { fields, ..empty_snapshot() };
-        let telemetry = resolve_telemetry(None, &snapshot, &AutomationConfig::default()).unwrap();
-        assert_eq!(telemetry.source, "inverter");
-        assert_eq!(telemetry.discharge_a, 0.0, "no current sensor between battery and inverter");
     }
 
     #[test]

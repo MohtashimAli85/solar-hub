@@ -158,7 +158,7 @@ pub fn spawn(
     app: AppHandle,
 ) {
     tauri::async_runtime::spawn(async move {
-        let agent = agent::NodeAgent::new();
+        let agent = agent::NodeAgent::new(app.clone());
         let mut memory = EngineMemory::default();
         loop {
             let config = state.config().await;
@@ -880,7 +880,7 @@ async fn tick(
         Ok(sun) => sun,
         Err(error) if config.enabled => {
             let reason = match error {
-                AgentError::NodeNotFound => "Node was not found — check your PATH".to_string(),
+                AgentError::NodeNotFound => agent::NODE_MISSING.to_string(),
                 other => format!("Could not read sun times: {other}"),
             };
             return enter_blocked(state, services.notifier, memory, &reason).await;
@@ -924,7 +924,7 @@ async fn tick(
 
     let sleep_for = if !config.enabled {
         idle(&engine, memory).await
-    } else if let Some(reason) = agent::missing_key_reason().filter(|_| config.battery_source.reads_battery()) {
+    } else if let Some(reason) = agent::unavailable_reason(&settings.node_path).filter(|_| config.battery_source.reads_battery()) {
         enter_blocked(state, services.notifier, memory, &reason).await
     } else {
         memory.blocked_notified = None;
@@ -1151,7 +1151,7 @@ async fn loads_reminder(
             ev_checked_on,
             answer,
             edits: &edits,
-            ai_available: agent::missing_key_reason().is_none() && !no_battery,
+            ai_available: agent::unavailable_reason(&crate::storage::load_app_settings(services.app).node_path).is_none() && !no_battery,
             recent: &ctx.samples[recent_from..],
             ev_reading,
             ev_reader_busy,
@@ -1302,7 +1302,7 @@ fn press_check(source: BatterySource, night: bool, dry_run: bool, mode: Option<u
 /// ESP32's receiver, or a press on the ESP32's web page. The app's own presses
 /// show up here too, which is harmless: they count as recent already.
 async fn geyser_heard(config: &AutomationConfig, now: NaiveDateTime) -> Option<(NaiveDateTime, Option<Button>)> {
-    if config.dry_run || !config.geyser_auto_control || config.geyser_esp32_host.is_empty() {
+    if !geyser_remote_wanted(config) {
         return None;
     }
     let status = GeyserRemote::new(&config.geyser_esp32_host).status().await.ok()?;
@@ -1349,6 +1349,10 @@ fn ask_family(state: &AutomationState, services: &Services<'_>, ask: &loads::Ask
             state.loads_touched();
         });
     });
+}
+
+fn geyser_remote_wanted(config: &AutomationConfig) -> bool {
+    config.geyser_enabled && !config.dry_run && config.geyser_auto_control && !config.geyser_esp32_host.is_empty()
 }
 
 async fn geyser_remote_ready(memory: &mut EngineMemory, config: &AutomationConfig) -> bool {
