@@ -418,13 +418,10 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
         {step === "ai" ? (
           <StepCard
             title="AI keys for the automation"
-            description="The automation asks an AI to check its plans. The dashboard works without these; you can add them later in Settings."
+            description="The automation asks an AI to check its plans. The Gemini key is needed for the AI to run."
           >
             <AiKeysForm submitLabel="Continue" onSaved={() => setStep("done")}>
               <BackButton onClick={() => setStep("battery")} />
-              <Button variant="ghost" onClick={() => setStep("done")}>
-                Skip
-              </Button>
             </AiKeysForm>
           </StepCard>
         ) : null}

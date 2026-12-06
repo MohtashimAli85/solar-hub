@@ -345,7 +345,7 @@ An answer that fails goes back to the AI once with the exact problems. If the
 second answer fails too, the app's own plan (below) runs until the next ask, and
 the card says so. When the AI can't tell two loads apart (the geyser at 1200 W
 or the hotplate), it asks a yes/no question on the card and in a notification;
-the answer goes into what it's told next time. Without a Groq or Gemini key the
+the answer goes into what it's told next time. If the AI can't answer, the
 app's own plan runs as before.
 
 | Load | Power | Rule |

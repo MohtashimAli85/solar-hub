@@ -308,6 +308,7 @@ export function AiKeysForm({ submitLabel = "Save", onSaved, children, showExtraK
   const [gemini, setGemini] = useState("");
   const [nodeDraft, setNodeDraft] = useState<string | null>(null);
   const showNode = showExtraKeys && isDesktop;
+  const hasGemini = Boolean(gemini.trim()) || Boolean(settings?.has_gemini_api_key);
 
   const submit = async () => {
     const node_path = showNode && nodeDraft !== null ? nodeDraft : undefined;
@@ -337,12 +338,12 @@ export function AiKeysForm({ submitLabel = "Save", onSaved, children, showExtraK
             onChange={(event) => setGroq(event.target.value)}
           />
         </Field>
-        <Field id="gemini-key" label="Gemini API key" help="Optional. Used when Groq is busy.">
+        <Field id="gemini-key" label="Gemini API key" help={hasGemini ? "Used when Groq is busy." : "Needed for the AI. Used when Groq is busy."}>
           <Input
             id="gemini-key"
             type="password"
             autoComplete="off"
-            placeholder={settings?.has_gemini_api_key ? "Saved — leave blank to keep" : "Optional"}
+            placeholder={settings?.has_gemini_api_key ? "Saved — leave blank to keep" : "AIza…"}
             value={gemini}
             onChange={(event) => setGemini(event.target.value)}
           />
@@ -360,7 +361,7 @@ export function AiKeysForm({ submitLabel = "Save", onSaved, children, showExtraK
           </Field>
         ) : null}
       </fieldset>
-      <FormFooter busy={busy} label={submitLabel} message={message} error={error}>
+      <FormFooter busy={busy} label={submitLabel} disabled={!hasGemini} message={message} error={error}>
         {children}
       </FormFooter>
     </form>
