@@ -7,7 +7,7 @@ import { SolarLoadsCard } from "@/components/dashboard/SolarLoadsCard";
 import { SunCurveCard } from "@/components/dashboard/SunCurveCard";
 import { OutputSourcePanel } from "@/components/inverter/OutputSourcePanel";
 import { useAutomation } from "@/hooks/useAutomation";
-import { useBatteryDevice } from "@/hooks/useBatteryDevice";
+import { useBattery } from "@/hooks/useBattery";
 import { useInverterSettings } from "@/hooks/useInverterSettings";
 import { useInverterSnapshot } from "@/hooks/useInverterSnapshot";
 import { useLink } from "@/hooks/useLink";
@@ -22,7 +22,7 @@ function geyserLevels(config: AutomationConfig | undefined): number[] {
 const DASHBOARD_DECISIONS = 6;
 
 export function DashboardPage({ onOpenAutomation }: { onOpenAutomation: () => void }) {
-  const battery = useBatteryDevice();
+  const battery = useBattery();
   const inverter = useInverterSnapshot();
   const settingsHook = useInverterSettings();
   const onItsOwn = useLink().mode === "local";
@@ -38,8 +38,7 @@ export function DashboardPage({ onOpenAutomation }: { onOpenAutomation: () => vo
       </div>
 
       <CommandHero
-        battery={battery.snapshot}
-        connection={battery.connection}
+        feed={battery}
         inverter={inverter.snapshot ?? null}
         inverterUpdatedAt={inverter.updatedAt}
         sunset={automation.status?.sunset ?? null}

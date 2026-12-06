@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use tauri::AppHandle;
 use tauri_plugin_notification::NotificationExt;
 
+use crate::automation::config::BatterySource;
 use crate::battery::types::BatterySnapshot;
 
 const LOW_SOC_FLOOR_PERCENT: f64 = 20.0;
@@ -44,6 +45,13 @@ impl Reading {
         if patch.protection.is_some() {
             self.protection = patch.protection;
         }
+    }
+
+    pub fn clear_battery(&mut self) {
+        self.soc = None;
+        self.current_a = None;
+        self.max_temp_c = None;
+        self.protection = None;
     }
 
     pub fn from_bms(snapshot: &BatterySnapshot) -> Reading {
@@ -177,14 +185,13 @@ const RULES: &[Rule] = &[
         title: "Low battery",
         fires: |reading| match (reading.soc, reading.current_a) {
             (Some(soc), Some(current)) => Some(soc <= LOW_SOC_FLOOR_PERCENT && current < 0.0),
+            (Some(soc), None) => Some(soc <= LOW_SOC_FLOOR_PERCENT),
             _ => None,
         },
         clears: |reading| reading.soc.map(|soc| soc >= LOW_SOC_CLEAR_PERCENT),
-        body: |reading| {
-            format!(
-                "Battery low at {:.0}% while discharging.",
-                reading.soc.unwrap_or(0.0)
-            )
+        body: |reading| match reading.current_a {
+            Some(_) => format!("Battery low at {:.0}% while discharging.", reading.soc.unwrap_or(0.0)),
+            None => format!("Battery low at {:.0}%.", reading.soc.unwrap_or(0.0)),
         },
     },
     Rule {
@@ -225,6 +232,33 @@ const RULES: &[Rule] = &[
         body: |_| "BMS protection is active.".to_string(),
     },
 ];
+
+const BATTERY_RULES: [&str; 7] =
+    ["battery_full", "high_discharge", "battery_90", "half_battery", "low_soc", "battery_hot", "bms_protection"];
+
+pub fn rule_applies(key: &str, source: BatterySource) -> bool {
+    match key {
+        "battery_hot" | "bms_protection" => source == BatterySource::Ble,
+        key if BATTERY_RULES.contains(&key) => source.reads_battery(),
+        _ => true,
+    }
+}
+
+fn evaluate(
+    latest: &Reading,
+    latches: &mut HashMap<&'static str, Option<bool>>,
+    source: BatterySource,
+) -> Vec<(Importance, &'static str, String)> {
+    let mut raised = Vec::new();
+    for rule in RULES.iter().filter(|rule| rule_applies(rule.key, source)) {
+        let fires = (rule.fires)(latest);
+        let clears = (rule.clears)(latest);
+        if step_rule(latches.entry(rule.key).or_insert(None), fires, clears) {
+            raised.push((rule.importance, rule.title, (rule.body)(latest)));
+        }
+    }
+    raised
+}
 
 /// Advance one rule's latch given this round's `fires` and (when latched)
 /// `clears`. Returns whether an alert should be emitted right now.
@@ -271,6 +305,7 @@ struct NotifierInner {
     enabled: AtomicBool,
     latch: StdMutex<(Reading, HashMap<&'static str, Option<bool>>)>,
     gate: StdMutex<Gate>,
+    source: StdMutex<BatterySource>,
 }
 
 #[derive(Clone)]
@@ -280,12 +315,14 @@ pub struct Notifier {
 
 impl Notifier {
     pub fn new(app: AppHandle) -> Self {
+        let source = crate::storage::load_household(&app).battery_source();
         Self {
             inner: Arc::new(NotifierInner {
                 app,
                 enabled: AtomicBool::new(true),
                 latch: StdMutex::new((Reading::default(), HashMap::new())),
                 gate: StdMutex::new(Gate::default()),
+                source: StdMutex::new(source),
             }),
         }
     }
@@ -297,24 +334,35 @@ impl Notifier {
     /// Merges a patch and evaluates every rule. Battery alerts arrive from the
     /// BMS publisher in real time; the engine feeds grid status on each tick.
     pub async fn observe(&self, patch: Reading) {
-        let mut guard = self
-            .inner
-            .latch
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.0.merge(&patch);
-        if !self.inner.enabled.load(Ordering::Relaxed) {
+        let source = *self.inner.source.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let raised = {
+            let mut guard = self
+                .inner
+                .latch
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.0.merge(&patch);
+            if !self.inner.enabled.load(Ordering::Relaxed) {
+                return;
+            }
+            let latest = guard.0.clone();
+            evaluate(&latest, &mut guard.1, source)
+        };
+        for (importance, title, body) in raised {
+            self.send(importance, title, &body);
+        }
+    }
+
+    pub fn set_battery_source(&self, source: BatterySource) {
+        let mut current = self.inner.source.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *current == source {
             return;
         }
-        let latest = guard.0.clone();
-        for rule in RULES {
-            let fires = (rule.fires)(&latest);
-            let clears = (rule.clears)(&latest);
-            let should_fire = step_rule(guard.1.entry(rule.key).or_insert(None), fires, clears);
-            if should_fire {
-                let body = (rule.body)(&latest);
-                self.send(rule.importance, rule.title, &body);
-            }
+        *current = source;
+        let mut guard = self.inner.latch.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.0.clear_battery();
+        for key in BATTERY_RULES {
+            guard.1.remove(key);
         }
     }
 
@@ -548,5 +596,85 @@ mod tests {
         let snapshot = BatterySnapshot::new("bms".into(), "test".into());
         let reading = Reading::from_bms(&snapshot);
         assert_eq!(reading.max_temp_c, None);
+    }
+
+    fn raised_titles(source: BatterySource, readings: &[Reading]) -> Vec<&'static str> {
+        let mut latest = Reading::default();
+        let mut latches = HashMap::new();
+        let mut titles = Vec::new();
+        for patch in readings {
+            latest.merge(patch);
+            titles.extend(evaluate(&latest, &mut latches, source).into_iter().map(|(_, title, _)| title));
+        }
+        titles
+    }
+
+    fn soc(soc: f64) -> Reading {
+        Reading { soc: Some(soc), ..Reading::default() }
+    }
+
+    fn bms(soc: f64, current_a: f64) -> Reading {
+        Reading { soc: Some(soc), current_a: Some(current_a), ..Reading::default() }
+    }
+
+    fn grid(on: bool) -> Reading {
+        Reading { grid_on: Some(on), ..Reading::default() }
+    }
+
+    #[test]
+    fn bluetooth_keeps_every_battery_alert() {
+        let hot = Reading { max_temp_c: Some(46.0), ..Reading::default() };
+        let protection = Reading { protection: Some(0b10), ..Reading::default() };
+        let calm = Reading { max_temp_c: Some(30.0), protection: Some(0), ..Reading::default() };
+        let titles = raised_titles(BatterySource::Ble, &[bms(60.0, -5.0), calm, bms(19.0, -5.0), hot, protection]);
+        assert_eq!(titles, ["Half battery", "Low battery", "Battery temperature", "BMS protection"]);
+        assert!(raised_titles(BatterySource::Ble, &[bms(60.0, 5.0), bms(15.0, 5.0)]).is_empty(), "charging at 15% is no low-battery alert");
+    }
+
+    #[test]
+    fn an_inverter_battery_raises_a_low_battery_alert_from_its_percent_alone() {
+        let titles = raised_titles(BatterySource::Inverter, &[soc(60.0), soc(25.0), soc(19.0)]);
+        assert_eq!(titles, ["Low battery"], "without current only the low-battery alert can tell");
+        let (importance, _, body) = {
+            let latest = soc(19.0);
+            evaluate(&latest, &mut HashMap::from([("low_soc", Some(false))]), BatterySource::Inverter).remove(0)
+        };
+        assert_eq!(importance, Importance::Alert);
+        assert_eq!(body, "Battery low at 19%.");
+        let with_current = raised_titles(BatterySource::Inverter, &[bms(60.0, -4.0), bms(19.0, -4.0)]);
+        assert_eq!(with_current, ["Half battery", "Low battery"]);
+    }
+
+    #[test]
+    fn an_inverter_battery_never_raises_the_bms_only_alerts() {
+        let hot = Reading { max_temp_c: Some(60.0), protection: Some(0b1), ..Reading::default() };
+        let calm = Reading { max_temp_c: Some(25.0), protection: Some(0), ..Reading::default() };
+        assert!(raised_titles(BatterySource::Inverter, &[calm, hot]).is_empty());
+    }
+
+    #[test]
+    fn with_no_battery_only_the_grid_speaks() {
+        for source in [BatterySource::None, BatterySource::Unset] {
+            let hot = Reading { soc: Some(10.0), current_a: Some(-30.0), max_temp_c: Some(60.0), protection: Some(1), ..Reading::default() };
+            let titles = raised_titles(source, &[bms(60.0, -5.0), hot, grid(true), grid(false)]);
+            assert_eq!(titles, ["Grid off"], "{source:?}");
+        }
+    }
+
+    #[test]
+    fn grid_alerts_are_the_same_for_every_source() {
+        for source in [BatterySource::Ble, BatterySource::Inverter, BatterySource::None, BatterySource::Unset] {
+            assert_eq!(raised_titles(source, &[grid(true), grid(false), grid(true)]), ["Grid off", "Grid back"], "{source:?}");
+        }
+    }
+
+    #[test]
+    fn the_rules_each_source_may_raise_are_the_ones_it_can_vouch_for() {
+        for rule in RULES {
+            assert!(rule_applies(rule.key, BatterySource::Ble), "{}", rule.key);
+            let battery = BATTERY_RULES.contains(&rule.key);
+            assert_eq!(rule_applies(rule.key, BatterySource::Inverter), !matches!(rule.key, "battery_hot" | "bms_protection"), "{}", rule.key);
+            assert_eq!(rule_applies(rule.key, BatterySource::None), !battery, "{}", rule.key);
+        }
     }
 }

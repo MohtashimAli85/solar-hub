@@ -6,7 +6,12 @@ import type {
   AutomationDecision,
   AutomationInsights,
   AutomationStatus,
+  BatteryReading,
+  BatterySetup,
+  BatterySetupInput,
   BatterySnapshot,
+  BatterySource,
+  BatteryTestResult,
   ConnectionStatus,
   DeviceDetails,
   SolarDevice,
@@ -56,6 +61,14 @@ export const getSavedBmsDevice = () => invoke<SavedBleDevice | null>("get_saved_
 
 export const setSavedBmsDevice = (deviceId: string, deviceName: string) =>
   invoke<void>("set_saved_bms_device", { deviceId, deviceName });
+
+export const getBatteryReading = () => invoke<BatteryReading | null>("get_battery_reading");
+
+export const getBatterySetup = () => invoke<BatterySetup>("get_battery_setup");
+
+export const setBatterySetup = (setup: BatterySetupInput) => invoke<BatterySetup>("set_battery_setup", { setup });
+
+export const testBatterySource = (source: BatterySource) => invoke<BatteryTestResult>("test_battery_source", { source });
 
 // — Inverter (Solar) —
 

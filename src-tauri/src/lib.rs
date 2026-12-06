@@ -44,7 +44,8 @@ fn init_logging(log_dir: &std::path::Path) -> LogGuard {
     use tracing_subscriber::util::SubscriberInitExt as _;
     let filter = tracing_subscriber::filter::Targets::new()
         .with_default(tracing::Level::INFO)
-        .with_target("btleplug", tracing::Level::WARN);
+        .with_target("btleplug", tracing::Level::WARN)
+        .with_target(inverter::client::BATTERY_FIELDS_LOG_TARGET, tracing::Level::DEBUG);
     let _ = tracing_subscriber::registry()
         .with(filter)
         .with(file_layer)
@@ -130,6 +131,10 @@ pub fn run() {
             battery::commands::set_saved_bms_device,
             battery::commands::reconnect_saved_bms,
             battery::commands::forget_saved_bms,
+            battery::commands::get_battery_reading,
+            battery::commands::get_battery_setup,
+            battery::commands::set_battery_setup,
+            battery::commands::test_battery_source,
             inverter::commands::get_inverter_snapshot,
             inverter::commands::get_inverter_settings,
             inverter::commands::set_output_priority,
@@ -261,6 +266,10 @@ pub fn run() {
             battery::commands::get_saved_bms_device,
             battery::commands::set_saved_bms_device,
             battery::commands::forget_saved_bms,
+            battery::commands::get_battery_reading,
+            battery::commands::get_battery_setup,
+            battery::commands::set_battery_setup,
+            battery::commands::test_battery_source,
             inverter::commands::get_inverter_snapshot,
             inverter::commands::get_inverter_settings,
             inverter::commands::set_output_priority,

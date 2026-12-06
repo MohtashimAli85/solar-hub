@@ -46,6 +46,7 @@ pub struct WaterInput<'a> {
     pub pv_ratio: f64,
     pub config: &'a AutomationConfig,
     pub done_on: Option<NaiveDate>,
+    pub no_battery: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -94,7 +95,30 @@ fn best_hour_left(forecast: Option<&Forecast>, now: NaiveDateTime, end_hour: u32
         .all(|later| current >= later)
 }
 
+fn judge_on_spare_sun(input: &WaterInput) -> Verdict {
+    let motor = input.config.water_motor_watts;
+    let live_spare = input.pv_w.zip(input.load_w).map(|(pv, load)| pv - load);
+    let forecast_spare =
+        forecast_pv_w(input.forecast, input.config, input.pv_ratio, input.now).map(|pv| pv - input.load_w.unwrap_or(0.0));
+    let spare = [live_spare, forecast_spare].into_iter().flatten().reduce(f64::max);
+    match spare.filter(|spare| *spare >= motor) {
+        Some(spare) => Verdict::Ready {
+            spare_w: Some(spare),
+            message: format!(
+                "Turn on the motor. The sun has about {spare:.0} W to spare beyond the house. Tap Done once the tank is full."
+            ),
+        },
+        None => Verdict::Waiting {
+            spare_w: spare,
+            note: format!("Waiting for {motor:.0} W of spare sun beyond the house."),
+        },
+    }
+}
+
 fn judge(input: &WaterInput) -> Verdict {
+    if input.no_battery {
+        return judge_on_spare_sun(input);
+    }
     let config = input.config;
     let motor = config.water_motor_watts;
     let Some(soc) = input.soc else {
@@ -255,7 +279,7 @@ mod tests {
     }
 
     fn input<'a>(now: NaiveDateTime, soc: f64, pv: f64, load: f64, forecast: Option<&'a Forecast>, config: &'a AutomationConfig) -> WaterInput<'a> {
-        WaterInput { now, soc: Some(soc), pv_w: Some(pv), load_w: Some(load), forecast, pv_ratio: 0.75, config, done_on: None }
+        WaterInput { now, soc: Some(soc), pv_w: Some(pv), load_w: Some(load), forecast, pv_ratio: 0.75, config, done_on: None, no_battery: false }
     }
 
     #[test]
@@ -344,5 +368,26 @@ mod tests {
         assert!(step(&mut memory, &input(at(15, 20), 100.0, 300.0, 300.0, None, &config)).notify.is_none());
         let mut late = WaterMemory::default();
         assert!(step(&mut late, &input(at(19, 0), 100.0, 300.0, 300.0, None, &config)).notify.is_none());
+    }
+
+    #[test]
+    fn without_a_battery_the_motor_waits_for_spare_sun_beyond_the_house() {
+        let config = config();
+        let sun = forecast(&[(12, 700.0)]);
+        let ask = |pv: f64, load: f64, forecast| WaterInput { soc: None, no_battery: true, ..input(at(11, 30), 0.0, pv, load, forecast, &config) };
+
+        let mut memory = WaterMemory::default();
+        let spare = step(&mut memory, &ask(300.0, 300.0, Some(&sun)));
+        assert_eq!(spare.status.phase, WaterPhase::Ready, "the forecast says the sun can carry it");
+        assert!(spare.notify.unwrap().contains("spare"));
+
+        let mut memory = WaterMemory::default();
+        let none = step(&mut memory, &ask(300.0, 300.0, None));
+        assert_eq!(none.status.phase, WaterPhase::Waiting);
+        assert!(none.notify.is_none());
+
+        let mut memory = WaterMemory::default();
+        let late = WaterInput { now: at(14, 30), ..ask(300.0, 300.0, None) };
+        assert_eq!(step(&mut memory, &late).status.phase, WaterPhase::Waiting, "no weak-sun fallback without a battery to judge it by");
     }
 }

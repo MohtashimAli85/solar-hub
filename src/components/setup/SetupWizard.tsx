@@ -2,6 +2,7 @@ import { Fragment, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight, Check, CircleCheck, CircleDashed, Cloud, Loader2, Sun } from "lucide-react";
 import { SolarHubMark } from "@/components/layout/SolarHubMark";
+import { BatterySourceForm } from "@/components/settings/BatterySourceForm";
 import { AiKeysForm, LocationForm, SolarOfThingsForm } from "@/components/settings/SettingsForms";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,10 +18,10 @@ import {
   setWatchpowerPanelWatts,
   updateAutomationConfig,
 } from "@/lib/tauri";
-import type { WatchPowerDevice } from "@/lib/types";
+import type { BatterySetup, BatterySource, WatchPowerDevice } from "@/lib/types";
 
 type Provider = "watchpower" | "solar_of_things";
-type Step = "provider" | "sign_in" | "location" | "panels" | "ai" | "done";
+type Step = "provider" | "sign_in" | "location" | "panels" | "battery" | "ai" | "done";
 
 const STEPS: Record<Provider, { id: Step; label: string }[]> = {
   watchpower: [
@@ -35,6 +36,7 @@ const STEPS: Record<Provider, { id: Step; label: string }[]> = {
     { id: "sign_in", label: "Sign in" },
     { id: "location", label: "Location" },
     { id: "panels", label: "Panels" },
+    { id: "battery", label: "Battery" },
     { id: "ai", label: "AI" },
     { id: "done", label: "Done" },
   ],
@@ -266,6 +268,13 @@ function SummaryRow({ done, children }: { done: boolean; children: ReactNode }) 
   );
 }
 
+function batterySummary(source: BatterySource | null): string {
+  if (source === "ble") return "Battery read over Bluetooth";
+  if (source === "inverter") return "Battery read from the inverter";
+  if (source === "none") return "No battery";
+  return "No battery source yet. Choose one in Settings.";
+}
+
 export function SetupWizard({ onFinish }: { onFinish: () => void }) {
   const { settings } = useAppSettings();
   const [provider, setProvider] = useState<Provider | null>(null);
@@ -273,9 +282,11 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
   const [inverters, setInverters] = useState<WatchPowerDevice[]>([]);
   const [panelsSaved, setPanelsSaved] = useState(false);
   const [panelValues, setPanelValues] = useState<Record<string, string>>({});
+  const [battery, setBattery] = useState<BatterySource | null>(null);
   const onItsOwn = useLink().mode === "local";
   const steps = STEPS[provider ?? "watchpower"].filter((entry) => !onItsOwn || entry.id !== "ai");
-  const afterPanels: Step = provider === "solar_of_things" && !onItsOwn ? "ai" : "done";
+  const afterBattery: Step = onItsOwn ? "done" : "ai";
+  const afterPanels: Step = provider === "solar_of_things" ? "battery" : "done";
   const saved = settings.data;
 
   return (
@@ -387,13 +398,30 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
           </StepCard>
         ) : null}
 
+        {step === "battery" ? (
+          <StepCard title="Where does the battery data come from?" description="You can change this later in Settings.">
+            <BatterySourceForm
+              submitLabel="Continue"
+              onSaved={(setup: BatterySetup) => {
+                setBattery(setup.source);
+                setStep(afterBattery);
+              }}
+            >
+              <BackButton onClick={() => setStep("panels")} />
+              <Button type="button" variant="ghost" onClick={() => setStep(afterBattery)}>
+                Skip
+              </Button>
+            </BatterySourceForm>
+          </StepCard>
+        ) : null}
+
         {step === "ai" ? (
           <StepCard
             title="AI keys for the automation"
             description="The automation asks an AI to check its plans. The dashboard works without these; you can add them later in Settings."
           >
             <AiKeysForm submitLabel="Continue" onSaved={() => setStep("done")}>
-              <BackButton onClick={() => setStep("panels")} />
+              <BackButton onClick={() => setStep("battery")} />
               <Button variant="ghost" onClick={() => setStep("done")}>
                 Skip
               </Button>
@@ -428,18 +456,22 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
                   <SummaryRow done={panelsSaved}>
                     {panelsSaved ? "Panel size saved" : "No panel size yet. It can be added later on the Devices tab."}
                   </SummaryRow>
+                  <SummaryRow done={battery != null}>{batterySummary(battery)}</SummaryRow>
                   {onItsOwn ? null : (
                     <>
                       <SummaryRow done={Boolean(saved?.has_groq_api_key || saved?.has_gemini_api_key)}>
                         {saved?.has_groq_api_key || saved?.has_gemini_api_key ? "AI key saved" : "No AI key yet. The automation needs one."}
                       </SummaryRow>
                       <SummaryRow done={false}>The automation is off until you turn it on in the Automation tab.</SummaryRow>
+                      <SummaryRow done={false}>
+                        The geyser, scooter, hotplate and water motor start off. Add them later on the Devices tab.
+                      </SummaryRow>
                     </>
                   )}
                 </ul>
               )}
               <div className="flex flex-wrap items-center justify-end gap-2">
-                <BackButton onClick={() => setStep(afterPanels === "ai" ? "ai" : "panels")} />
+                <BackButton onClick={() => setStep(provider === "solar_of_things" ? (onItsOwn ? "battery" : "ai") : "panels")} />
                 <Button onClick={onFinish}>
                   Open dashboard <ArrowRight />
                 </Button>

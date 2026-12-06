@@ -8,7 +8,7 @@ import { APP_SETTINGS_KEY, DEFAULT_TIME_ZONE, useAppSettings } from "@/hooks/use
 import { useCanEdit } from "@/hooks/useCanEdit";
 import { fillSiteFromStation, findSolarDevices, getInverterSnapshot } from "@/lib/tauri";
 import { isDesktop } from "@/lib/transport";
-import { TZ_PRESETS } from "@/lib/types";
+import { timeZoneOptions } from "@/lib/timeZone";
 import type { SolarDevice, SolarSettingsInput } from "@/lib/types";
 import { ExtraGroqKeys } from "./ExtraGroqKeys";
 
@@ -45,7 +45,7 @@ function useFormSave(onSaved?: () => void) {
   return { settings: settings.data, loadError: settings.error, busy, message, error, run };
 }
 
-function FormFooter({
+export function FormFooter({
   busy,
   label,
   disabled,
@@ -79,7 +79,7 @@ function FormFooter({
   );
 }
 
-function Field({ id, label, help, children }: { id: string; label: string; help?: string; children: ReactNode }) {
+export function Field({ id, label, help, children }: { id: string; label: string; help?: string; children: ReactNode }) {
   return (
     <div className="space-y-1.5">
       <Label htmlFor={id}>{label}</Label>
@@ -284,7 +284,7 @@ export function LocationForm({ submitLabel = "Save", onSaved, children, required
         {showTimeZone ? (
           <Field id="time-zone" label="Time zone">
             <Select id="time-zone" value={form.time_zone} onChange={(event) => set({ time_zone: event.target.value })}>
-              {TZ_PRESETS.map((timeZone) => (
+              {timeZoneOptions(form.time_zone).map((timeZone) => (
                 <option key={timeZone} value={timeZone}>
                   {timeZone}
                 </option>
@@ -306,11 +306,15 @@ export function AiKeysForm({ submitLabel = "Save", onSaved, children, showExtraK
   const { settings, busy, message, error, run } = useFormSave(onSaved);
   const [groq, setGroq] = useState("");
   const [gemini, setGemini] = useState("");
+  const [nodeDraft, setNodeDraft] = useState<string | null>(null);
+  const showNode = showExtraKeys && isDesktop;
 
   const submit = async () => {
-    if (await run({ groq_api_key: groq || undefined, gemini_api_key: gemini || undefined })) {
+    const node_path = showNode && nodeDraft !== null ? nodeDraft : undefined;
+    if (await run({ groq_api_key: groq || undefined, gemini_api_key: gemini || undefined, node_path })) {
       setGroq("");
       setGemini("");
+      setNodeDraft(null);
     }
   };
 
@@ -344,6 +348,17 @@ export function AiKeysForm({ submitLabel = "Save", onSaved, children, showExtraK
           />
         </Field>
         {showExtraKeys && isDesktop ? <ExtraGroqKeys /> : null}
+        {showNode ? (
+          <Field id="node-path" label="Node.js location" help="The AI runs on Node.js. Leave blank to find it automatically.">
+            <Input
+              id="node-path"
+              autoComplete="off"
+              placeholder="/opt/homebrew/bin/node"
+              value={nodeDraft ?? settings?.node_path ?? ""}
+              onChange={(event) => setNodeDraft(event.target.value)}
+            />
+          </Field>
+        ) : null}
       </fieldset>
       <FormFooter busy={busy} label={submitLabel} message={message} error={error}>
         {children}

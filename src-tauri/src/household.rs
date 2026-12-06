@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::automation::config::AutomationConfig;
+use crate::automation::config::{clamp_capacity_ah, clamp_nominal_v, AutomationConfig, BatterySource, DEFAULT_NOMINAL_V};
 use crate::automation::loads::Appliance;
 
 pub mod commands;
@@ -169,7 +169,7 @@ macro_rules! spec {
 
         impl Default for $name {
             fn default() -> Self {
-                Self::from_config(&AutomationConfig::default())
+                Self::from_config(&AutomationConfig::fresh())
             }
         }
     };
@@ -180,9 +180,45 @@ spec!(InverterSpec {
     pv_array_watts: f64 = pv_array_watts,
 });
 
-spec!(BatterySpec {
-    capacity_ah: f64 = capacity_ah,
-});
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct BatterySpec {
+    pub capacity_ah: f64,
+    #[serde(default = "saved_before_sources")]
+    pub source: BatterySource,
+    pub nominal_v: f64,
+}
+
+fn saved_before_sources() -> BatterySource {
+    BatterySource::Ble
+}
+
+impl BatterySpec {
+    fn from_config(config: &AutomationConfig) -> Self {
+        Self {
+            capacity_ah: config.capacity_ah,
+            source: config.battery_source,
+            nominal_v: config.battery_nominal_v,
+        }
+    }
+
+    fn write(&self, config: &mut AutomationConfig) {
+        config.capacity_ah = self.capacity_ah;
+        config.battery_source = self.source;
+        config.battery_nominal_v = self.nominal_v;
+    }
+
+    pub fn clamp(&mut self) {
+        self.capacity_ah = clamp_capacity_ah(self.capacity_ah);
+        self.nominal_v = clamp_nominal_v(self.nominal_v);
+    }
+}
+
+impl Default for BatterySpec {
+    fn default() -> Self {
+        Self { capacity_ah: 100.0, source: BatterySource::Unset, nominal_v: DEFAULT_NOMINAL_V }
+    }
+}
 
 spec!(GeyserSpec {
     low_watts: f64 = geyser_low_watts,
@@ -277,8 +313,38 @@ impl Household {
         household
     }
 
+    pub fn seed_with_saved_battery(mut config: AutomationConfig, appliances: &[Appliance], existing: bool, has_saved_ble_device: bool) -> Self {
+        if has_saved_ble_device && config.battery_source == BatterySource::Unset {
+            config.battery_source = BatterySource::Ble;
+        }
+        Self::seed(&config, appliances, existing)
+    }
+
     pub fn find(&self, kind: DeviceKind) -> Option<&Device> {
         self.devices.iter().find(|device| device.spec.kind() == kind)
+    }
+
+    pub fn battery(&self) -> BatterySpec {
+        match self.find(DeviceKind::Battery).map(|device| &device.spec) {
+            Some(DeviceSpec::Battery(spec)) => spec.clone(),
+            _ => BatterySpec::default(),
+        }
+    }
+
+    pub fn battery_source(&self) -> BatterySource {
+        self.battery().source
+    }
+
+    pub fn set_battery(&mut self, spec: BatterySpec) {
+        match self.devices.iter_mut().find(|device| device.spec.kind() == DeviceKind::Battery) {
+            Some(device) => device.spec = DeviceSpec::Battery(spec),
+            None => self.devices.push(Device {
+                id: DeviceKind::Battery.id().into(),
+                name: DeviceKind::Battery.name().into(),
+                enabled: true,
+                spec: DeviceSpec::Battery(spec),
+            }),
+        }
     }
 
     /// The automation settings with every household fact taken from the list.
@@ -304,7 +370,15 @@ impl Household {
             if kind == DeviceKind::Appliance {
                 continue;
             }
+            let kept_battery = match &device.spec {
+                DeviceSpec::Battery(spec) => Some((spec.source, spec.nominal_v)),
+                _ => None,
+            };
             device.spec = kind.spec_from(config);
+            if let (DeviceSpec::Battery(spec), Some((source, nominal_v))) = (&mut device.spec, kept_battery) {
+                spec.source = source;
+                spec.nominal_v = nominal_v;
+            }
             device.enabled = kind.planned(config);
         }
     }
@@ -385,7 +459,7 @@ impl Household {
                 id: kind.id().into(),
                 name: if name.is_empty() { kind.name().into() } else { name.into() },
                 enabled: true,
-                spec: kind.spec_from(&AutomationConfig::default()),
+                spec: kind.spec_from(&AutomationConfig::fresh()),
             }
         };
         self.devices.push(device.clone());
@@ -493,6 +567,70 @@ mod tests {
         assert!(!config.geyser_enabled && !config.water_reminder_enabled && !config.ev_enabled && !config.hotplate_enabled);
     }
 
+    fn planned(config: &AutomationConfig) -> [bool; 4] {
+        [config.geyser_enabled, config.water_reminder_enabled, config.ev_enabled, config.hotplate_enabled]
+    }
+
+    #[test]
+    fn a_fresh_install_plans_nothing_until_each_device_is_added() {
+        let fresh = AutomationConfig::from_saved(None);
+        let mut household = Household::seed_with_saved_battery(fresh.clone(), &[], false, false);
+        assert_eq!(planned(&household.apply(fresh.clone())), [false; 4]);
+        assert!(!household.has_loads());
+
+        household.add(DeviceKind::Geyser, "", None).unwrap();
+        let config = household.apply(fresh.clone());
+        assert_eq!(planned(&config), [true, false, false, false]);
+        assert!(config.geyser_esp32_host.is_empty() && !config.geyser_auto_control);
+
+        household.add(DeviceKind::Scooter, "", None).unwrap();
+        household.add(DeviceKind::Hotplate, "", None).unwrap();
+        household.add(DeviceKind::WaterMotor, "", None).unwrap();
+        let config = household.apply(fresh);
+        assert_eq!(planned(&config), [true; 4]);
+        assert!(config.ev_ble_name.is_empty(), "a new scooter has no Bluetooth name until it is set up");
+    }
+
+    #[test]
+    fn switching_a_new_device_off_keeps_it_unplanned() {
+        let fresh = AutomationConfig::from_saved(None);
+        let mut household = Household::seed(&fresh, &[], false);
+        let mut hotplate = household.add(DeviceKind::Hotplate, "", None).unwrap();
+        hotplate.enabled = false;
+        household.update(&hotplate).unwrap();
+        assert!(!household.apply(fresh).hotplate_enabled);
+    }
+
+    #[test]
+    fn an_existing_install_keeps_its_devices_and_their_settings() {
+        let saved = serde_json::json!({
+            "enabled": true,
+            "dry_run": false,
+            "geyser_enabled": true,
+            "geyser_esp32_host": "192.168.1.100",
+            "geyser_auto_control": true,
+            "hotplate_enabled": true,
+            "water_reminder_enabled": true,
+            "ev_enabled": true,
+            "ev_ble_name": "SCOOTER-1",
+        });
+        let config = AutomationConfig::from_saved(Some(saved));
+        let household = Household::seed_with_saved_battery(config.clone(), &[], true, true);
+        assert_eq!(household.devices.len(), 6);
+        assert!(household.devices.iter().all(|device| device.enabled));
+        assert_eq!(household.apply(config.clone()), config);
+        let applied = household.apply(AutomationConfig::from_saved(None));
+        assert_eq!((applied.ev_ble_name.as_str(), applied.geyser_esp32_host.as_str()), ("SCOOTER-1", "192.168.1.100"));
+        assert_eq!(planned(&applied), [true; 4]);
+    }
+
+    #[test]
+    fn an_existing_install_whose_file_predates_the_flags_still_plans_everything() {
+        let config = AutomationConfig::from_saved(Some(serde_json::json!({ "enabled": true, "capacity_ah": 100.0 })));
+        let household = Household::seed(&config, &[], true);
+        assert_eq!(planned(&household.apply(config)), [true; 4]);
+    }
+
     #[test]
     fn form_edits_are_absorbed_into_existing_devices_only() {
         let mut household = Household::seed(&house_config(), &[], true);
@@ -546,6 +684,69 @@ mod tests {
         let household = Household::seed(&config, &appliances, true);
         assert_eq!(household.apply(config.clone()), config);
         assert_eq!(household.appliances(), appliances);
+        let written = serde_json::to_value(&config).unwrap();
+        for (key, value) in saved["config"].as_object().unwrap() {
+            assert_eq!(&written[key], value, "{key} changed when read and written back");
+        }
+    }
+
+    #[test]
+    fn a_saved_household_without_a_battery_source_reads_as_bluetooth() {
+        let legacy = serde_json::json!({
+            "devices": [
+                { "id": "inverter", "name": "Home inverter", "enabled": true, "spec": { "kind": "inverter" } },
+                { "id": "battery", "name": "Battery", "enabled": true, "spec": { "kind": "battery", "capacity_ah": 120.0 } },
+            ]
+        });
+        let household: Household = serde_json::from_value(legacy).unwrap();
+        let battery = household.battery();
+        assert_eq!(battery.source, BatterySource::Ble);
+        assert_eq!(battery.capacity_ah, 120.0);
+        assert_eq!(battery.nominal_v, 25.6);
+        assert_eq!(household.apply(AutomationConfig::default()).battery_source, BatterySource::Ble);
+    }
+
+    #[test]
+    fn seeding_from_a_saved_automation_setup_gives_bluetooth() {
+        let saved = serde_json::json!({ "enabled": true, "capacity_ah": 100.0, "geyser_enabled": true });
+        let config: AutomationConfig = serde_json::from_value(saved).unwrap();
+        let household = Household::seed(&config, &[], true);
+        assert_eq!(household.battery_source(), BatterySource::Ble);
+    }
+
+    #[test]
+    fn seeding_from_a_saved_bluetooth_device_gives_bluetooth() {
+        let household = Household::seed_with_saved_battery(AutomationConfig::default(), &[], false, true);
+        assert_eq!(household.battery_source(), BatterySource::Ble);
+        let chosen = AutomationConfig { battery_source: BatterySource::Inverter, ..AutomationConfig::default() };
+        assert_eq!(Household::seed_with_saved_battery(chosen, &[], false, true).battery_source(), BatterySource::Inverter);
+    }
+
+    #[test]
+    fn a_fresh_install_has_no_battery_source() {
+        let household = Household::seed_with_saved_battery(AutomationConfig::default(), &[], false, false);
+        assert_eq!(household.battery_source(), BatterySource::Unset);
+        assert_eq!(household.battery().nominal_v, 25.6);
+        assert_eq!(household.apply(AutomationConfig::default()).battery_source, BatterySource::Unset);
+    }
+
+    #[test]
+    fn form_saves_keep_the_chosen_battery_source() {
+        let mut household = Household::seed(&house_config(), &[], true);
+        household.set_battery(BatterySpec { capacity_ah: 150.0, source: BatterySource::Inverter, nominal_v: 51.2 });
+        let form = AutomationConfig { capacity_ah: 140.0, battery_source: BatterySource::Ble, battery_nominal_v: 25.6, ..house_config() };
+        household.absorb(&form);
+        let battery = household.battery();
+        assert_eq!((battery.source, battery.nominal_v, battery.capacity_ah), (BatterySource::Inverter, 51.2, 140.0));
+        let config = household.apply(form);
+        assert_eq!((config.battery_source, config.battery_nominal_v), (BatterySource::Inverter, 51.2));
+    }
+
+    #[test]
+    fn battery_values_are_clamped() {
+        let mut spec = BatterySpec { capacity_ah: -5.0, source: BatterySource::Ble, nominal_v: 1000.0 };
+        spec.clamp();
+        assert_eq!((spec.capacity_ah, spec.nominal_v), (1.0, 120.0));
     }
 
     #[test]

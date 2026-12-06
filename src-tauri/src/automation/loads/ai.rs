@@ -280,6 +280,7 @@ impl Checker {
             house_now_w: None,
             pv_at: &no_sun,
             house_at: &no_house,
+            spare_only: false,
         }
     }
 

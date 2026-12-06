@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,9 @@ use super::types::{
     DeviceDetails, EnergyFlowData, SolarDevice, StationLocation, InverterSettings, InverterSnapshot, charger_mode_name, output_mode_name,
 };
 use super::InverterError;
+
+static BATTERY_FIELDS_LOGGED: AtomicBool = AtomicBool::new(false);
+pub const BATTERY_FIELDS_LOG_TARGET: &str = "battery_fields";
 
 const API_BASE: &str = "https://solar.siseli.com";
 const DEVICE_LIST_ENDPOINT: &str = "/apis/device/list";
@@ -69,8 +73,12 @@ pub struct SolarCredentials {
 
 impl SolarCredentials {
     pub fn time_zone_or_default(&self) -> String {
+        self.time_zone_or(crate::computer::time_zone())
+    }
+
+    pub fn time_zone_or(&self, fallback: Tz) -> String {
         if self.time_zone.is_empty() {
-            "Asia/Karachi".to_string()
+            fallback.name().to_string()
         } else {
             self.time_zone.clone()
         }
@@ -125,7 +133,7 @@ impl SolarClient {
             .await
             .time_zone_or_default()
             .parse()
-            .unwrap_or(chrono_tz::Asia::Karachi)
+            .unwrap_or_else(|_| crate::computer::time_zone())
     }
 
     pub fn is_configured(&self) -> bool {
@@ -139,7 +147,7 @@ impl SolarClient {
             .credentials
             .try_lock()
             .map(|credentials| credentials.time_zone_or_default())
-            .unwrap_or_else(|_| "Asia/Karachi".to_string());
+            .unwrap_or_else(|_| crate::computer::time_zone().name().to_string());
         let tz: Tz = tz_name
             .parse()
             .map_err(|_| InverterError::TimeZone("unknown time zone".into()))?;
@@ -411,6 +419,9 @@ impl SolarClient {
             grid: None,
         };
         snapshot.grid = Some(snapshot.grid_status(None, None));
+        if !BATTERY_FIELDS_LOGGED.swap(true, Ordering::Relaxed) {
+            log_battery_fields(&snapshot);
+        }
         Ok(snapshot)
     }
 
@@ -831,6 +842,18 @@ impl SolarClient {
     }
 }
 
+fn log_battery_fields(snapshot: &InverterSnapshot) {
+    let fields = snapshot.battery_like_fields();
+    let listing: Vec<String> = fields.iter().map(|(name, value)| format!("{name}={value}")).collect();
+    tracing::debug!(
+        target: BATTERY_FIELDS_LOG_TARGET,
+        "Solar of Things battery-like fields ({} of {}): {}",
+        fields.len(),
+        snapshot.fields.len(),
+        listing.join(", ")
+    );
+}
+
 fn ensure_code_ok(data: &Value) -> Result<(), InverterError> {
     match data.get("code") {
         None | Some(Value::Null) => Ok(()),
@@ -1155,6 +1178,15 @@ mod tests {
             .with_timezone(&Utc);
         let formatted = client.solar_time(instant).unwrap();
         assert!(formatted.starts_with("2026-09-23T05:00:00+05:00"));
+    }
+
+    #[test]
+    fn an_empty_time_zone_follows_the_computer_and_a_saved_one_stays() {
+        let fresh = SolarCredentials::default();
+        assert_eq!(fresh.time_zone_or(chrono_tz::Europe::Berlin), "Europe/Berlin");
+        let saved = SolarCredentials { time_zone: "Asia/Karachi".into(), ..Default::default() };
+        assert_eq!(saved.time_zone_or(chrono_tz::Europe::Berlin), "Asia/Karachi");
+        assert_eq!(fresh.time_zone_or_default(), crate::computer::time_zone().name());
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { BatterySourceForm } from "@/components/settings/BatterySourceForm";
 import { PairScreen } from "@/components/remote/PairScreen";
 import { PhoneAccessCard } from "@/components/settings/PhoneAccessCard";
 import { PhoneLinkCard } from "@/components/settings/PhoneLinkCard";
@@ -111,6 +112,15 @@ export function SettingsPage() {
           <LocationForm showTimeZone={!watchpowerOnly} />
         </SettingsCard>
       </section>
+
+      {solarSource?.configured === false ? null : (
+        <section className="space-y-4">
+          <SectionTitle eyebrow="Battery" title="Where the battery data comes from" />
+          <SettingsCard title="Battery" description="Where Solar Hub gets the battery's charge, voltage and current.">
+            <BatterySourceForm />
+          </SettingsCard>
+        </section>
+      )}
 
       {onItsOwn ? (
         <section className="space-y-4">

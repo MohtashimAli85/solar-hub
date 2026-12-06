@@ -1,14 +1,58 @@
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 
+pub const DEFAULT_NOMINAL_V: f64 = 25.6;
+pub const CAPACITY_AH_RANGE: (f64, f64) = (1.0, 10_000.0);
+pub const NOMINAL_V_RANGE: (f64, f64) = (5.0, 120.0);
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BatterySource {
+    #[default]
+    Unset,
+    Ble,
+    Inverter,
+    None,
+}
+
+impl BatterySource {
+    pub fn reads_battery(self) -> bool {
+        matches!(self, BatterySource::Ble | BatterySource::Inverter)
+    }
+}
+
+pub fn clamp_capacity_ah(value: f64) -> f64 {
+    if value.is_finite() { value.clamp(CAPACITY_AH_RANGE.0, CAPACITY_AH_RANGE.1) } else { 100.0 }
+}
+
+pub fn clamp_nominal_v(value: f64) -> f64 {
+    if value.is_finite() { value.clamp(NOMINAL_V_RANGE.0, NOMINAL_V_RANGE.1) } else { DEFAULT_NOMINAL_V }
+}
+
+fn saved_before_sources() -> BatterySource {
+    BatterySource::Ble
+}
+
+fn owners_scooter_name() -> String {
+    "YD64071540".into()
+}
+
+fn default_nominal_v() -> f64 {
+    DEFAULT_NOMINAL_V
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
+#[serde(default = "AutomationConfig::default")]
 pub struct AutomationConfig {
     pub enabled: bool,
     pub dry_run: bool,
     pub check_interval_minutes: u64,
     pub min_soc_percent: f64,
     pub capacity_ah: f64,
+    #[serde(default = "saved_before_sources")]
+    pub battery_source: BatterySource,
+    #[serde(default = "default_nominal_v")]
+    pub battery_nominal_v: f64,
     pub sunrise_buffer_hours: f64,
     pub night_start_hour: u32,
     pub pv_array_watts: f64,
@@ -65,6 +109,7 @@ pub struct AutomationConfig {
     pub ev_battery_kwh: f64,
     pub ev_charger_watts: f64,
     pub ev_daily_use_pct: f64,
+    #[serde(default = "owners_scooter_name")]
     pub ev_ble_name: String,
     pub ev_ble_mac: String,
     /// Allows switching the scooter on to read a live %, then off again.
@@ -78,6 +123,28 @@ pub struct AutomationConfig {
 }
 
 impl AutomationConfig {
+    pub fn fresh() -> Self {
+        Self {
+            geyser_enabled: false,
+            water_reminder_enabled: false,
+            hotplate_enabled: false,
+            ev_enabled: false,
+            ev_ble_name: String::new(),
+            ..Self::default()
+        }
+    }
+
+    pub fn from_saved(saved: Option<serde_json::Value>) -> Self {
+        match saved {
+            Some(value) => serde_json::from_value(value).unwrap_or_default(),
+            None => Self::fresh(),
+        }
+    }
+
+    pub fn any_load_planned(&self) -> bool {
+        self.water_reminder_enabled || self.geyser_enabled || self.ev_enabled || self.hotplate_enabled
+    }
+
     pub fn geyser_planned_on(&self, date: NaiveDate) -> bool {
         self.geyser_enabled && (!self.geyser_winter_only || matches!(date.month(), 11 | 12 | 1 | 2))
     }
@@ -91,6 +158,8 @@ impl Default for AutomationConfig {
             check_interval_minutes: 15,
             min_soc_percent: 20.0,
             capacity_ah: 100.0,
+            battery_source: BatterySource::Unset,
+            battery_nominal_v: DEFAULT_NOMINAL_V,
             sunrise_buffer_hours: 1.0,
             night_start_hour: 21,
             pv_array_watts: 0.0,
@@ -133,7 +202,7 @@ impl Default for AutomationConfig {
             ev_battery_kwh: 2.16,
             ev_charger_watts: 600.0,
             ev_daily_use_pct: 25.0,
-            ev_ble_name: "YD64071540".into(),
+            ev_ble_name: String::new(),
             ev_ble_mac: String::new(),
             ev_power_cycle_reads: false,
             ev_daily_check: true,
@@ -148,7 +217,8 @@ impl AutomationConfig {
     pub fn clamp_for_ui(&mut self) {
         self.check_interval_minutes = self.check_interval_minutes.clamp(1, 240);
         self.min_soc_percent = self.min_soc_percent.clamp(0.0, 100.0);
-        self.capacity_ah = self.capacity_ah.clamp(1.0, 10_000.0);
+        self.capacity_ah = clamp_capacity_ah(self.capacity_ah);
+        self.battery_nominal_v = clamp_nominal_v(self.battery_nominal_v);
         self.sunrise_buffer_hours = self.sunrise_buffer_hours.clamp(0.0, 6.0);
         self.night_start_hour = self.night_start_hour.clamp(17, 23);
         self.pv_array_watts = self.pv_array_watts.clamp(0.0, 100_000.0);
@@ -221,6 +291,109 @@ mod tests {
         assert_eq!(config.check_interval_minutes, 10);
         assert!(config.dry_run, "dry_run defaults true even from a legacy save");
         assert_eq!(config.night_start_hour, 21);
+    }
+
+    #[test]
+    fn a_fresh_config_has_no_battery_source_but_a_saved_one_without_it_is_bluetooth() {
+        assert_eq!(AutomationConfig::default().battery_source, BatterySource::Unset);
+        assert_eq!(AutomationConfig::default().battery_nominal_v, 25.6);
+        let legacy: AutomationConfig = serde_json::from_value(serde_json::json!({ "enabled": true, "capacity_ah": 120.0 })).unwrap();
+        assert_eq!(legacy.battery_source, BatterySource::Ble);
+        assert_eq!(legacy.battery_nominal_v, 25.6);
+        let empty: AutomationConfig = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(empty.battery_source, BatterySource::Ble);
+    }
+
+    const DEVICE_FLAGS: [&str; 4] = ["geyser_enabled", "water_reminder_enabled", "ev_enabled", "hotplate_enabled"];
+
+    fn flags(config: &AutomationConfig) -> [bool; 4] {
+        [config.geyser_enabled, config.water_reminder_enabled, config.ev_enabled, config.hotplate_enabled]
+    }
+
+    #[test]
+    fn a_fresh_install_starts_with_every_household_device_off_and_unnamed() {
+        let config = AutomationConfig::from_saved(None);
+        assert_eq!(flags(&config), [false; 4]);
+        assert!(!config.any_load_planned());
+        assert!(config.geyser_esp32_host.is_empty() && !config.geyser_auto_control);
+        assert!(config.ev_ble_name.is_empty() && config.ev_ble_mac.is_empty());
+        assert!(!config.enabled && config.dry_run);
+    }
+
+    #[test]
+    fn a_saved_file_missing_a_device_flag_keeps_it_on() {
+        for missing in DEVICE_FLAGS {
+            let mut saved = serde_json::to_value(AutomationConfig::default()).unwrap();
+            saved.as_object_mut().unwrap().remove(missing);
+            let config = AutomationConfig::from_saved(Some(saved));
+            assert_eq!(flags(&config), [true; 4], "{missing} missing from a saved file means on");
+        }
+        let nearly_empty = AutomationConfig::from_saved(Some(serde_json::json!({ "enabled": true })));
+        assert_eq!(flags(&nearly_empty), [true; 4]);
+    }
+
+    #[test]
+    fn a_saved_file_keeps_every_value_it_has() {
+        let owners = AutomationConfig {
+            enabled: true,
+            dry_run: false,
+            geyser_enabled: true,
+            geyser_esp32_host: "192.168.1.100".into(),
+            geyser_auto_control: true,
+            hotplate_enabled: false,
+            ev_enabled: true,
+            ev_ble_name: "SCOOTER-1".into(),
+            water_reminder_enabled: false,
+            battery_source: BatterySource::Inverter,
+            ..AutomationConfig::default()
+        };
+        let saved = serde_json::to_value(&owners).unwrap();
+        assert_eq!(AutomationConfig::from_saved(Some(saved.clone())), owners);
+        let again = serde_json::to_value(AutomationConfig::from_saved(Some(saved.clone()))).unwrap();
+        assert_eq!(again, saved);
+    }
+
+    #[test]
+    fn a_saved_file_without_the_scooter_name_reads_the_owners_scooter() {
+        let saved = serde_json::json!({ "enabled": true });
+        assert_eq!(AutomationConfig::from_saved(Some(saved)).ev_ble_name, "YD64071540");
+        assert_eq!(AutomationConfig::from_saved(None).ev_ble_name, "");
+        let named = serde_json::json!({ "ev_ble_name": "SCOOTER-1" });
+        assert_eq!(AutomationConfig::from_saved(Some(named)).ev_ble_name, "SCOOTER-1");
+    }
+
+    #[test]
+    fn an_unreadable_saved_file_is_not_treated_as_a_fresh_install() {
+        let config = AutomationConfig::from_saved(Some(serde_json::json!("garbage")));
+        assert_eq!(flags(&config), [true; 4]);
+    }
+
+    #[test]
+    fn battery_source_uses_the_contract_names() {
+        for (source, name) in [
+            (BatterySource::Unset, "unset"),
+            (BatterySource::Ble, "ble"),
+            (BatterySource::Inverter, "inverter"),
+            (BatterySource::None, "none"),
+        ] {
+            assert_eq!(serde_json::to_value(source).unwrap(), name);
+            assert_eq!(serde_json::from_value::<BatterySource>(serde_json::json!(name)).unwrap(), source);
+        }
+    }
+
+    #[test]
+    fn clamp_bounds_the_battery_values() {
+        let mut config = AutomationConfig { capacity_ah: 0.0, battery_nominal_v: 900.0, ..AutomationConfig::default() };
+        config.clamp_for_ui();
+        assert_eq!((config.capacity_ah, config.battery_nominal_v), (1.0, 120.0));
+        config.capacity_ah = 99_999.0;
+        config.battery_nominal_v = 0.5;
+        config.clamp_for_ui();
+        assert_eq!((config.capacity_ah, config.battery_nominal_v), (10_000.0, 5.0));
+        config.capacity_ah = f64::NAN;
+        config.battery_nominal_v = f64::INFINITY;
+        config.clamp_for_ui();
+        assert_eq!((config.capacity_ah, config.battery_nominal_v), (100.0, 25.6));
     }
 
     #[test]

@@ -1,7 +1,10 @@
-use chrono::{Duration, NaiveDateTime, Timelike};
+use std::time::Duration as StdDuration;
+
+use chrono::{Duration, NaiveDateTime, Timelike, Utc};
 use serde::Serialize;
 
-use crate::automation::config::AutomationConfig;
+use crate::automation::config::{AutomationConfig, BatterySource};
+use crate::battery::reading::{resolve, BatteryReading, BleInput, Freshness, ReadingKind};
 use crate::battery::types::BatterySnapshot;
 use crate::inverter::types::{output_mode_name, resolve_grid, GridBasis, GridInputs, GridStatus, InverterSnapshot};
 
@@ -27,10 +30,44 @@ pub struct EngineReading {
     /// The inverter's max total charge current setting.
     pub max_charge_a: Option<f64>,
     pub source: &'static str,
+    pub nominal_v: f64,
+    pub estimates_draw: bool,
 }
 
 impl EngineReading {
     pub fn from_snapshot(snapshot: &InverterSnapshot, bms: Option<&BatterySnapshot>, config: &AutomationConfig) -> Self {
+        let now = Utc::now();
+        let reading = match bms {
+            Some(bms) => {
+                let input = BleInput { snapshot: Some(bms), connected: true, reconnecting: false, frame_age: Some(StdDuration::ZERO) };
+                resolve(BatterySource::Ble, Some(&input), None, config, now)
+            }
+            None => {
+                let soc = snapshot.field(&["batterySOC"]);
+                BatteryReading {
+                    soc,
+                    captured_at: Some(now),
+                    freshness: if soc.is_some() { Freshness::Live } else { Freshness::Unavailable },
+                    ..BatteryReading::empty(ReadingKind::Inverter, Freshness::Live)
+                }
+            }
+        };
+        let mut engine = Self::from_reading(&reading, snapshot, config);
+        engine.rated_capacity_ah = bms
+            .map(|bms| bms.rated_capacity)
+            .filter(|rated| *rated > 0.0)
+            .or_else(|| snapshot.field(&["batteryCapacity"]))
+            .unwrap_or(config.capacity_ah);
+        if let Some(soc) = engine.soc {
+            engine.usable_capacity_ah = match bms {
+                Some(bms) => (bms.remaining_capacity - bms.rated_capacity * config.min_soc_percent / 100.0).max(0.0),
+                None => ((soc - config.min_soc_percent) * engine.rated_capacity_ah / 100.0).max(0.0),
+            };
+        }
+        engine
+    }
+
+    pub fn from_reading(reading: &BatteryReading, snapshot: &InverterSnapshot, config: &AutomationConfig) -> Self {
         let mode = snapshot.output_mode();
         let smart_load = snapshot.settings.as_ref().and_then(|s| s.smart_load).map(|value| value == 1);
         let max_charge_a = snapshot
@@ -40,22 +77,14 @@ impl EngineReading {
             .filter(|amps| *amps > 0.0);
         let pv_w = snapshot.pv_watts();
         let load_w = snapshot.load_watts();
-        let batt_v = bms
-            .map(|bms| bms.voltage)
-            .filter(|voltage| *voltage > 0.0)
-            .or_else(|| snapshot.field(&["batteryVoltage", "battery_voltage"]));
-        // Battery current (charge and discharge) only ever comes from the BLE
-        // BMS — see README.md, "Battery current source". There is no current
-        // sensor between the battery and the inverter.
-        let battery_a = bms.map(|bms| bms.current);
-        let grid = snapshot.grid_status(battery_a, bms.map(|bms| bms.voltage));
-        let rated_capacity_ah = bms
-            .map(|bms| bms.rated_capacity)
-            .filter(|rated| *rated > 0.0)
-            .or_else(|| snapshot.field(&["batteryCapacity"]))
-            .unwrap_or(config.capacity_ah);
+        let live = reading.is_live();
+        let pack_v = reading.volts.filter(|volts| live && *volts > 0.0);
+        let batt_v = pack_v.or_else(|| snapshot.field(&["batteryVoltage", "battery_voltage"]));
+        let battery_a = reading.current_a.filter(|_| live && reading.has_current);
+        let grid = snapshot.grid_status_for(battery_a, pack_v, reading.kind == ReadingKind::None);
+        let rated_capacity_ah = reading.rated_ah.filter(|rated| *rated > 0.0).unwrap_or(config.capacity_ah);
 
-        let Some(telemetry) = resolve_telemetry(bms, snapshot, config) else {
+        let Some(soc) = reading.soc.filter(|_| live) else {
             return Self {
                 soc: None,
                 discharge_a: 0.0,
@@ -71,15 +100,22 @@ impl EngineReading {
                 smart_load,
                 max_charge_a,
                 source: "inverter",
+                nominal_v: config.battery_nominal_v,
+                estimates_draw: false,
             };
         };
 
+        let reserve_ah = rated_capacity_ah * config.min_soc_percent / 100.0;
+        let (usable_capacity_ah, source) = match (reading.kind, reading.remaining_ah) {
+            (ReadingKind::Ble, Some(remaining_ah)) => ((remaining_ah - reserve_ah).max(0.0), "bms"),
+            _ => (((soc - config.min_soc_percent) * rated_capacity_ah / 100.0).max(0.0), "inverter"),
+        };
         Self {
-            soc: Some(telemetry.soc),
-            discharge_a: telemetry.discharge_a,
+            soc: Some(soc),
+            discharge_a: battery_a.filter(|current| *current < 0.0).map_or(0.0, |current| -current),
             charge_a: battery_a.filter(|current| *current > 0.0),
             battery_a,
-            usable_capacity_ah: telemetry.usable_capacity_ah,
+            usable_capacity_ah,
             rated_capacity_ah,
             pv_w,
             load_w,
@@ -88,7 +124,9 @@ impl EngineReading {
             mode,
             smart_load,
             max_charge_a,
-            source: telemetry.source,
+            source,
+            nominal_v: config.battery_nominal_v,
+            estimates_draw: false,
         }
     }
 
@@ -120,6 +158,8 @@ impl EngineReading {
             smart_load: None,
             max_charge_a: None,
             source: "bms_only",
+            nominal_v: config.battery_nominal_v,
+            estimates_draw: false,
         }
     }
 
@@ -134,44 +174,6 @@ impl EngineReading {
     pub fn mode_name(&self) -> Option<String> {
         self.mode.map(output_mode_name)
     }
-}
-
-pub struct BatteryTelemetry {
-    pub soc: f64,
-    pub discharge_a: f64,
-    pub usable_capacity_ah: f64,
-    pub source: &'static str,
-}
-
-pub fn resolve_telemetry(
-    bms: Option<&BatterySnapshot>,
-    snapshot: &InverterSnapshot,
-    config: &AutomationConfig,
-) -> Option<BatteryTelemetry> {
-    if let Some(bms) = bms {
-        let discharge_a = if bms.current < 0.0 { -bms.current } else { 0.0 };
-        let usable_capacity_ah =
-            (bms.remaining_capacity - bms.rated_capacity * config.min_soc_percent / 100.0).max(0.0);
-        return Some(BatteryTelemetry {
-            soc: bms.soc as f64,
-            discharge_a,
-            usable_capacity_ah,
-            source: "bms",
-        });
-    }
-
-    let soc = snapshot.field(&["batterySOC"])?;
-    // No BMS connected means no real current reading — the inverter has no
-    // current sensor of its own on the battery side of the wiring.
-    let discharge_a = 0.0;
-    let capacity_ah = snapshot.field(&["batteryCapacity"]).unwrap_or(config.capacity_ah);
-    let usable_capacity_ah = ((soc - config.min_soc_percent) * capacity_ah / 100.0).max(0.0);
-    Some(BatteryTelemetry {
-        soc,
-        discharge_a,
-        usable_capacity_ah,
-        source: "inverter",
-    })
 }
 
 pub fn estimate_discharge_a(load_w: Option<f64>, pv_w: Option<f64>, batt_v: Option<f64>) -> Option<f64> {
@@ -362,6 +364,7 @@ pub fn project_day(input: DayProjectionInput<'_>) -> DayProjection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::battery::reading::Freshness;
     use chrono::NaiveDate;
 
     fn at(hour: u32, minute: u32) -> NaiveDateTime {
@@ -394,37 +397,6 @@ mod tests {
     }
 
     #[test]
-    fn resolver_prefers_connected_bms() {
-        let config = AutomationConfig {
-            min_soc_percent: 15.0,
-            ..AutomationConfig::default()
-        };
-        let bms = bms_with(77, -18.5, 77.0, 100.0);
-        let telemetry = resolve_telemetry(Some(&bms), &empty_snapshot(), &config).unwrap();
-        assert_eq!(telemetry.source, "bms");
-        assert_eq!(telemetry.soc, 77.0);
-        assert!((telemetry.discharge_a - 18.5).abs() < 1e-9);
-        assert!((telemetry.usable_capacity_ah - (77.0 - 15.0)).abs() < 1e-9);
-    }
-
-    #[test]
-    fn resolver_returns_none_without_any_soc() {
-        let config = AutomationConfig::default();
-        assert!(resolve_telemetry(None, &empty_snapshot(), &config).is_none());
-    }
-
-    #[test]
-    fn resolver_never_reads_current_from_the_inverter() {
-        let mut fields = serde_json::Map::new();
-        fields.insert("batterySOC".into(), serde_json::json!({"value": "80"}));
-        fields.insert("batteryDischargeCurrent".into(), serde_json::json!({"value": "20"}));
-        let snapshot = InverterSnapshot { fields, ..empty_snapshot() };
-        let telemetry = resolve_telemetry(None, &snapshot, &AutomationConfig::default()).unwrap();
-        assert_eq!(telemetry.source, "inverter");
-        assert_eq!(telemetry.discharge_a, 0.0, "no current sensor between battery and inverter");
-    }
-
-    #[test]
     fn charge_a_is_none_without_a_connected_bms() {
         let mut fields = serde_json::Map::new();
         fields.insert("batterySOC".into(), serde_json::json!({"value": "80"}));
@@ -432,6 +404,95 @@ mod tests {
         let reading = EngineReading::from_snapshot(&snapshot, None, &AutomationConfig::default());
         assert_eq!(reading.charge_a, None);
         assert_eq!(reading.rated_capacity_ah, 100.0);
+    }
+
+    #[test]
+    fn the_snapshot_path_gives_the_same_numbers_as_the_bms_reading() {
+        let config = AutomationConfig { min_soc_percent: 15.0, ..AutomationConfig::default() };
+        let bms = bms_with(77, -18.5, 77.0, 100.0);
+        let reading = EngineReading::from_snapshot(&empty_snapshot(), Some(&bms), &config);
+        assert_eq!(reading.source, "bms");
+        assert_eq!(reading.soc, Some(77.0));
+        assert_eq!(reading.battery_a, Some(-18.5));
+        assert!((reading.discharge_a - 18.5).abs() < 1e-9);
+        assert_eq!(reading.charge_a, None);
+        assert!((reading.usable_capacity_ah - 62.0).abs() < 1e-9);
+        assert_eq!((reading.rated_capacity_ah, reading.batt_v), (100.0, Some(51.2)));
+    }
+
+    #[test]
+    fn a_charging_bms_reading_reports_charge_current() {
+        let bms = bms_with(60, 12.0, 60.0, 100.0);
+        let reading = EngineReading::from_snapshot(&empty_snapshot(), Some(&bms), &AutomationConfig::default());
+        assert_eq!((reading.charge_a, reading.discharge_a), (Some(12.0), 0.0));
+    }
+
+    fn inverter_fields(soc: &str, capacity: &str) -> InverterSnapshot {
+        let mut fields = serde_json::Map::new();
+        fields.insert("batterySOC".into(), serde_json::json!({"value": soc}));
+        fields.insert("batteryChargeCurrent".into(), serde_json::json!({"value": "9"}));
+        fields.insert("batteryDischargeCurrent".into(), serde_json::json!({"value": "0"}));
+        fields.insert("batteryCapacity".into(), serde_json::json!({"value": capacity}));
+        InverterSnapshot { fields, ..empty_snapshot() }
+    }
+
+    #[test]
+    fn the_bluetooth_fallback_without_a_bms_uses_the_inverters_percent_and_capacity_but_not_its_current() {
+        let snapshot = inverter_fields("80", "55");
+        let config = AutomationConfig { min_soc_percent: 20.0, ..AutomationConfig::default() };
+        let reading = EngineReading::from_snapshot(&snapshot, None, &config);
+        assert_eq!((reading.soc, reading.battery_a, reading.charge_a, reading.discharge_a), (Some(80.0), None, None, 0.0));
+        assert_eq!(reading.rated_capacity_ah, 55.0);
+        assert!((reading.usable_capacity_ah - 33.0).abs() < 1e-9);
+        assert_eq!(reading.source, "inverter");
+    }
+
+    #[test]
+    fn the_bluetooth_fallback_keeps_an_out_of_range_inverter_percent_as_dev_did() {
+        let config = AutomationConfig { min_soc_percent: 20.0, ..AutomationConfig::default() };
+        let reading = EngineReading::from_snapshot(&inverter_fields("120", "100"), None, &config);
+        assert_eq!(reading.soc, Some(120.0));
+    }
+
+    #[test]
+    fn a_bms_that_reports_no_rated_capacity_falls_back_to_the_inverters_like_dev() {
+        let config = AutomationConfig { min_soc_percent: 20.0, ..AutomationConfig::default() };
+        let bms = bms_with(50, -5.0, 30.0, 0.0);
+        let reading = EngineReading::from_snapshot(&inverter_fields("80", "55"), Some(&bms), &config);
+        assert_eq!(reading.rated_capacity_ah, 55.0);
+        assert!((reading.usable_capacity_ah - 30.0).abs() < 1e-9, "{}", reading.usable_capacity_ah);
+        let plain = EngineReading::from_snapshot(&empty_snapshot(), Some(&bms), &config);
+        assert_eq!(plain.rated_capacity_ah, 100.0);
+    }
+
+    #[test]
+    fn a_reading_that_is_not_live_gives_no_battery_percent() {
+        let stale = BatteryReading {
+            kind: ReadingKind::Ble,
+            soc: Some(50.0),
+            volts: Some(26.0),
+            current_a: Some(-5.0),
+            remaining_ah: Some(50.0),
+            rated_ah: Some(100.0),
+            captured_at: None,
+            freshness: Freshness::Stale,
+            has_current: true,
+            fast_sampling: true,
+            detail: None,
+        };
+        let reading = EngineReading::from_reading(&stale, &empty_snapshot(), &AutomationConfig::default());
+        assert_eq!((reading.soc, reading.battery_a), (None, None));
+        assert_eq!(reading.usable_capacity_ah, 0.0);
+        let live = BatteryReading { freshness: Freshness::Live, ..stale };
+        let reading = EngineReading::from_reading(&live, &empty_snapshot(), &AutomationConfig::default());
+        assert_eq!((reading.soc, reading.battery_a), (Some(50.0), Some(-5.0)));
+    }
+
+    #[test]
+    fn an_empty_reading_leaves_the_engine_without_a_battery() {
+        let none = BatteryReading::empty(ReadingKind::None, Freshness::Unavailable);
+        let reading = EngineReading::from_reading(&none, &empty_snapshot(), &AutomationConfig::default());
+        assert_eq!((reading.soc, reading.battery_a, reading.rated_capacity_ah), (None, None, 100.0));
     }
 
     #[test]
