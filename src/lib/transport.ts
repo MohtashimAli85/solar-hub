@@ -22,6 +22,8 @@ const LOCAL_COMMANDS = new Set([
   "scan_bms_devices",
   "get_battery_state",
   "get_battery_connection",
+  "get_battery_reading",
+  "get_battery_setup",
   "connect_bms_device",
   "disconnect_bms_device",
   "get_saved_bms_device",

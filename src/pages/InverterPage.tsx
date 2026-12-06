@@ -7,7 +7,7 @@ import { SettingsControls } from "@/components/inverter/SettingsControls";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/switch";
 import { AlertCircle, ChevronRight, RefreshCw } from "lucide-react";
-import { useBatteryDevice } from "@/hooks/useBatteryDevice";
+import { useBattery } from "@/hooks/useBattery";
 import { useInverterDeviceDetails } from "@/hooks/useInverterDeviceDetails";
 import { useInverterSettings } from "@/hooks/useInverterSettings";
 import { useInverterSnapshot } from "@/hooks/useInverterSnapshot";
@@ -16,7 +16,7 @@ export function InverterPage() {
   const snapshotHook = useInverterSnapshot();
   const settingsHook = useInverterSettings();
   const deviceDetailsHook = useInverterDeviceDetails();
-  const battery = useBatteryDevice();
+  const battery = useBattery();
 
   const settings = settingsHook.settings ?? snapshotHook.snapshot?.settings ?? null;
   const isBusy =
@@ -57,11 +57,7 @@ export function InverterPage() {
         <EmptyState message="No inverter telemetry yet. Add Solar credentials in Settings, then refresh." />
       ) : (
         <>
-          <InverterHero
-            snapshot={snapshot}
-            battery={battery.snapshot}
-            batteryDeviceName={battery.connection?.device_name ?? null}
-          />
+          <InverterHero snapshot={snapshot} feed={battery} />
 
           <div className="grid items-start gap-4 lg:grid-cols-2">
             <OutputSourcePanel

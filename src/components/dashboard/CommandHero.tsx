@@ -1,16 +1,16 @@
-import { useEffect, useState } from "react";
 import { GridStatusPill } from "@/components/inverter/GridStatusPill";
 import { PvBreakdown } from "@/components/inverter/PvBreakdown";
 import { Skeleton } from "@/components/ui/switch";
+import { useNow } from "@/hooks/useNow";
 import { batteryEta, describeEta, EMPTY_TARGET_PERCENT, type SunOutlook } from "@/lib/batteryEta";
+import { etaInput, feedHasBattery, staleText, type BatteryFeed } from "@/lib/batteryReading";
 import { chargeState } from "@/lib/batteryStatus";
 import { fieldPowerWatts, fieldValue, flowPowerWatts, fmtDuration, fmtNumber } from "@/lib/format";
-import type { BatterySnapshot, ConnectionStatus, InverterSnapshot } from "@/lib/types";
+import type { BatteryReading, InverterSnapshot } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 interface CommandHeroProps {
-  battery: BatterySnapshot | null;
-  connection: ConnectionStatus | null;
+  feed: BatteryFeed;
   inverter: InverterSnapshot | null;
   inverterUpdatedAt: number | null;
   sunset: string | null;
@@ -24,15 +24,6 @@ function wattsParts(watts: number): { value: string; unit: string } {
   return abs >= 1000 ? { value: (abs / 1000).toFixed(2), unit: "kW" } : { value: String(Math.round(abs)), unit: "W" };
 }
 
-function useNow(intervalMs: number) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), intervalMs);
-    return () => window.clearInterval(id);
-  }, [intervalMs]);
-  return now;
-}
-
 function ageText(updatedAt: number | null, now: number): string | null {
   if (updatedAt == null) return null;
   const seconds = Math.max(0, Math.round((now - updatedAt) / 1000));
@@ -41,10 +32,13 @@ function ageText(updatedAt: number | null, now: number): string | null {
   return `updated ${fmtDuration(seconds / 60)} ago`;
 }
 
-export function CommandHero({ battery, connection, inverter, inverterUpdatedAt, sunset, outlook, batteryLoading, inverterLoading }: CommandHeroProps) {
+export function CommandHero({ feed, inverter, inverterUpdatedAt, sunset, outlook, batteryLoading, inverterLoading }: CommandHeroProps) {
   const now = useNow(10_000);
   const fields = inverter?.fields ?? {};
-  const bmsOk = connection?.connected ?? battery != null;
+  const source = feed.source;
+  const hasBattery = feedHasBattery(feed);
+  const showRate = source === "ble" || (source === "inverter" && feed.reading?.has_current === true);
+  const columns = 2 + (hasBattery ? 1 : 0) + (showRate ? 1 : 0);
   const cloudOk = inverter != null;
   const age = ageText(inverterUpdatedAt, now);
   const stale = inverterUpdatedAt != null && now - inverterUpdatedAt > 120_000;
@@ -54,19 +48,28 @@ export function CommandHero({ battery, connection, inverter, inverterUpdatedAt, 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 sm:px-5 py-3 text-xs">
         <span className="font-semibold uppercase tracking-wide text-muted-foreground">Live plant</span>
         <span className="ml-auto flex flex-wrap items-center gap-3 text-muted-foreground">
-          <StatusDot ok={bmsOk} label={bmsOk ? "Battery connected" : "Battery offline"} title={connection?.device_name ?? undefined} />
+          {source === "ble" ? <BmsStatus reading={feed.reading} deviceName={feed.deviceName} /> : null}
           <StatusDot ok={cloudOk && !stale} warn={cloudOk && stale} label={cloudOk ? `Inverter cloud${age ? ` · ${age}` : ""}` : "Inverter cloud offline"} />
         </span>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 sm:divide-x lg:grid-cols-4">
-        <BatteryColumn battery={battery} loading={batteryLoading} />
-        <RateColumn battery={battery} loading={batteryLoading} now={now} sunset={sunset} outlook={outlook} />
+      <div className={cn("grid grid-cols-1 sm:grid-cols-2 sm:divide-x", COLUMN_CLASS[columns])}>
+        {hasBattery ? <BatteryColumn feed={feed} loading={batteryLoading} now={now} /> : null}
+        {showRate ? <RateColumn reading={feed.reading} loading={batteryLoading} now={now} sunset={sunset} outlook={outlook} /> : null}
         <SolarColumn inverter={inverter} loading={inverterLoading} fields={fields} />
         <HouseColumn inverter={inverter} loading={inverterLoading} fields={fields} />
       </div>
     </section>
   );
+}
+
+const COLUMN_CLASS: Record<number, string> = { 2: "lg:grid-cols-2", 3: "lg:grid-cols-3", 4: "lg:grid-cols-4" };
+
+function BmsStatus({ reading, deviceName }: { reading: BatteryReading | null; deviceName: string | null }) {
+  const freshness = reading?.freshness ?? "unavailable";
+  if (freshness === "connecting") return <StatusDot ok={false} warn label="Battery connecting" title={deviceName ?? undefined} />;
+  const ok = freshness === "live";
+  return <StatusDot ok={ok} label={ok ? "Battery connected" : "Battery offline"} title={deviceName ?? undefined} />;
 }
 
 function Column({ label, children, className }: { label: string; children: React.ReactNode; className?: string }) {
@@ -87,14 +90,19 @@ function BigNumber({ value, unit, className }: { value: string; unit: string; cl
   );
 }
 
-function BatteryColumn({ battery, loading }: { battery: BatterySnapshot | null; loading: boolean }) {
-  const soc = battery?.soc ?? null;
+function BatteryColumn({ feed, loading, now }: { feed: BatteryFeed; loading: boolean; now: number }) {
+  const reading = feed.reading;
+  const soc = reading?.soc ?? null;
+  const fromInverter = feed.source === "inverter";
+  const stale = fromInverter ? staleText(reading, now) : null;
   return (
     <Column label="Battery">
       {loading ? (
         <Skeleton className="mt-2 h-12 w-32" />
-      ) : soc == null || !battery ? (
-        <p className="mt-1 text-sm text-muted-foreground">Connect the battery (BMS) on the Battery page.</p>
+      ) : soc == null || !reading ? (
+        <p className="mt-1 text-sm text-muted-foreground">
+          {fromInverter ? "Waiting for the inverter's battery reading." : "Connect the battery (BMS) on the Battery page."}
+        </p>
       ) : (
         <>
           <BigNumber value={fmtNumber(soc, 0)} unit="%" className={cn(soc < 20 && "text-destructive")} />
@@ -117,9 +125,23 @@ function BatteryColumn({ battery, loading }: { battery: BatterySnapshot | null; 
               aria-hidden
             />
           </div>
-          <p className="mt-2 text-xs tabular-nums text-muted-foreground">
-            {fmtNumber(battery.remaining_capacity, 1)} of {fmtNumber(battery.rated_capacity, 0)} Ah · {fmtNumber(battery.voltage, 1)} V
-          </p>
+          {fromInverter ? (
+            <>
+              <p className="mt-2 text-xs tabular-nums text-muted-foreground">
+                {fmtNumber(reading.volts, 1)} V
+                {reading.has_current && reading.current_a != null ? ` · ${fmtNumber(Math.abs(reading.current_a), 1)} A` : ""}
+              </p>
+              <p className="mt-1 text-micro text-muted-foreground">From the inverter</p>
+              {stale ? <p className="text-micro text-destructive">{stale}</p> : null}
+            </>
+          ) : (
+            <p className="mt-2 text-xs tabular-nums text-muted-foreground">
+              {reading.remaining_ah != null && reading.rated_ah != null
+                ? `${fmtNumber(reading.remaining_ah, 1)} of ${fmtNumber(reading.rated_ah, 0)} Ah · `
+                : ""}
+              {fmtNumber(reading.volts, 1)} V
+            </p>
+          )}
         </>
       )}
     </Column>
@@ -127,13 +149,13 @@ function BatteryColumn({ battery, loading }: { battery: BatterySnapshot | null; 
 }
 
 function RateColumn({
-  battery,
+  reading,
   loading,
   now,
   sunset,
   outlook,
 }: {
-  battery: BatterySnapshot | null;
+  reading: BatteryReading | null;
   loading: boolean;
   now: number;
   sunset: string | null;
@@ -146,28 +168,30 @@ function RateColumn({
       </Column>
     );
   }
-  if (!battery) {
+  if (!reading || reading.current_a == null || reading.volts == null) {
     return (
       <Column label="Charge / discharge">
         <p className="mt-1 text-sm text-muted-foreground">No battery readings yet.</p>
       </Column>
     );
   }
-  const state = chargeState(battery.current);
-  const watts = battery.voltage * battery.current;
+  const current = reading.current_a;
+  const state = chargeState(current);
+  const watts = reading.volts * current;
   const sunsetMs = sunset ? new Date(sunset).getTime() : NaN;
-  const eta = describeEta(batteryEta(battery, now), now, Number.isFinite(sunsetMs) && sunsetMs > now ? sunsetMs : null, outlook);
+  const input = etaInput(reading);
+  const eta = input ? describeEta(batteryEta(input, now), now, Number.isFinite(sunsetMs) && sunsetMs > now ? sunsetMs : null, outlook) : null;
   const moving = state === "charging" || state === "discharging";
   const power = wattsParts(watts);
-  const amps = `${fmtNumber(Math.abs(battery.current), 1)} A`;
+  const amps = `${fmtNumber(Math.abs(current), 1)} A`;
   const flow = state === "charging" ? `${amps} into the battery` : state === "discharging" ? `${amps} from the battery` : "no flow";
 
   return (
     <Column label={state === "charging" ? "Charging" : state === "discharging" ? "Discharging" : "Charge / discharge"}>
       <BigNumber value={moving ? power.value : "0"} unit={moving ? power.unit : "W"} className={cn(!moving && "text-muted-foreground")} />
       <p className="mt-2 text-xs tabular-nums text-muted-foreground">{flow}</p>
-      <p className="mt-2 text-sm font-medium tabular-nums">{eta.headline}</p>
-      {eta.detail ? <p className="text-xs text-muted-foreground">{eta.detail}</p> : null}
+      {eta ? <p className="mt-2 text-sm font-medium tabular-nums">{eta.headline}</p> : null}
+      {eta?.detail ? <p className="text-xs text-muted-foreground">{eta.detail}</p> : null}
     </Column>
   );
 }

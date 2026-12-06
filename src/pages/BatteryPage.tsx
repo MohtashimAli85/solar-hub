@@ -1,11 +1,13 @@
 import { BatteryTrends } from "@/components/battery/BatteryTrends";
 import { CellPackGrid } from "@/components/battery/CellPackGrid";
+import { InverterBatteryCard } from "@/components/battery/InverterBatteryCard";
 import { DeviceSelector } from "@/components/battery/DeviceSelector";
 import { PackHealthHero } from "@/components/battery/PackHealthHero";
 import { TemperatureGauges } from "@/components/battery/TemperatureGauges";
 import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/ui/switch";
+import { EmptyState, Skeleton } from "@/components/ui/switch";
 import { fmtNumber } from "@/lib/format";
+import { useBattery } from "@/hooks/useBattery";
 import { useBatteryDevice } from "@/hooks/useBatteryDevice";
 import { useBatteryHistory } from "@/hooks/useBatteryHistory";
 import { getSavedBmsDevice } from "@/lib/tauri";
@@ -17,7 +19,7 @@ import type { SavedBleDevice } from "@/lib/types";
 import { AlertCircle, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
-export function BatteryPage() {
+function BleBatteryPage() {
   const battery = useBatteryDevice();
   const [saved, setSaved] = useState<SavedBleDevice | null>(null);
   const history = useBatteryHistory(battery.snapshot);
@@ -118,4 +120,26 @@ export function BatteryPage() {
       )}
     </div>
   );
+}
+
+
+function InverterBatteryPage() {
+  const { reading } = useBattery();
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-xl font-bold tracking-tight sm:text-2xl">Battery</h1>
+        <p className="text-sm text-muted-foreground">How full the battery is, as the inverter reports it.</p>
+      </div>
+      <InverterBatteryCard reading={reading} />
+    </div>
+  );
+}
+
+export function BatteryPage() {
+  const { source, isLoading } = useBattery();
+  if (isLoading || source == null) return <Skeleton className="h-40 w-full" />;
+  if (source === "inverter") return <InverterBatteryPage />;
+  if (source === "ble") return <BleBatteryPage />;
+  return <EmptyState message="No battery is set up. Choose one in Settings." />;
 }

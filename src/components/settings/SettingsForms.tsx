@@ -45,7 +45,7 @@ function useFormSave(onSaved?: () => void) {
   return { settings: settings.data, loadError: settings.error, busy, message, error, run };
 }
 
-function FormFooter({
+export function FormFooter({
   busy,
   label,
   disabled,
@@ -79,7 +79,7 @@ function FormFooter({
   );
 }
 
-function Field({ id, label, help, children }: { id: string; label: string; help?: string; children: ReactNode }) {
+export function Field({ id, label, help, children }: { id: string; label: string; help?: string; children: ReactNode }) {
   return (
     <div className="space-y-1.5">
       <Label htmlFor={id}>{label}</Label>
