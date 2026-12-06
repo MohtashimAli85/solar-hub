@@ -10,7 +10,7 @@ use super::types::BatterySnapshot;
 use super::BatteryState;
 use crate::automation::config::{clamp_capacity_ah, clamp_nominal_v, AutomationConfig, BatterySource};
 use crate::automation::AutomationState;
-use crate::household::BatterySpec;
+use crate::household::{BatterySpec, Household};
 use crate::inverter::InverterState;
 use crate::storage::{
     forget_saved_ble_device, load_household, load_saved_ble_device, save_saved_ble_device, update_household, SavedBleDevice,
@@ -125,6 +125,32 @@ pub async fn get_battery_setup(app: AppHandle) -> Result<BatterySetup, String> {
     Ok(setup_view(&load_household(&app).battery(), load_saved_ble_device(&app)))
 }
 
+pub async fn apply_battery_change(
+    app: &AppHandle,
+    state: &BatteryState,
+    automation: &AutomationState,
+    household: &Household,
+    old: BatterySource,
+    new: BatterySource,
+) -> Result<(), String> {
+    let saved = load_saved_ble_device(app);
+    let change = source_change(old, new, saved.as_ref().is_some_and(SavedBleDevice::is_set));
+    if change.reset_estimates {
+        automation.battery_source_changed();
+    }
+    automation.apply_config(app, household.apply(automation.config().await)).await?;
+    if change.disconnect_ble {
+        let _op_lock = state.inner.op_lock.lock().await;
+        disconnect_device(state, app).await?;
+        state.forget_bms_data().await;
+    }
+    if change.reconnect_ble {
+        spawn_reconnect_loop(state.clone(), app.clone());
+    }
+    state.publish_reading(app).await;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn set_battery_setup(
     app: AppHandle,
@@ -139,21 +165,8 @@ pub async fn set_battery_setup(
         household.set_battery(next);
         Ok(sources)
     })?;
-    automation.apply_config(&app, household.apply(automation.config().await)).await?;
     let saved = load_saved_ble_device(&app);
-    let change = source_change(old, new, saved.as_ref().is_some_and(SavedBleDevice::is_set));
-    if change.disconnect_ble {
-        let _op_lock = state.inner.op_lock.lock().await;
-        disconnect_device(&state, &app).await?;
-        state.forget_bms_data().await;
-    }
-    if change.reset_estimates {
-        automation.battery_source_changed();
-    }
-    if change.reconnect_ble {
-        spawn_reconnect_loop(state.inner().clone(), app.clone());
-    }
-    state.publish_reading(&app).await;
+    apply_battery_change(&app, state.inner(), automation.inner(), &household, old, new).await?;
     Ok(setup_view(&household.battery(), saved))
 }
 
@@ -164,12 +177,15 @@ async fn read_one_ble_frame(app: &AppHandle, state: &BatteryState) -> Result<(),
     }
     {
         let _op_lock = state.inner.op_lock.lock().await;
-        *state.inner.latest_basic.lock().await = None;
+        if !state.connection_status().await.connected {
+            *state.inner.latest.lock().await = None;
+            *state.inner.latest_basic.lock().await = None;
+        }
         reconnect_saved(state, app).await?;
     }
     let started = std::time::Instant::now();
     while started.elapsed() < TEST_FRAME_WAIT {
-        if state.inner.latest_basic.lock().await.is_some() {
+        if state.inner.latest.lock().await.is_some() {
             return Ok(());
         }
         tokio::time::sleep(TEST_FRAME_POLL).await;

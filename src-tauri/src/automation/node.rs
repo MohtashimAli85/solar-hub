@@ -75,7 +75,18 @@ fn nvm_version(home: &Path) -> Option<String> {
 }
 
 fn runnable(path: &Path) -> bool {
-    path.is_file()
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && executable(&meta))
+}
+
+#[cfg(unix)]
+fn executable(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn executable(_meta: &std::fs::Metadata) -> bool {
+    true
 }
 
 pub fn find_node(saved: &str) -> Option<PathBuf> {
@@ -143,5 +154,21 @@ mod tests {
         assert_eq!(pick_nvm_version(None, &installed).as_deref(), Some("v20.11.0"));
         assert_eq!(pick_nvm_version(Some("22"), &installed).as_deref(), Some("v20.11.0"));
         assert_eq!(pick_nvm_version(None, &[]), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_without_an_execute_bit_is_not_runnable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("solar-hub-node-runnable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("node");
+        std::fs::write(&file, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!runnable(&file));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(runnable(&file));
+        assert!(!runnable(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

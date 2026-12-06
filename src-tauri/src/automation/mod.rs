@@ -143,8 +143,6 @@ pub struct AutomationState {
     /// the old state is dropped instead of making them wait for it.
     pub loads_changed: Arc<Notify>,
     pub loads_generation: Arc<std::sync::atomic::AtomicU64>,
-    /// Bumped when the battery source changes; the loop drops its estimated
-    /// SOC and night memory when it sees a new number.
     pub battery_source_generation: Arc<std::sync::atomic::AtomicU64>,
     /// A mode write that errored, and when: the inverter may still have taken
     /// it, so seeing that mode next isn't the family taking over.

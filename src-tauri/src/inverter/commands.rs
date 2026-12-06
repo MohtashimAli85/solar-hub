@@ -1,3 +1,4 @@
+use chrono::Utc;
 use serde::Deserialize;
 use tauri::{AppHandle, State};
 
@@ -5,10 +6,12 @@ use super::client::SolarCredentials;
 use super::client::SolarClient;
 use super::types::{DeviceDetails, InverterSettings, InverterSnapshot, SolarDevice};
 use super::InverterState;
+use crate::automation::config::{AutomationConfig, BatterySource};
+use crate::battery::reading::{resolve, InverterInput};
 use crate::battery::BatteryState;
 use crate::events;
 use crate::storage::{
-    get_gemini_api_key, get_groq_api_key, get_solar_password, load_app_settings, save_app_settings,
+    load_household, get_gemini_api_key, get_groq_api_key, get_solar_password, load_app_settings, save_app_settings,
     save_gemini_api_key, save_groq_api_key, save_solar_password, AppSettings,
 };
 
@@ -23,12 +26,27 @@ pub async fn get_inverter_snapshot(
         .read_inverter_snapshot(None)
         .await
         .map_err(|error| error.to_string())?;
-    let bms = if battery.connection_status().await.connected {
-        battery.latest_snapshot().await
-    } else {
-        None
+    let config = load_household(&app).apply(AutomationConfig::default());
+    let (battery_a, battery_v, no_battery) = match config.battery_source {
+        BatterySource::Ble => {
+            let bms = if battery.connection_status().await.connected {
+                battery.latest_snapshot().await
+            } else {
+                None
+            };
+            (bms.as_ref().map(|b| b.current), bms.as_ref().map(|b| b.voltage), false)
+        }
+        BatterySource::Inverter => {
+            let now = Utc::now();
+            let input = InverterInput { snapshot: &snapshot, captured_at: now, online: None };
+            let reading = resolve(BatterySource::Inverter, None, Some(&input), &config, now);
+            let volts = reading.volts.filter(|volts| reading.is_live() && *volts > 0.0);
+            let current = reading.current_a.filter(|_| reading.is_live() && reading.has_current);
+            (current, volts, false)
+        }
+        BatterySource::None | BatterySource::Unset => (None, None, true),
     };
-    snapshot.grid = Some(snapshot.grid_status(bms.as_ref().map(|b| b.current), bms.as_ref().map(|b| b.voltage)));
+    snapshot.grid = Some(snapshot.grid_status_for(battery_a, battery_v, no_battery));
     events::emit(&app, events::INVERTER_SNAPSHOT, &snapshot);
     battery.record_inverter_snapshot(&snapshot, None).await;
     battery.publish_reading(&app).await;

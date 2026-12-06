@@ -331,9 +331,8 @@ impl Notifier {
         self.inner.enabled.store(enabled, Ordering::Relaxed);
     }
 
-    /// Merges a patch and evaluates the rules this household's battery source
-    /// can raise. Battery alerts arrive from the BMS publisher in real time;
-    /// the engine feeds grid status and, off Bluetooth, the inverter's battery.
+    /// Merges a patch and evaluates every rule. Battery alerts arrive from the
+    /// BMS publisher in real time; the engine feeds grid status on each tick.
     pub async fn observe(&self, patch: Reading) {
         let source = *self.inner.source.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let raised = {

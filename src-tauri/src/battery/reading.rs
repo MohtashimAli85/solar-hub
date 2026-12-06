@@ -42,7 +42,6 @@ pub struct BatteryReading {
     pub kind: ReadingKind,
     pub soc: Option<f64>,
     pub volts: Option<f64>,
-    /// Signed: positive while charging.
     pub current_a: Option<f64>,
     pub remaining_ah: Option<f64>,
     pub rated_ah: Option<f64>,

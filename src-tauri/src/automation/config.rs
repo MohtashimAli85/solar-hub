@@ -33,6 +33,10 @@ fn saved_before_sources() -> BatterySource {
     BatterySource::Ble
 }
 
+fn owners_scooter_name() -> String {
+    "YD64071540".into()
+}
+
 fn default_nominal_v() -> f64 {
     DEFAULT_NOMINAL_V
 }
@@ -105,6 +109,7 @@ pub struct AutomationConfig {
     pub ev_battery_kwh: f64,
     pub ev_charger_watts: f64,
     pub ev_daily_use_pct: f64,
+    #[serde(default = "owners_scooter_name")]
     pub ev_ble_name: String,
     pub ev_ble_mac: String,
     /// Allows switching the scooter on to read a live %, then off again.
@@ -118,7 +123,6 @@ pub struct AutomationConfig {
 }
 
 impl AutomationConfig {
-    /// What a first run starts with: no household device is planned until it is set up.
     pub fn fresh() -> Self {
         Self {
             geyser_enabled: false,
@@ -347,6 +351,15 @@ mod tests {
         assert_eq!(AutomationConfig::from_saved(Some(saved.clone())), owners);
         let again = serde_json::to_value(AutomationConfig::from_saved(Some(saved.clone()))).unwrap();
         assert_eq!(again, saved);
+    }
+
+    #[test]
+    fn a_saved_file_without_the_scooter_name_reads_the_owners_scooter() {
+        let saved = serde_json::json!({ "enabled": true });
+        assert_eq!(AutomationConfig::from_saved(Some(saved)).ev_ble_name, "YD64071540");
+        assert_eq!(AutomationConfig::from_saved(None).ev_ble_name, "");
+        let named = serde_json::json!({ "ev_ble_name": "SCOOTER-1" });
+        assert_eq!(AutomationConfig::from_saved(Some(named)).ev_ble_name, "SCOOTER-1");
     }
 
     #[test]

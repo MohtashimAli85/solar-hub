@@ -157,8 +157,6 @@ impl BatteryState {
         self.resolve_reading(config.battery_source, &config, Utc::now()).await
     }
 
-    /// Emits `battery://reading` when the reading differs from the last one
-    /// sent, and at least every 30 s so the capture time keeps moving.
     pub async fn publish_reading(&self, app: &AppHandle) {
         let reading = self.current_reading(app).await;
         self.publish(app, reading).await;

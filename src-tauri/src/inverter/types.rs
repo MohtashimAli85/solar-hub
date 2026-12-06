@@ -189,8 +189,6 @@ impl InverterSnapshot {
         None
     }
 
-    /// Every field whose name looks battery-related, with its value, so the
-    /// real Solar of Things field names can be read off a live snapshot.
     pub fn battery_like_fields(&self) -> Vec<(String, String)> {
         let mut found: Vec<(String, String)> =
             self.fields.iter().filter(|(key, _)| battery_like(key)).map(|(key, raw)| (key.clone(), describe_field(raw))).collect();

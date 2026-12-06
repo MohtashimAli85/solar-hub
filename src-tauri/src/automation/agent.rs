@@ -499,7 +499,6 @@ const MODEL_KEYS: [(&str, &str, fn() -> Result<Option<String>, String>); 2] = [
 
 pub const NODE_MISSING: &str = "The AI needs Node.js, which wasn't found. Install it from nodejs.org.";
 
-/// Why the AI can't run yet: Node.js is missing, or a required key is.
 pub fn unavailable_reason(node_path: &str) -> Option<String> {
     if super::node::find_node(node_path).is_none() {
         return Some(NODE_MISSING.into());

@@ -718,7 +718,22 @@ pub struct EngineMemory {
 
 impl EngineMemory {
     fn battery_source_changed(&mut self) {
-        self.night = NightMemory::default();
+        let night = NightMemory {
+            last_written_mode: self.night.last_written_mode,
+            smart_load_applied: self.night.smart_load_applied,
+            ..NightMemory::default()
+        };
+        self.night = night;
+        let day = &mut self.day;
+        day.outage_drain.clear();
+        day.outage_warned_at = None;
+        day.lend_since = None;
+        day.sky = None;
+        day.low_pv_since = None;
+        day.low_pv_notified = false;
+        day.ai_next_at = None;
+        day.ai_failure_notified = false;
+        self.stuck_sbg_since = None;
     }
 
     fn reset_automation(&mut self) {
@@ -974,6 +989,23 @@ fn notice_reading(source: BatterySource, reading: &EngineReading) -> NotifyReadi
     }
 }
 
+fn battery_watts(source: BatterySource, reading: &EngineReading) -> Option<f64> {
+    match source {
+        BatterySource::Ble => reading
+            .battery_a
+            .or(reading.charge_a)
+            .or(Some(-reading.discharge_a))
+            .map(|amps| amps * pack_volts(reading)),
+        BatterySource::Inverter => reading.battery_a.map(|amps| amps * pack_volts(reading)).or_else(|| {
+            reading
+                .load_w
+                .filter(|_| reading.grid_on() == Some(false))
+                .map(|load| -(load - reading.pv_w.unwrap_or(0.0)).max(0.0))
+        }),
+        BatterySource::None | BatterySource::Unset => None,
+    }
+}
+
 fn watch_source(memory: &mut EngineMemory, generation: u64) -> bool {
     let changed = memory.source_generation.is_some_and(|seen| seen != generation);
     if changed {
@@ -1006,26 +1038,91 @@ async fn automate(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &Engi
         memory.loads.ask_ai_now();
     }
     if !config.battery_source.reads_battery() {
+        let cap = undo_app_changes(engine, memory, reading, ctx.clock.now).await;
         engine.set_phase(Phase::NoBattery).await;
         engine.set_reason("No battery: the loads run on spare sun only").await;
-        return normal_interval(config);
+        return cap.map_or(normal_interval(config), |cap| normal_interval(config).min(cap));
     }
     let sleep_for = match window {
         Window::Night => night_tick(engine, memory, reading, ctx).await,
         Window::Day => day_tick(engine, memory, reading, ctx).await,
     };
-    let sleep_for = if smart_load_allowed(config.battery_source, reading) {
-        match apply_smart_load(engine, memory, reading, ctx).await {
-            Some(cap) => sleep_for.min(cap),
-            None => sleep_for,
-        }
+    let smart_load_cap = if smart_load_allowed(config.battery_source, reading) {
+        apply_smart_load(engine, memory, reading, ctx).await
     } else {
-        sleep_for
+        release_smart_load(engine, memory, reading, ctx.clock.now).await
     };
+    let sleep_for = smart_load_cap.map_or(sleep_for, |cap| sleep_for.min(cap));
     match recover_stuck_sbg(engine, memory, reading).await {
         Some(cap) => sleep_for.min(cap),
         None => sleep_for,
     }
+}
+
+async fn undo_app_changes(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &EngineReading, now: NaiveDateTime) -> Option<Duration> {
+    let smart_load = release_smart_load(engine, memory, reading, now).await;
+    let mode = restore_app_mode(engine, memory, reading, now).await;
+    match (smart_load, mode) {
+        (Some(left), Some(right)) => Some(left.min(right)),
+        (left, right) => left.or(right),
+    }
+}
+
+async fn release_smart_load(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &EngineReading, now: NaiveDateTime) -> Option<Duration> {
+    let ours = memory.day.smart_load_applied == Some(true) || memory.night.smart_load_applied == Some(true);
+    if !ours || reading.grid_on() == Some(false) {
+        return None;
+    }
+    let already_off = reading.smart_load == Some(false);
+    if !already_off && !engine.config.dry_run {
+        if let Err(error) = engine.client.write_smart_load(None, false).await {
+            tracing::warn!("automation could not release smart load: {error}");
+            return Some(FAST_TICK);
+        }
+    }
+    for applied in [&mut memory.day.smart_load_applied, &mut memory.night.smart_load_applied] {
+        if *applied == Some(true) {
+            *applied = Some(false);
+        }
+    }
+    if !already_off {
+        let reason = "disable smart load — the app no longer manages it, so everything can run";
+        let window = memory.window.unwrap_or(Window::Night);
+        engine.record(now, window, "smart_load_off", None, None, None, true, &capitalize(reason));
+        engine.notify_action(reason).await;
+    }
+    None
+}
+
+async fn restore_app_mode(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &EngineReading, now: NaiveDateTime) -> Option<Duration> {
+    if memory.night.last_written_mode != Some(SBG_MODE) && memory.day.last_written_mode != Some(SBG_MODE) {
+        return None;
+    }
+    match reading.mode {
+        Some(SBG_MODE) => {}
+        Some(_) => {
+            memory.night.last_written_mode = None;
+            memory.day.last_written_mode = None;
+            return None;
+        }
+        None => return None,
+    }
+    if reading.grid_on() == Some(false) {
+        return None;
+    }
+    if !engine.write_mode(SOLAR_MODE).await {
+        return Some(FAST_TICK);
+    }
+    let written = (!engine.config.dry_run).then_some(SOLAR_MODE);
+    memory.night.last_written_mode = written;
+    memory.day.last_written_mode = written;
+    memory.night.effective_mode = Some(SOLAR_MODE);
+    memory.day.effective_mode = Some(SOLAR_MODE);
+    let reason = "switch to Solar — the app no longer manages the output mode";
+    let window = memory.window.unwrap_or(Window::Night);
+    engine.record(now, window, "solar", None, None, None, true, &capitalize(reason));
+    engine.notify_action(reason).await;
+    None
 }
 
 async fn water_reminder(
@@ -1123,15 +1220,7 @@ async fn loads_reminder(
             volts: pack_volts(reading),
             max_charge_a: reading.max_charge_a,
             charge_a: reading.charge_a,
-            battery_w: match source {
-                BatterySource::Ble => reading
-                    .battery_a
-                    .or(reading.charge_a)
-                    .or(Some(-reading.discharge_a))
-                    .map(|amps| amps * pack_volts(reading)),
-                BatterySource::Inverter => reading.battery_a.map(|amps| amps * pack_volts(reading)),
-                BatterySource::None | BatterySource::Unset => None,
-            },
+            battery_w: battery_watts(source, reading),
             pv_w: reading.pv_w,
             load_w: reading.load_w,
             forecast: ctx.forecast.as_ref(),
@@ -4846,6 +4935,100 @@ mod tests {
         assert_eq!(memory.day.smart_load_applied, Some(true));
         apply_smart_load(&engine, &mut memory, &reading(80.0, SBG_MODE, 300.0), &ctx(at(26, 12, 0))).await;
         assert_eq!(memory.day.smart_load_applied, Some(false), "the grid is back");
+    }
+
+    fn without_battery_source(h: &mut Harness, source: BatterySource) {
+        h.config.battery_source = source;
+    }
+
+    #[tokio::test]
+    async fn smart_load_the_app_turned_on_is_released_when_the_battery_source_goes_away() {
+        let mut h = Harness::new(true);
+        without_battery_source(&mut h, BatterySource::None);
+        let agent = FakeAgent::new(vec![]);
+        let engine = h.engine(&agent);
+        let mut memory = day_memory(SOLAR_MODE);
+        memory.day.smart_load_applied = Some(true);
+        let cut = EngineReading { smart_load: Some(true), ..reading(80.0, SOLAR_MODE, 300.0) };
+
+        let mut outage = EngineReading { smart_load: Some(true), ..reading(80.0, SOLAR_MODE, 300.0) };
+        outage.grid.on = Some(false);
+        automate(&engine, &mut memory, &outage, &ctx(at(26, 11, 0))).await;
+        assert_eq!(memory.day.smart_load_applied, Some(true), "the grid is still off, so it stays");
+
+        automate(&engine, &mut memory, &cut, &ctx(at(26, 11, 5))).await;
+        assert_eq!(memory.day.smart_load_applied, Some(false));
+        assert!(h.notifier.sent.lock().unwrap().iter().any(|body| body.contains("disable smart load")));
+    }
+
+    #[tokio::test]
+    async fn smart_load_is_released_when_the_inverter_stops_reporting_current() {
+        let mut h = Harness::new(true);
+        without_battery_source(&mut h, BatterySource::Inverter);
+        let agent = FakeAgent::new(vec![]);
+        let engine = h.engine(&agent);
+        let mut memory = day_memory(SOLAR_MODE);
+        memory.day.smart_load_applied = Some(true);
+        let no_current = EngineReading { battery_a: None, smart_load: Some(true), ..reading(80.0, SOLAR_MODE, 300.0) };
+        assert!(!smart_load_allowed(BatterySource::Inverter, &no_current));
+        release_smart_load(&engine, &mut memory, &no_current, at(26, 11, 0)).await;
+        assert_eq!(memory.day.smart_load_applied, Some(false));
+
+        let mut untouched = day_memory(SOLAR_MODE);
+        release_smart_load(&engine, &mut untouched, &no_current, at(26, 11, 0)).await;
+        assert_eq!(untouched.day.smart_load_applied, None, "only what the app set is undone");
+    }
+
+    #[tokio::test]
+    async fn an_output_mode_the_app_set_is_put_back_when_the_battery_source_goes_away() {
+        let mut h = Harness::new(true);
+        without_battery_source(&mut h, BatterySource::Unset);
+        let agent = FakeAgent::new(vec![]);
+        let engine = h.engine(&agent);
+        let mut memory = night_memory();
+        memory.night.last_written_mode = Some(SBG_MODE);
+        memory.night.effective_mode = Some(SBG_MODE);
+        automate(&engine, &mut memory, &reading(70.0, SBG_MODE, 300.0), &ctx(at(26, 23, 0))).await;
+        assert_eq!(memory.night.effective_mode, Some(SOLAR_MODE));
+        assert!(h.decisions().iter().any(|row| row.mode == "solar"));
+
+        let mut theirs = night_memory();
+        theirs.night.last_written_mode = Some(SBG_MODE);
+        automate(&engine, &mut theirs, &reading(70.0, SOLAR_MODE, 300.0), &ctx(at(26, 23, 5))).await;
+        assert_eq!(theirs.night.last_written_mode, None, "the family already changed it");
+    }
+
+    #[test]
+    fn a_source_change_clears_the_old_batterys_state_but_keeps_what_the_app_set() {
+        let mut memory = day_memory(SBG_MODE);
+        memory.day.last_written_mode = Some(SBG_MODE);
+        memory.day.smart_load_applied = Some(true);
+        memory.day.outage_drain.push_back((at(26, 11, 0), 40.0));
+        memory.day.outage_warned_at = Some(at(26, 11, 0));
+        memory.day.lend_since = Some(at(26, 11, 0));
+        memory.night.last_written_mode = Some(SBG_MODE);
+        memory.night.smart_load_applied = Some(true);
+        memory.night.est_soc = Some(55.0);
+        memory.loads.set_grid_now(Some("the geyser"));
+        memory.battery_source_changed();
+        assert!(memory.day.outage_drain.is_empty() && memory.day.outage_warned_at.is_none() && memory.day.lend_since.is_none());
+        assert_eq!(memory.night.est_soc, None);
+        assert_eq!((memory.day.last_written_mode, memory.day.smart_load_applied), (Some(SBG_MODE), Some(true)));
+        assert_eq!((memory.night.last_written_mode, memory.night.smart_load_applied), (Some(SBG_MODE), Some(true)));
+        assert!(memory.loads.grid_now().is_some(), "load state is left alone");
+    }
+
+    #[test]
+    fn the_inverter_without_current_estimates_the_draw_from_the_house_during_load_shedding() {
+        let mut shedding = EngineReading { battery_a: None, pv_w: Some(300.0), ..reading(70.0, SOLAR_MODE, 1100.0) };
+        shedding.grid.on = Some(false);
+        assert_eq!(battery_watts(BatterySource::Inverter, &shedding), Some(-800.0));
+        shedding.pv_w = Some(1500.0);
+        assert_eq!(battery_watts(BatterySource::Inverter, &shedding), Some(0.0));
+        let on_grid = EngineReading { battery_a: None, ..reading(70.0, SOLAR_MODE, 1100.0) };
+        assert_eq!(battery_watts(BatterySource::Inverter, &on_grid), None);
+        let measured = EngineReading { battery_a: Some(-10.0), ..reading(70.0, SOLAR_MODE, 1100.0) };
+        assert_eq!(battery_watts(BatterySource::Inverter, &measured), Some(-512.0));
     }
 
     #[tokio::test]

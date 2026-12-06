@@ -8,6 +8,7 @@ use tauri::{AppHandle, State};
 
 use crate::automation::config::BatterySource;
 use crate::automation::AutomationState;
+use crate::battery::commands::apply_battery_change;
 use crate::battery::manager::{disconnect_device, spawn_reconnect_loop};
 use crate::battery::BatteryState;
 use crate::energy::watchpower::WatchPowerEnergy;
@@ -101,6 +102,7 @@ pub async fn import_mac_setup(
     inverter: State<'_, InverterState>,
     watchpower: State<'_, WatchPowerClient>,
     automation: State<'_, AutomationState>,
+    battery: State<'_, BatteryState>,
     setup: PhoneSetup,
 ) -> Result<(), String> {
     save_app_settings(&app, &setup.settings)?;
@@ -134,21 +136,21 @@ pub async fn import_mac_setup(
         }
     }
     let from_mac = setup.battery;
-    let (household, ()) = update_household(&app, |household| {
-        let mut battery = household.battery();
-        if battery.source == BatterySource::Unset {
-            match from_mac {
-                Some(chosen) => battery = chosen,
-                None if has_bms => battery.source = BatterySource::Ble,
-                None => return Ok(()),
+    let (household, (old, new)) = update_household(&app, |household| {
+        let current = household.battery();
+        let mut next = match from_mac {
+            Some(chosen) => chosen,
+            None if has_bms && current.source == BatterySource::Unset => {
+                BatterySpec { source: BatterySource::Ble, ..current.clone() }
             }
-            battery.clamp();
-            household.set_battery(battery);
-        }
-        Ok(())
+            None => return Ok((current.source, current.source)),
+        };
+        next.clamp();
+        let sources = (current.source, next.source);
+        household.set_battery(next);
+        Ok(sources)
     })?;
-    automation.apply_config(&app, household.apply(automation.config().await)).await?;
-    Ok(())
+    apply_battery_change(&app, battery.inner(), automation.inner(), &household, old, new).await
 }
 
 #[tauri::command]

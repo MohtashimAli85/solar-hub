@@ -125,6 +125,7 @@ const BATTERY_CHECK_SHARE: f64 = 0.5;
 const NIGHT_REFUSAL: &str = "Nothing pressed: the geyser doesn't run at night. It heats in the sun from tomorrow morning.";
 /// How long the AI gets to answer a drain before the app turns the geyser down itself.
 const GEYSER_DRAIN_GRACE_MINUTES: i64 = 3;
+const PV_HELD_BACK_MARGIN_W: f64 = 100.0;
 /// The inverter cloud only reports every few minutes; a press is judged on a
 /// reading taken at least this long after it.
 const GEYSER_SETTLE_SECONDS: i64 = 90;
@@ -1350,6 +1351,7 @@ struct GeyserControl {
     /// The live battery has been draining with the geyser on since then.
     drain_since: Option<NaiveDateTime>,
     drain_w: f64,
+    import_since: Option<NaiveDateTime>,
     /// What the geyser may draw now without overloading the inverter.
     room_w: f64,
     /// The geyser must come down now for the inverter's sake: no waiting.
@@ -2735,8 +2737,17 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
             .flatten()
             .map(|radiation| radiation * config.pv_array_watts / 1000.0 * input.pv_ratio)
     };
+    let importing = input.pv_w.zip(input.load_w).is_some_and(|(pv, load)| load > pv + PV_HELD_BACK_MARGIN_W);
+    if input.no_battery && importing && geyser_running.is_some() {
+        memory.geyser.import_since.get_or_insert(now);
+    } else {
+        memory.geyser.import_since = None;
+    }
+    let import_sustained = memory.geyser.import_since.is_some_and(|since| now - since >= Duration::minutes(GEYSER_DRAIN_GRACE_MINUTES));
+    let cooling_off = memory.geyser.stepped_down_at.is_some_and(|at| now - at < Duration::minutes(GEYSER_UP_AFTER_DOWN_MINUTES));
+    let pv_held_back = !cooling_off && if importing { geyser_running.is_some() && !import_sustained } else { true };
     let pv_now_w = match (input.pv_w, forecast_pv(now)) {
-        (Some(live), Some(forecast)) if held_back || input.no_battery => Some(live.max(forecast)),
+        (Some(live), Some(forecast)) if held_back || (input.no_battery && pv_held_back) => Some(live.max(forecast)),
         (Some(live), _) => Some(live),
         (None, forecast) => forecast,
     };
@@ -7142,6 +7153,58 @@ mod tests {
         let weak = step(&mut memory, &without_battery(day_at(at(11, 0), 0.0, 300.0, 300.0, dim, config)));
         assert!(weak.geyser_command.is_none(), "{:?}", weak.status.geyser.row.note);
         assert!(memory.grid_now().is_none());
+    }
+
+    fn geyser_row_without_battery(memory: &mut LoadsMemory, now: NaiveDateTime, pv: f64, load: f64, sky: &'static Forecast, config: &'static AutomationConfig) -> LoadsStep {
+        step(memory, &without_battery(day_at(now, 0.0, pv, load, sky, config)))
+    }
+
+    fn geyser_on_at_800(memory: &mut LoadsMemory) {
+        memory.detector.running.insert(LoadKind::Geyser, Running { watts: 800.0, since: at(10, 40) });
+    }
+
+    #[test]
+    fn without_a_battery_a_clearly_importing_house_stops_the_geyser_after_a_short_wait() {
+        let (config, sky) = (leak(rules_config()), leak(sunny(550.0)));
+        let mut memory = sunny_app(at(11, 0));
+        geyser_on_at_800(&mut memory);
+        let first = geyser_row_without_battery(&mut memory, at(11, 0), 500.0, 1100.0, sky, config);
+        assert_ne!(first.status.geyser.row.phase, LoadPhase::Stop, "one low reading is not an import");
+        let mut last = first;
+        for minute in 1..=4 {
+            last = geyser_row_without_battery(&mut memory, at(11, minute), 500.0, 1100.0, sky, config);
+        }
+        assert_eq!(last.status.geyser.row.phase, LoadPhase::Stop, "{:?}", last.status.geyser.row.note);
+        assert!(last.status.geyser.row.note.unwrap().contains("spare sun can't carry"));
+    }
+
+    #[test]
+    fn without_a_battery_a_held_back_panel_keeps_the_geyser_on_the_forecast() {
+        let (config, sky) = (leak(rules_config()), leak(sunny(550.0)));
+        let mut memory = sunny_app(at(11, 0));
+        geyser_on_at_800(&mut memory);
+        for minute in 0..=10 {
+            let result = geyser_row_without_battery(&mut memory, at(11, minute), 1100.0, 1100.0, sky, config);
+            assert_ne!(result.status.geyser.row.phase, LoadPhase::Stop, "minute {minute}: {:?}", result.status.geyser.row.note);
+        }
+    }
+
+    #[test]
+    fn without_a_battery_a_geyser_just_turned_down_waits_before_trusting_the_forecast_again() {
+        let (config, sky) = (leak(rules_config()), leak(sunny(550.0)));
+        let mut fresh = sunny_app(at(11, 10));
+        let ready = geyser_row_without_battery(&mut fresh, at(11, 10), 300.0, 300.0, sky, config);
+        assert!(ready.geyser_command.is_some(), "{:?}", ready.status.geyser.row.note);
+
+        let mut cooling = sunny_app(at(11, 10));
+        cooling.geyser.stepped_down_at = Some(at(11, 0));
+        let waiting = geyser_row_without_battery(&mut cooling, at(11, 10), 300.0, 300.0, sky, config);
+        assert!(waiting.geyser_command.is_none(), "{:?}", waiting.status.geyser.row.note);
+
+        let mut later = sunny_app(at(11, 40));
+        later.geyser.stepped_down_at = Some(at(11, 0));
+        let again = geyser_row_without_battery(&mut later, at(11, 40), 300.0, 300.0, sky, config);
+        assert!(again.geyser_command.is_some(), "{:?}", again.status.geyser.row.note);
     }
 
     #[test]
