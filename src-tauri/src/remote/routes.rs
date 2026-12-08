@@ -34,6 +34,8 @@ const DESKTOP_ONLY: &[&str] = &[
     "regenerate_remote_pin",
     "remove_remote_phone",
     "forget_saved_bms",
+    "set_battery_setup",
+    "test_battery_source",
     "hide_watchpower_device",
     "show_watchpower_device",
     "remove_watchpower_account",
@@ -167,6 +169,8 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "get_battery_state" => to_json(bat::get_battery_state(app.state()).await),
         "get_battery_connection" => to_json(bat::get_battery_connection(app.state()).await),
         "get_saved_bms_device" => to_json(bat::get_saved_bms_device(app.clone()).await),
+        "get_battery_reading" => to_json(bat::get_battery_reading(app.clone(), app.state()).await),
+        "get_battery_setup" => to_json(bat::get_battery_setup(app.clone()).await),
 
         "forget_saved_bms" => to_json(bat::forget_saved_bms(app.clone(), app.state()).await),
 
@@ -254,6 +258,7 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "get_automation_decisions" => to_json(auto::get_automation_decisions(app.state(), arg(args, "limit")?).await),
         "mark_water_done" => to_json(auto::mark_water_done(app.clone(), app.state()).await),
         "mark_geyser_done" => to_json(auto::mark_geyser_done(app.clone(), app.state()).await),
+        "answer_geyser_cloudy" => to_json(auto::answer_geyser_cloudy(app.clone(), app.state(), arg(args, "onNow")?).await),
         "skip_scooter_today" => to_json(auto::skip_scooter_today(app.clone(), app.state()).await),
         "edit_load" => to_json(auto::edit_load(app.clone(), app.state(), arg(args, "edit")?).await),
         "name_load" => to_json(auto::name_load(app.state(), arg(args, "name")?).await),
@@ -328,6 +333,7 @@ struct PhoneSetup {
     watchpower_user: String,
     watchpower_password: String,
     bms_name: Option<String>,
+    battery: crate::household::BatterySpec,
 }
 
 fn phone_setup(app: &AppHandle) -> Result<PhoneSetup, String> {
@@ -339,6 +345,7 @@ fn phone_setup(app: &AppHandle) -> Result<PhoneSetup, String> {
         bms_name: crate::storage::load_saved_ble_device(app)
             .map(|device| device.name)
             .filter(|name| !name.is_empty()),
+        battery: crate::storage::load_household(app).battery(),
     })
 }
 

@@ -10,7 +10,7 @@ use super::{bill_readings, local_now, Backfill, EnergyState, EnergySummary};
 use crate::events;
 use crate::inverter::client::SolarClient;
 use crate::inverter::InverterError;
-use crate::notifications::Notifier;
+use crate::notifications::{Importance, Notifier};
 
 const REFRESH_EVERY: Duration = Duration::from_secs(10 * 60);
 /// The login can come in a moment after start (the Keychain may ask first).
@@ -49,6 +49,7 @@ async fn publish(state: &EnergyState, app: &AppHandle) {
                     .unwrap_or_else(|| format!("Meter {meter}"));
                 let evenness = if summary.configured_meters.len() == 2 { "both meters" } else { "the meters" };
                 notifier.send(
+                    Importance::Action,
                     &format!("Switch to {label}"),
                     &format!("Move the changeover to {label} now to keep {evenness} even this bill."),
                 );
@@ -65,7 +66,7 @@ pub(super) async fn send_meter_alert(state: &EnergyState, summary: &EnergySummar
         return;
     };
     if let Some(alert) = state.due_meter_alert(summary).await {
-        notifier.send(&alert.title, &alert.body);
+        notifier.send(Importance::Action, &alert.title, &alert.body);
     }
 }
 

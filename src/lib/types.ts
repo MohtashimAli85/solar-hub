@@ -34,6 +34,45 @@ export interface BatterySnapshot {
   time_to_15_hours: number | null;
 }
 
+export type BatterySource = "unset" | "ble" | "inverter" | "none";
+
+export type BatteryFreshness = "live" | "stale" | "connecting" | "unavailable";
+
+export interface BatterySetup {
+  source: BatterySource;
+  capacity_ah: number | null;
+  nominal_v: number;
+  ble_device: SavedBleDevice | null;
+}
+
+export interface BatterySetupInput {
+  source: BatterySource;
+  capacity_ah: number | null;
+  nominal_v: number;
+}
+
+export interface BatteryReading {
+  kind: "ble" | "inverter" | "none";
+  soc: number | null;
+  volts: number | null;
+  current_a: number | null;
+  remaining_ah: number | null;
+  rated_ah: number | null;
+  captured_at: string | null;
+  freshness: BatteryFreshness;
+  has_current: boolean;
+  fast_sampling: boolean;
+}
+
+export interface BatteryTestResult {
+  ok: boolean;
+  soc: number | null;
+  volts: number | null;
+  current_a: number | null;
+  has_current: boolean;
+  message: string;
+}
+
 export interface InverterSettings {
   output_source_priority: string;
   output_source_priority_value: number | null;
@@ -162,6 +201,7 @@ export interface GeyserStatus extends LoadRow {
   check: GeyserCheck | null;
   watch_until: LocalDateTime | null;
   elements: GeyserElements | null;
+  asking_since: LocalDateTime | null;
 }
 
 export type ElementState = "heating" | "keep_warm" | "off";
@@ -321,6 +361,7 @@ export type AutomationPhase =
   | "night_verifying"
   | "night_on_battery"
   | "night_reserve"
+  | "no_battery"
   | "user_hold"
   | "paused"
   | "blocked";
@@ -499,6 +540,7 @@ export interface AppSettings {
   saved_ble_device_name: string;
   latitude: number | null;
   longitude: number | null;
+  node_path: string;
   has_gemini_api_key: boolean;
   has_groq_api_key: boolean;
 }
@@ -532,6 +574,7 @@ export interface SolarSettingsInput {
   longitude?: number | null;
   gemini_api_key?: string;
   groq_api_key?: string;
+  node_path?: string;
 }
 
 export interface SolarDevice {
@@ -825,10 +868,10 @@ export interface ApplianceSpec {
 export type DeviceSpec =
   | { kind: "inverter"; max_watts: number; pv_array_watts: number }
   | { kind: "battery"; capacity_ah: number }
-  | { kind: "geyser";[field: string]: unknown }
-  | { kind: "water_motor";[field: string]: unknown }
-  | { kind: "scooter";[field: string]: unknown }
-  | { kind: "hotplate";[field: string]: unknown }
+  | { kind: "geyser"; [field: string]: unknown }
+  | { kind: "water_motor"; [field: string]: unknown }
+  | { kind: "scooter"; [field: string]: unknown }
+  | { kind: "hotplate"; [field: string]: unknown }
   | ({ kind: "appliance" } & ApplianceSpec);
 
 export interface HouseholdDevice {

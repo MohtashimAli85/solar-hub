@@ -312,7 +312,7 @@ impl EnergyState {
             wake: Arc::new(Notify::new()),
             config: Arc::new(Mutex::new(config)),
             live: Arc::new(Mutex::new(Live {
-                tz: chrono_tz::Asia::Karachi,
+                tz: crate::computer::time_zone(),
                 configured: true,
                 today: None,
                 today_points: Vec::new(),

@@ -1,42 +1,22 @@
 import { useState, type ReactNode } from "react";
+import { BatterySourceForm } from "@/components/settings/BatterySourceForm";
 import { PairScreen } from "@/components/remote/PairScreen";
 import { PhoneAccessCard } from "@/components/settings/PhoneAccessCard";
-import {
-  PhoneAlertsCard,
-  phoneAlertsAvailable,
-} from "@/components/settings/PhoneAlertsCard";
+import { PhoneAlertsCard, phoneAlertsAvailable } from "@/components/settings/PhoneAlertsCard";
 import { PhoneLinkCard } from "@/components/settings/PhoneLinkCard";
 import { RemindersCard } from "@/components/settings/RemindersCard";
-import {
-  AiKeysForm,
-  LocationForm,
-  SolarOfThingsForm,
-} from "@/components/settings/SettingsForms";
+import { AiKeysForm, LocationForm, SolarOfThingsForm } from "@/components/settings/SettingsForms";
 import { WatchPowerAccountCard } from "@/components/settings/WatchPowerAccountCard";
 import { SolarAccountRemove } from "@/components/settings/SolarAccountRemove";
 import { SectionTitle } from "@/components/automation/shared";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useComputerName } from "@/hooks/useComputerName";
 import { useLink } from "@/hooks/useLink";
 import { useSources } from "@/hooks/useSources";
 import { isAndroidApp, isDesktop } from "@/lib/transport";
 
-function SettingsCard({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description: ReactNode;
-  children: ReactNode;
-}) {
+function SettingsCard({ title, description, children }: { title: string; description: ReactNode; children: ReactNode }) {
   return (
     <Card>
       <CardHeader>
@@ -54,14 +34,9 @@ export function SettingsPage() {
   const onItsOwn = useLink().mode === "local";
   const computer = useComputerName();
   const sources = useSources();
-  const solarSource = sources.data?.find(
-    (source) => source.kind === "solar_of_things",
-  );
-  const watchpowerSource = sources.data?.find(
-    (source) => source.kind === "watchpower",
-  );
-  const watchpowerOnly =
-    solarSource?.configured === false && watchpowerSource?.configured === true;
+  const solarSource = sources.data?.find((source) => source.kind === "solar_of_things");
+  const watchpowerSource = sources.data?.find((source) => source.kind === "watchpower");
+  const watchpowerOnly = solarSource?.configured === false && watchpowerSource?.configured === true;
 
   const solarCard =
     watchpowerOnly && !showSolar ? (
@@ -78,8 +53,7 @@ export function SettingsPage() {
         title="Solar of Things"
         description={
           <>
-            The login for the inverter cloud. The password is kept in the
-            computer's password store, never in a file.
+            The login for the inverter cloud. The password is kept in the computer's password store, never in a file.
             {isAndroidApp && !onItsOwn
               ? ` This phone keeps a copy from ${computer({ determiner: "the" })} so it can read the inverter when ${computer({ determiner: "the" })} is off.`
               : ""}
@@ -92,12 +66,7 @@ export function SettingsPage() {
     );
 
   if (pairing) {
-    return (
-      <PairScreen
-        onPaired={() => setPairing(false)}
-        onCancel={() => setPairing(false)}
-      />
-    );
+    return <PairScreen onPaired={() => setPairing(false)} onCancel={() => setPairing(false)} />;
   }
 
   const computerCard = (
@@ -114,21 +83,14 @@ export function SettingsPage() {
   return (
     <div className="space-y-8">
       <div>
-        <h1 className="text-xl font-bold tracking-tight sm:text-2xl">
-          Settings
-        </h1>
+        <h1 className="text-xl font-bold tracking-tight sm:text-2xl">Settings</h1>
         <p className="text-sm text-muted-foreground sm:text-base">
-          {watchpowerOnly
-            ? "Your inverter login and location."
-            : "Inverter logins, location, AI keys and phone access."}
+          {watchpowerOnly ? "Your inverter login and location." : "Inverter logins, location, AI keys and phone access."}
         </p>
       </div>
 
       <section className="space-y-4">
-        <SectionTitle
-          eyebrow="Inverter"
-          title="Where Solar Hub reads your system"
-        />
+        <SectionTitle eyebrow="Inverter" title="Where Solar Hub reads your system" />
         {watchpowerOnly ? (
           <>
             <WatchPowerAccountCard />
@@ -152,6 +114,15 @@ export function SettingsPage() {
         </SettingsCard>
       </section>
 
+      {solarSource?.configured === false ? null : (
+        <section className="space-y-4">
+          <SectionTitle eyebrow="Battery" title="Where the battery data comes from" />
+          <SettingsCard title="Battery" description="Where Solar Hub gets the battery's charge, voltage and current.">
+            <BatterySourceForm />
+          </SettingsCard>
+        </section>
+      )}
+
       {onItsOwn ? (
         <section className="space-y-4">
           <SectionTitle eyebrow="App" title="Your computer" />
@@ -162,10 +133,7 @@ export function SettingsPage() {
       {watchpowerOnly || onItsOwn ? null : (
         <>
           <section className="space-y-4">
-            <SectionTitle
-              eyebrow="Automation"
-              title="What the automation plans with"
-            />
+            <SectionTitle eyebrow="Automation" title="What the automation plans with" />
             <SettingsCard
               title="AI keys"
               description="The automation asks an AI to check its plans. Keys are kept in the computer's password store."

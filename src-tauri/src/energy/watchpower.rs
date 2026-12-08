@@ -229,7 +229,7 @@ async fn day_points(
 }
 
 fn machine_tz() -> Tz {
-    iana_time_zone::get_timezone().ok().and_then(|name| name.parse().ok()).unwrap_or(chrono_tz::Asia::Karachi)
+    crate::computer::time_zone()
 }
 
 async fn refresh(
