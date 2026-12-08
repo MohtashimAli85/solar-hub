@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::automation::agent::{EvDayRow, LoadsAiInput};
 use crate::automation::config::AutomationConfig;
-use crate::automation::history::{Sample, CLOUD_SOURCE};
+use crate::automation::history::{Sample, CLOUD_SOURCE, CLOUD_SOURCE_DRAW};
 use crate::automation::solar::{self, PvPoint};
 use crate::automation::telemetry::{soc_per_ah, FULL_SOC};
 use crate::automation::weather::{Forecast, PERFORMANCE_RATIO};
@@ -632,7 +632,10 @@ pub fn pv_ratio(samples: &[Sample], forecast: &Forecast, pv_array_watts: f64, si
     };
     let free: Vec<f64> = recent
         .iter()
-        .filter(|s| s.soc.map_or(s.source == CLOUD_SOURCE, |soc| soc < 95.0) && s.battery_a.is_some_and(|amps| amps >= 1.0) && !capped(s))
+        .filter(|s| {
+            s.source == CLOUD_SOURCE_DRAW
+                || s.soc.map_or(s.source == CLOUD_SOURCE, |soc| soc < 95.0) && s.battery_a.is_some_and(|amps| amps >= 1.0) && !capped(s)
+        })
         .filter_map(|s| ratio(s))
         .collect();
     let floors: Vec<f64> = recent
@@ -6393,6 +6396,28 @@ mod tests {
         samples.extend((0..30).map(held));
         let after = pv_ratio(&crate::automation::history::panel_samples(&samples, at(0, 0)), &sun, 4000.0, at(0, 0)).unwrap();
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn cloud_readings_under_the_house_load_count_as_free_panel_output() {
+        let sun = sunny(800.0);
+        let radiation = sun.radiation_during(at(12, 0)).unwrap();
+        let draw = |i: u32| Sample {
+            at: at(12, i),
+            soc: None,
+            load_w: Some(radiation * 4.0 * 0.9),
+            pv_w: Some(radiation * 4.0 * 0.55),
+            battery_a: None,
+            battery_v: Some(27.0),
+            grid_on: Some(true),
+            grid_basis: String::new(),
+            mode: None,
+            source: CLOUD_SOURCE.into(),
+        };
+        let samples: Vec<Sample> = (0..14).map(draw).collect();
+        assert_eq!(pv_ratio(&samples, &sun, 4000.0, at(0, 0)), None);
+        let ratio = pv_ratio(&crate::automation::history::panel_samples(&samples, at(0, 0)), &sun, 4000.0, at(0, 0)).unwrap();
+        assert!((ratio - 0.55).abs() < 0.01, "{ratio}");
     }
 
     #[test]

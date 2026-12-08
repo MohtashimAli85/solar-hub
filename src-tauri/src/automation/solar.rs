@@ -9,7 +9,7 @@
 use chrono::{Duration, NaiveDateTime, Timelike};
 use serde::Serialize;
 
-use crate::automation::history::{Sample, CLOUD_SOURCE};
+use crate::automation::history::{Sample, CLOUD_SOURCE, CLOUD_SOURCE_DRAW};
 use crate::automation::weather::Forecast;
 
 const SLOTS: usize = 48;
@@ -62,6 +62,9 @@ pub struct PvShape {
 }
 
 fn free_running(sample: &Sample) -> bool {
+    if sample.source == CLOUD_SOURCE_DRAW {
+        return true;
+    }
     if sample.source == CLOUD_SOURCE && sample.battery_a.is_some() {
         return sample.soc.is_none_or(|soc| soc < HELD_BACK_SOC);
     }

@@ -37,7 +37,8 @@ const SLEEP_HOURS: std::ops::Range<u32> = 0..6;
 const STANDBY_DARK_PV_W: f64 = 50.0;
 const STANDBY_MAX_A: f64 = 3.0;
 const STANDBY_MIN_SAMPLES: usize = 6;
-pub const CLOUD_SURPLUS_W: f64 = 150.0;
+pub const CLOUD_SOURCE_DRAW: &str = "cloud-draw";
+pub const CLOUD_MARGIN_W: f64 = 150.0;
 const ABSORPTION_MIN_V: f64 = 27.8;
 const ABSORPTION_MARGIN_V: f64 = 0.15;
 const MEASURED_CAP_MIN_A: f64 = 20.0;
@@ -737,9 +738,14 @@ pub fn panel_samples(samples: &[Sample], since: NaiveDateTime) -> Vec<Sample> {
     let top_volts = rows.iter().filter_map(|s| s.battery_v).fold(0.0, f64::max);
     let absorbing = |volts: f64| top_volts >= ABSORPTION_MIN_V && volts >= top_volts - ABSORPTION_MARGIN_V;
     for row in rows.iter_mut().filter(|s| s.source == CLOUD_SOURCE && s.battery_a.is_none()) {
-        let (Some(pv), Some(load), Some(volts)) = (row.pv_w, row.load_w, row.battery_v) else { continue };
+        let (Some(pv), Some(load)) = (row.pv_w, row.load_w) else { continue };
         let surplus = pv - load;
-        if surplus < CLOUD_SURPLUS_W || volts <= 0.0 || absorbing(volts) || row.soc.is_some_and(|soc| soc >= FULL_SOC) {
+        if -surplus >= CLOUD_MARGIN_W {
+            row.source = CLOUD_SOURCE_DRAW.into();
+            continue;
+        }
+        let Some(volts) = row.battery_v else { continue };
+        if surplus < CLOUD_MARGIN_W || volts <= 0.0 || absorbing(volts) || row.soc.is_some_and(|soc| soc >= FULL_SOC) {
             continue;
         }
         let amps = surplus / volts;
@@ -1194,6 +1200,19 @@ mod tests {
         assert_eq!(amps[2], None, "panels level with the house were held back");
         assert_eq!(amps[3], None, "a battery in absorption tapers its charge");
         assert!(amps[4].is_some());
+    }
+
+    #[test]
+    fn cloud_readings_with_the_house_drawing_more_than_the_panels_give_are_full_output() {
+        let rows = vec![
+            charging_day(CLOUD_SOURCE, 1500.0, 1700.0, 27.0),
+            charging_day(CLOUD_SOURCE, 1500.0, 1700.0, 28.5),
+            charging_day(CLOUD_SOURCE, 1500.0, 1600.0, 27.0),
+            charging_day(CLOUD_SOURCE, 1500.0, 1400.0, 27.0),
+        ];
+        let out = panel_samples(&rows, at(1, 0, 0));
+        assert!(out[..2].iter().all(|s| s.source == CLOUD_SOURCE_DRAW && s.battery_a.is_none()));
+        assert!(out[2..].iter().all(|s| s.source == CLOUD_SOURCE && s.battery_a.is_none()));
     }
 
     #[test]
