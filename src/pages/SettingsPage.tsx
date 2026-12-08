@@ -10,6 +10,7 @@ import { LocationForm, NodePathForm, SolarOfThingsForm } from "@/components/sett
 import { WatchPowerAccountCard } from "@/components/settings/WatchPowerAccountCard";
 import { SolarAccountRemove } from "@/components/settings/SolarAccountRemove";
 import { SectionTitle } from "@/components/automation/shared";
+import { GoToAnchor } from "@/components/layout/GoToAnchor";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useComputerName } from "@/hooks/useComputerName";
@@ -17,15 +18,29 @@ import { useLink } from "@/hooks/useLink";
 import { useSources } from "@/hooks/useSources";
 import { isAndroidApp, isDesktop } from "@/lib/transport";
 
-function SettingsCard({ title, description, children }: { title: string; description: ReactNode; children: ReactNode }) {
+function SettingsCard({
+  title,
+  description,
+  children,
+  anchor,
+  onReveal,
+}: {
+  title: string;
+  description: ReactNode;
+  children: ReactNode;
+  anchor: string;
+  onReveal?: () => void;
+}) {
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{title}</CardTitle>
-        <CardDescription>{description}</CardDescription>
-      </CardHeader>
-      <CardContent>{children}</CardContent>
-    </Card>
+    <GoToAnchor id={anchor} onReveal={onReveal}>
+      <Card>
+        <CardHeader>
+          <CardTitle>{title}</CardTitle>
+          <CardDescription>{description}</CardDescription>
+        </CardHeader>
+        <CardContent>{children}</CardContent>
+      </Card>
+    </GoToAnchor>
   );
 }
 
@@ -42,6 +57,8 @@ export function SettingsPage() {
   const solarCard =
     watchpowerOnly && !showSolar ? (
       <SettingsCard
+        anchor="settings.solar-of-things"
+        onReveal={() => setShowSolar(true)}
         title="Solar of Things"
         description="Only if you also have a Solar of Things inverter. It adds the battery, inverter and automation pages."
       >
@@ -51,6 +68,7 @@ export function SettingsPage() {
       </SettingsCard>
     ) : (
       <SettingsCard
+        anchor="settings.solar-of-things"
         title="Solar of Things"
         description={
           <>
@@ -72,6 +90,7 @@ export function SettingsPage() {
 
   const computerCard = (
     <SettingsCard
+      anchor="settings.computer"
       title="Your computer"
       description="Connect to Solar Hub on your computer to see its automation."
     >
@@ -94,13 +113,17 @@ export function SettingsPage() {
         <SectionTitle eyebrow="Inverter" title="Where Solar Hub reads your system" />
         {watchpowerOnly ? (
           <>
-            <WatchPowerAccountCard />
+            <GoToAnchor id="settings.watchpower">
+              <WatchPowerAccountCard />
+            </GoToAnchor>
             {solarCard}
           </>
         ) : (
           <>
             {solarCard}
-            <WatchPowerAccountCard />
+            <GoToAnchor id="settings.watchpower">
+              <WatchPowerAccountCard />
+            </GoToAnchor>
           </>
         )}
       </section>
@@ -108,6 +131,7 @@ export function SettingsPage() {
       <section className="space-y-4">
         <SectionTitle eyebrow="Site" title="Where the panels are" />
         <SettingsCard
+          anchor="settings.location"
           title="Location"
           description="Used for sunrise, sunset and the weather forecast behind the sun curve."
         >
@@ -118,7 +142,7 @@ export function SettingsPage() {
       {solarSource?.configured === false ? null : (
         <section className="space-y-4">
           <SectionTitle eyebrow="Battery" title="Where the battery data comes from" />
-          <SettingsCard title="Battery" description="Where Solar Hub gets the battery's charge, voltage and current.">
+          <SettingsCard anchor="settings.battery" title="Battery" description="Where Solar Hub gets the battery's charge, voltage and current.">
             <BatterySourceForm />
           </SettingsCard>
         </section>
@@ -136,6 +160,7 @@ export function SettingsPage() {
           <section className="space-y-4">
             <SectionTitle eyebrow="Automation" title="What the automation plans with" />
             <SettingsCard
+              anchor="settings.ai"
               title="AI providers"
               description="The automation asks an AI to check its plans. Keys are kept in the computer's password store."
             >
@@ -145,7 +170,7 @@ export function SettingsPage() {
               </div>
             </SettingsCard>
             {isDesktop ? (
-              <SettingsCard title="Node.js" description="The AI runs on Node.js.">
+              <SettingsCard anchor="settings.node" title="Node.js" description="The AI runs on Node.js.">
                 <NodePathForm />
               </SettingsCard>
             ) : null}
@@ -153,17 +178,33 @@ export function SettingsPage() {
 
           <section className="space-y-4">
             <SectionTitle eyebrow="App" title="Reminders and phone" />
-            <RemindersCard />
-            {isDesktop ? <PhoneAccessCard /> : null}
-            {isAndroidApp ? <PhoneLinkCard /> : null}
+            <GoToAnchor id="settings.reminders">
+              <RemindersCard />
+            </GoToAnchor>
+            {isDesktop ? (
+              <GoToAnchor id="settings.phone-access">
+                <PhoneAccessCard />
+              </GoToAnchor>
+            ) : null}
+            {isAndroidApp ? (
+              <GoToAnchor id="settings.computer">
+                <PhoneLinkCard />
+              </GoToAnchor>
+            ) : null}
           </section>
         </>
       )}
-      {watchpowerOnly && isAndroidApp && !onItsOwn ? <PhoneLinkCard /> : null}
+      {watchpowerOnly && isAndroidApp && !onItsOwn ? (
+        <GoToAnchor id="settings.computer">
+          <PhoneLinkCard />
+        </GoToAnchor>
+      ) : null}
       {phoneAlertsAvailable ? (
         <section className="space-y-4">
           <SectionTitle eyebrow="Phone" title="Alerts on this phone" />
-          <PhoneAlertsCard />
+          <GoToAnchor id="settings.phone-alerts">
+            <PhoneAlertsCard />
+          </GoToAnchor>
         </section>
       ) : null}
     </div>

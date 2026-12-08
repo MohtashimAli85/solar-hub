@@ -1,6 +1,7 @@
 import { AlertCircle, Copy, Plus } from "lucide-react";
 import type { ReactNode } from "react";
 import { SectionTitle } from "@/components/automation/shared";
+import { GoToAnchor } from "@/components/layout/GoToAnchor";
 import { Skeleton } from "@/components/ui/skeleton";
 import { GeyserSettings, HotplateSettings, ScooterSettings, type SettingsProps } from "@/components/automation/LoadsSettings";
 import { WaterTankSettings } from "@/components/automation/WaterTankSettings";
@@ -15,11 +16,11 @@ import type { DeviceKind, HouseholdDevice } from "@/lib/types";
 
 type LoadKind = Extract<DeviceKind, "geyser" | "water_motor" | "scooter" | "hotplate">;
 
-const LOADS: { kind: LoadKind; label: string; form: (props: SettingsProps) => ReactNode }[] = [
-  { kind: "geyser", label: "Geyser", form: (props) => <GeyserSettings {...props} /> },
-  { kind: "water_motor", label: "Water motor", form: (props) => <WaterTankSettings {...props} /> },
-  { kind: "scooter", label: "Scooter", form: (props) => <ScooterSettings {...props} /> },
-  { kind: "hotplate", label: "Hotplate", form: (props) => <HotplateSettings {...props} /> },
+const LOADS: { kind: LoadKind; label: string; anchor: string; form: (props: SettingsProps) => ReactNode }[] = [
+  { kind: "geyser", label: "Geyser", anchor: "devices.geyser", form: (props) => <GeyserSettings {...props} /> },
+  { kind: "water_motor", label: "Water motor", anchor: "devices.water-motor", form: (props) => <WaterTankSettings {...props} /> },
+  { kind: "scooter", label: "Scooter", anchor: "devices.scooter", form: (props) => <ScooterSettings {...props} /> },
+  { kind: "hotplate", label: "Hotplate", anchor: "devices.hotplate", form: (props) => <HotplateSettings {...props} /> },
 ];
 
 export function DevicesPage() {
@@ -81,7 +82,9 @@ export function DevicesPage() {
 
           <section className="space-y-3">
             <SectionTitle eyebrow="System" title="Inverter and battery" />
-            <SystemSettings {...formProps(config)} />
+            <GoToAnchor id="devices.system">
+              <SystemSettings {...formProps(config)} />
+            </GoToAnchor>
           </section>
 
           <section className="space-y-3">
@@ -92,9 +95,13 @@ export function DevicesPage() {
                 scooter's Bluetooth name.
               </p>
             ) : null}
-            {LOADS.map(({ kind, form }) => {
+            {LOADS.map(({ kind, anchor, form }) => {
               const device = find(kind);
-              return device ? <div key={kind}>{form({ ...formProps(config), actions: controls(device) })}</div> : null;
+              return device ? (
+                <GoToAnchor key={kind} id={anchor}>
+                  {form({ ...formProps(config), actions: controls(device) })}
+                </GoToAnchor>
+              ) : null;
             })}
             {missing.length > 0 ? (
               <div className="flex flex-wrap items-center gap-2">
@@ -108,13 +115,15 @@ export function DevicesPage() {
             ) : null}
           </section>
 
-          <AppliancesSettings
-            devices={devices}
-            busy={busy}
-            onAdd={(name, appliance) => add.mutateAsync({ kind: "appliance", name, appliance })}
-            onSave={(device) => update.mutateAsync(device)}
-            onRemove={(id) => remove.mutate(id)}
-          />
+          <GoToAnchor id="devices.appliances">
+            <AppliancesSettings
+              devices={devices}
+              busy={busy}
+              onAdd={(name, appliance) => add.mutateAsync({ kind: "appliance", name, appliance })}
+              onSave={(device) => update.mutateAsync(device)}
+              onRemove={(id) => remove.mutate(id)}
+            />
+          </GoToAnchor>
         </>
       )}
     </div>
