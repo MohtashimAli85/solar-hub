@@ -1,3 +1,4 @@
+import { InfoHint } from "@/components/shared/InfoHint";
 import { ArrowLeftRight, CircleCheck, TriangleAlert } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Cell, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -222,7 +223,7 @@ export function UnitsCard({ sn }: { sn?: string }) {
                 {multi ? (
                   <>
                     <FieldSeparator />
-                    <SettingsSection title="Past units" hint="Say which meter the grid was on.">
+                    <SettingsSection title="Past units" hint="Say which meter the grid was on." info="Tell the app which meter earlier grid units were used on, so each meter's total is right.">
                       <AssignPast
                         meters={meters}
                         open={editor === "assign"}
@@ -239,7 +240,7 @@ export function UnitsCard({ sn }: { sn?: string }) {
                   </>
                 ) : null}
                 <FieldSeparator />
-                <SettingsSection title="Reading day" hint="When the meters are read each month.">
+                <SettingsSection title="Reading day" hint="When the meters are read each month." info="The day each month the meter is read for your bill. Units are counted from this day.">
                   <ReadingPicker
                     day={summary.bill_reading_day}
                     time={summary.bill_reading_time}
@@ -272,7 +273,7 @@ export function UnitsCard({ sn }: { sn?: string }) {
                   </>
                 ) : null}
                 <FieldSeparator />
-                <SettingsSection title="Inverter's own draw" hint="Grid power its log doesn't show.">
+                <SettingsSection title="Inverter's own draw" hint="Grid power its log doesn't show." info="Power the inverter itself takes from the grid, even with no load. Its log doesn't show it.">
                   <div className="space-y-4">
                     <StandbyField
                       watts={summary.standby_w}
@@ -305,13 +306,14 @@ export function UnitsCard({ sn }: { sn?: string }) {
   );
 }
 
-function SettingsSection({ title, hint, children }: { title: string; hint: string; children: ReactNode }) {
+function SettingsSection({ title, hint, info, children }: { title: string; hint: string; info?: string; children: ReactNode }) {
   const id = useId();
   return (
     <section aria-labelledby={id} className="grid gap-3 @2xl/field-group:grid-cols-[14rem_minmax(0,1fr)] @2xl/field-group:gap-8">
       <div className="space-y-0.5">
         <h3 id={id} className="text-sm font-medium">
           {title}
+          {info ? <> <InfoHint text={info} label={`About ${title}`} /></> : null}
         </h3>
         <FieldDescription>{hint}</FieldDescription>
       </div>
@@ -1313,7 +1315,7 @@ function MeterBars({
   return (
     <div className="space-y-2 text-sm tabular-nums">
       {target != null ? (
-        <div className={BAR_ROW} aria-hidden>
+        <div className={BAR_ROW}>
           <span className="hidden sm:block" />
           <div className="relative col-span-2 h-4 sm:col-span-1">
             <span
@@ -1323,7 +1325,7 @@ function MeterBars({
               )}
               style={{ left: pct(target) }}
             >
-              even {fmtOne(target)}
+              even {fmtOne(target)} <InfoHint text="The mark where every meter ends up with the same units by the reading day." label="About even" />
             </span>
           </div>
         </div>

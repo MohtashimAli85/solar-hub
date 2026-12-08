@@ -1,3 +1,4 @@
+import { InfoHint } from "@/components/shared/InfoHint";
 import { Fragment, useState, type FormEvent, type ReactNode } from "react";
 import { GeyserHeatTime } from "./GeyserHeatTime";
 import { GeyserRemotePanel } from "@/components/automation/GeyserRemotePanel";
@@ -815,7 +816,11 @@ export function SolarLoadsCard({
         <h3 className="inline-flex items-center gap-2 text-label font-semibold uppercase tracking-wide text-muted-foreground">
           <Sun className="size-4" aria-hidden /> Solar loads
         </h3>
-        {header ? <span className="text-xs tabular-nums text-muted-foreground">{header}</span> : null}
+        {header ? (
+          <span className="text-xs tabular-nums text-muted-foreground">
+            {header} <InfoHint text="Spare is the sun power left after the house and the loads already on are covered." label="About spare sun" />
+          </span>
+        ) : null}
       </div>
       {quiet ? (
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm">

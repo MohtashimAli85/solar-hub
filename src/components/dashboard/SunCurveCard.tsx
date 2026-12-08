@@ -1,3 +1,4 @@
+import { InfoHint } from "@/components/shared/InfoHint";
 import { Area, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { RefreshCw, SunMedium } from "lucide-react";
 import type { ReactNode } from "react";
@@ -91,13 +92,14 @@ function houseSplit(point: MeasuredPv): string {
     .join(" · ");
 }
 
-function LegendLine({ color, dashed, label }: { color: string; dashed?: boolean; label: string }) {
+function LegendLine({ color, dashed, label, hint }: { color: string; dashed?: boolean; label: string; hint?: string }) {
   return (
     <span className="inline-flex items-center gap-1.5">
       <svg width="16" height="6" aria-hidden>
         <line x1="0" y1="3" x2="16" y2="3" stroke={color} strokeWidth="2" strokeDasharray={dashed ? "3 3" : undefined} />
       </svg>
       {label}
+      {hint ? <InfoHint text={hint} label={`About ${label}`} /> : null}
     </span>
   );
 }
@@ -375,7 +377,7 @@ export function SunCurveCard({
         </ResponsiveContainer>
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-micro text-muted-foreground">
-        <LegendLine color={VIZ.accent} label="Forecast" />
+        <LegendLine color={VIZ.accent} label="Forecast" hint="How much power the weather forecast expects the panels to make through the day." />
         <LegendLine color={REAL} label="Real panels" />
         {hasHouse ? <LegendLine color={HOUSE} label="House used" /> : null}
         {hasGrid ? <LegendArea color={FROM_GRID} label="House from grid" /> : null}

@@ -16,6 +16,15 @@ const PHASE_LABELS: Record<AutomationPhase, string> = {
   blocked: "Needs setup",
 };
 
+export const PHASE_HINTS: Partial<Record<AutomationPhase, string>> = {
+  day: "By day the house stays on SBG, the battery-first mode, unless the sun is really gone.",
+  night_deciding: "Deciding tonight's plan: stay in Solar mode or run the house on the battery.",
+  night_verifying: "Running on the battery and measuring the real draw before trusting the plan.",
+  night_on_battery: "The house runs on the battery until it reaches the reserve level.",
+  night_reserve: "The reserve is kept. Solar mode carries the rest of the night.",
+  user_hold: "You changed the mode by hand, so automation waits for the next window.",
+};
+
 export const PHASE_VARIANTS: Record<AutomationPhase, "secondary" | "info" | "success" | "warning" | "destructive"> = {
   idle: "secondary",
   day: "info",

@@ -1,3 +1,4 @@
+import { InfoHint } from "@/components/shared/InfoHint";
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -7,7 +8,7 @@ import type { AutomationConfig, AutomationInsights, AutomationStatus } from "@/l
 import { cn } from "@/lib/utils";
 import { FlaskConical, RefreshCw, Settings } from "lucide-react";
 import { BudgetBar } from "./BudgetBar";
-import { automationPhaseLabel, clock, modelLabel, PHASE_VARIANTS, relativeUntil } from "./shared";
+import { automationPhaseLabel, clock, modelLabel, PHASE_HINTS, PHASE_VARIANTS, relativeUntil } from "./shared";
 import { Skeleton } from "@/components/ui/skeleton";
 
 interface AutomationHeroProps {
@@ -84,6 +85,7 @@ export function AutomationHero({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant={PHASE_VARIANTS[status.phase]}>{automationPhaseLabel(status.phase)}</Badge>
+            {PHASE_HINTS[status.phase] ? <InfoHint text={PHASE_HINTS[status.phase]!} label="What this step means" /> : null}
             {status.boost_until ? (
               <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium tabular-nums">
                 Oven boost · on battery until {clock(status.boost_until)}
@@ -109,6 +111,7 @@ export function AutomationHero({
               <Label htmlFor="automation-dry-run" className="text-xs text-muted-foreground">
                 Dry run
               </Label>
+              <InfoHint text="The app decides but writes nothing to the inverter. It only shows what it would do." label="About dry run" />
               <Switch id="automation-dry-run" checked={config.dry_run} disabled={saving} onCheckedChange={setDryRun} />
             </div>
             <Button variant="outline" size="sm" onClick={onCheckNow} disabled={checking || !status.enabled}>

@@ -1,4 +1,5 @@
-import { automationPhaseLabel, clock, PHASE_VARIANTS, relativeUntil } from "@/components/automation/shared";
+import { InfoHint } from "@/components/shared/InfoHint";
+import { automationPhaseLabel, clock, PHASE_HINTS, PHASE_VARIANTS, relativeUntil } from "@/components/automation/shared";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -56,9 +57,13 @@ export function AutomationSummaryCard({ status, failed = false, onOpen }: { stat
         </h3>
         <div className="flex items-center gap-1.5">
           {status.enabled && status.dry_run ? (
-            <span className="text-micro font-medium uppercase tracking-wide text-sky-600 dark:text-sky-400">dry run</span>
+            <>
+              <span className="text-micro font-medium uppercase tracking-wide text-sky-600 dark:text-sky-400">dry run</span>
+              <InfoHint text="The app decides but writes nothing to the inverter. It only shows what it would do." label="About dry run" />
+            </>
           ) : null}
           <Badge variant={PHASE_VARIANTS[status.phase]}>{automationPhaseLabel(status.phase)}</Badge>
+          {PHASE_HINTS[status.phase] ? <InfoHint text={PHASE_HINTS[status.phase]!} label="What this step means" /> : null}
         </div>
       </div>
       {plan && status.enabled ? <p className="text-lg font-semibold leading-tight tabular-nums">{plan}</p> : null}

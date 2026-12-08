@@ -1,3 +1,4 @@
+import { InfoHint } from "@/components/shared/InfoHint";
 import { GridStatusPill } from "@/components/inverter/GridStatusPill";
 import { PvBreakdown } from "@/components/inverter/PvBreakdown";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -72,10 +73,13 @@ function BmsStatus({ reading, deviceName }: { reading: BatteryReading | null; de
   return <StatusDot ok={ok} label={ok ? "Battery connected" : "Battery offline"} title={deviceName ?? undefined} />;
 }
 
-function Column({ label, children, className }: { label: string; children: React.ReactNode; className?: string }) {
+function Column({ label, hint, children, className }: { label: string; hint?: string; children: React.ReactNode; className?: string }) {
   return (
     <div className={cn("border-t px-4 sm:px-5 py-4 first:border-t-0 sm:[&:nth-child(2)]:border-t-0 lg:border-t-0", className)}>
-      <p className="text-micro font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
+      <p className="text-micro font-medium uppercase tracking-wide text-muted-foreground">
+        {label}
+        {hint ? <> <InfoHint text={hint} label={`About ${label}`} /></> : null}
+      </p>
       {children}
     </div>
   );
@@ -96,7 +100,7 @@ function BatteryColumn({ feed, loading, now }: { feed: BatteryFeed; loading: boo
   const fromInverter = feed.source === "inverter";
   const stale = fromInverter ? staleText(reading, now) : null;
   return (
-    <Column label="Battery">
+    <Column label="Battery" hint="How full the battery is. The lower it is, the less time it can run the house.">
       {loading ? (
         <>
           <Skeleton className="mt-2 h-12 w-32" />

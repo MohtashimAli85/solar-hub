@@ -34,6 +34,7 @@ export function BatteryTrends({ history }: BatteryTrendsProps) {
               data={history}
               dataKey="soc"
               label="State of charge"
+              hint="How full the battery is, in percent."
               unit="%"
               color={COLORS.soc}
               domain={[0, 100]}

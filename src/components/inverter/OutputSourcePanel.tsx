@@ -1,3 +1,4 @@
+import { InfoHint } from "@/components/shared/InfoHint";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { OUTPUT_MODES } from "@/lib/types";
@@ -50,7 +51,8 @@ export function OutputSourcePanel({
     >
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-label font-semibold uppercase tracking-wide text-muted-foreground">
-          {title}
+          {title}{" "}
+          <InfoHint text="Solar: sun, then grid. SBG: sun, then battery. Utility: grid, then battery, and the sun is not used." label="About output source" />
         </h3>
         {pending || smartLoadPending ? (
           <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -58,7 +60,7 @@ export function OutputSourcePanel({
           </span>
         ) : (
           <span className="text-xs tabular-nums text-muted-foreground">
-            Charging from <span className="text-foreground">{settings?.charger_source_priority ?? "–"}</span>
+            Charging from <InfoHint text="Which source is allowed to charge the battery." label="About charging from" /> <span className="text-foreground">{settings?.charger_source_priority ?? "–"}</span>
           </span>
         )}
       </div>
@@ -96,7 +98,7 @@ export function OutputSourcePanel({
       >
         <div>
           <p className="text-sm font-medium">
-            Smart load{" "}
+            Smart load <InfoHint text="On cuts heavy loads and connections not on the backup line, to protect the battery. Off lets everything run." label="About smart load" />{" "}
             <span className="text-xs text-muted-foreground">
               {smartLoadOn ? "on — heavy loads cut" : "off — everything runs"}
             </span>
