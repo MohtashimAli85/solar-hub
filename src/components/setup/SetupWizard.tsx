@@ -22,7 +22,7 @@ import {
 import type { BatterySetup, BatterySource, WatchPowerDevice } from "@/lib/types";
 
 type Provider = "watchpower" | "solar_of_things";
-type Step = "provider" | "sign_in" | "location" | "panels" | "battery" | "ai" | "done";
+type Step = "provider" | "sign_in" | "location" | "panels" | "battery" | "ai" | "live" | "done";
 
 const STEPS: Record<Provider, { id: Step; label: string }[]> = {
   watchpower: [
@@ -39,6 +39,7 @@ const STEPS: Record<Provider, { id: Step; label: string }[]> = {
     { id: "panels", label: "Panels" },
     { id: "battery", label: "Battery" },
     { id: "ai", label: "AI" },
+    { id: "live", label: "Automation" },
     { id: "done", label: "Done" },
   ],
 };
@@ -285,8 +286,12 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
   const [panelValues, setPanelValues] = useState<Record<string, string>>({});
   const [battery, setBattery] = useState<BatterySource | null>(null);
   const onItsOwn = useLink().mode === "local";
-  const steps = STEPS[provider ?? "watchpower"].filter((entry) => !onItsOwn || entry.id !== "ai");
+  const steps = STEPS[provider ?? "watchpower"].filter((entry) => !onItsOwn || (entry.id !== "ai" && entry.id !== "live"));
   const afterBattery: Step = onItsOwn ? "done" : "ai";
+  const queryClient = useQueryClient();
+  const [goingLive, setGoingLive] = useState(false);
+  const [wentLive, setWentLive] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
   const afterPanels: Step = provider === "solar_of_things" ? "battery" : "done";
   const saved = settings.data;
   const aiProviders = useAiProviders().data?.length ?? 0;
@@ -422,12 +427,57 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
             title="AI for the automation"
             description="The automation asks an AI to check its plans. Without one the app still shows readings and alerts, but won't switch anything. You can add one later in Settings."
           >
-            <AiProvidersForm submitLabel="Continue" onSaved={() => setStep("done")}>
+            <AiProvidersForm submitLabel="Continue" onSaved={() => setStep("live")}>
               <BackButton onClick={() => setStep("battery")} />
-              <Button type="button" variant="ghost" onClick={() => setStep("done")}>
+              <Button type="button" variant="ghost" onClick={() => setStep("live")}>
                 Skip, no automation
               </Button>
             </AiProvidersForm>
+          </StepCard>
+        ) : null}
+
+        {step === "live" ? (
+          <StepCard
+            title="Let the app switch things for real?"
+            description="Go live turns the automation on and takes it out of dry run, so it changes the inverter's mode and presses the geyser by itself. Until then it only shows what it would do."
+          >
+            <div className="space-y-5">
+              {aiProviders === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  The automation also needs an AI provider, and you haven't added one. Go live still sets it up, but nothing is switched until you add a provider in Settings.
+                </p>
+              ) : null}
+              <p className="text-sm text-muted-foreground">
+                Not yet keeps it off and in dry run. You can turn it on later in the Automation tab.
+              </p>
+              {liveError ? <p className="text-sm text-destructive">{liveError}</p> : null}
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <BackButton onClick={() => setStep("ai")} />
+                <Button variant="outline" disabled={goingLive} onClick={() => setStep("done")}>
+                  Not yet
+                </Button>
+                <Button
+                  disabled={goingLive}
+                  onClick={async () => {
+                    setGoingLive(true);
+                    setLiveError(null);
+                    try {
+                      const config = await getAutomationConfig();
+                      await updateAutomationConfig({ ...config, enabled: true, dry_run: false });
+                      await queryClient.invalidateQueries({ queryKey: ["automation"] });
+                      setWentLive(true);
+                      setStep("done");
+                    } catch (error) {
+                      setLiveError(String(error));
+                    } finally {
+                      setGoingLive(false);
+                    }
+                  }}
+                >
+                  {goingLive ? <Loader2 className="animate-spin" /> : null} Go live
+                </Button>
+              </div>
+            </div>
           </StepCard>
         ) : null}
 
@@ -466,7 +516,11 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
                           ? `${aiProviders} AI ${aiProviders === 1 ? "provider" : "providers"} saved`
                           : "No AI provider yet. The automation stays off; readings and alerts still work. Add one in Settings."}
                       </SummaryRow>
-                      <SummaryRow done={false}>The automation is off until you turn it on in the Automation tab.</SummaryRow>
+                      <SummaryRow done={wentLive}>
+                        {wentLive
+                          ? "The automation is on and out of dry run."
+                          : "The automation is off and in dry run until you turn it on in the Automation tab."}
+                      </SummaryRow>
                       <SummaryRow done={false}>
                         The geyser, scooter, hotplate and water motor start off. Add them later on the Devices tab.
                       </SummaryRow>
@@ -475,7 +529,7 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
                 </ul>
               )}
               <div className="flex flex-wrap items-center justify-end gap-2">
-                <BackButton onClick={() => setStep(provider === "solar_of_things" ? (onItsOwn ? "battery" : "ai") : "panels")} />
+                <BackButton onClick={() => setStep(provider === "solar_of_things" ? (onItsOwn ? "battery" : "live") : "panels")} />
                 <Button onClick={onFinish}>
                   Open dashboard <ArrowRight />
                 </Button>

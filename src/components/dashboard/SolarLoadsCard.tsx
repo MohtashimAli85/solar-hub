@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger } from "@/components/ui/select";
 import type {
   AutomationConfig,
+  AutomationStatus,
   EditState,
   ElementState,
   GeyserCheck,
@@ -410,6 +411,14 @@ function decidedBy(ai: LoadsAiStatus): string {
 }
 
 /** A line on the spare-sun chart for each load still to run today. */
+function quietReason(automation: SolarLoadsCardProps["automation"]): string | null {
+  if (!automation) return null;
+  if (!automation.enabled) return "Automation is off";
+  if (automation.dry_run) return "Dry run";
+  if (!automation.ai_configured) return "No AI provider";
+  return null;
+}
+
 function loadLines(loads: LoadsStatus, water: WaterStatus, config: AutomationConfig | undefined, geyserLevels: number[]): LoadLine[] {
   if (!config) return [];
   const lines: LoadLine[] = [];
@@ -446,6 +455,7 @@ interface SolarLoadsCardProps {
   hotplatePending: boolean;
   editPending: boolean;
   config: AutomationConfig | undefined;
+  automation: Pick<AutomationStatus, "enabled" | "dry_run" | "ai_configured"> | undefined;
   geyserLevels: number[];
   onWaterDone: () => void;
   onGeyserDone: () => void;
@@ -536,6 +546,7 @@ export function SolarLoadsCard({
   hotplatePending,
   editPending,
   config,
+  automation,
   geyserLevels,
   onWaterDone,
   onGeyserDone,
@@ -570,6 +581,11 @@ export function SolarLoadsCard({
     .filter(Boolean)
     .join(" · ");
 
+  const quiet = quietReason(automation);
+  const quietLine = quiet
+    ? `${quiet}: the app won't switch this by itself. ${quiet === "No AI provider" ? "Add one in Settings." : "Change it in the Automation tab."}`
+    : null;
+  const promises = (phase: LoadPhase) => phase === "waiting" || phase === "ready" || phase === "ask";
   const planned = loads.ai.mode === "ai" ? loads.water : null;
   const waterDone = planned ? planned.phase === "done" : water.phase === "done";
   const runMinutes = config?.water_run_minutes ?? 30;
@@ -578,7 +594,7 @@ export function SolarLoadsCard({
     icon: Droplets,
     name: "Water tank",
     badge: planned ? LOAD_PHASES[planned.phase] : loads.water_running_since ? LOAD_PHASES.running : WATER_PHASES[water.phase],
-    line: planned?.note ?? (loads.water_running_since ? `Motor on since ${clock(loads.water_running_since)}` : waterHeadline(water)),
+    line: quietLine && planned && promises(planned.phase) ? quietLine : (planned?.note ?? (loads.water_running_since ? `Motor on since ${clock(loads.water_running_since)}` : waterHeadline(water))),
     meter: loads.water_running_since
       ? {
           name: "Motor run",
@@ -592,13 +608,13 @@ export function SolarLoadsCard({
   };
 
   const geyser = loads.geyser;
-  const canSwitch = Boolean(config?.geyser_esp32_host) && !config?.dry_run;
+  const canSwitch = Boolean(config?.geyser_esp32_host);
   const geyserItem: LoadItem = {
     kind: "geyser",
     icon: Flame,
     name: geyser.auto ? "Geyser · ESP32" : "Geyser",
     badge: geyser.phase === "ask" ? { label: "Asking", variant: "info" } : LOAD_PHASES[geyser.phase],
-    line: geyser.note ?? "–",
+    line: quietLine && promises(geyser.phase) ? quietLine : (geyser.note ?? "–"),
     status: switchError ?? (geyser.check ? checkText(geyser.check) : undefined),
     meter:
       geyser.phase === "off"
@@ -617,13 +633,13 @@ export function SolarLoadsCard({
           }
         : undefined,
     decidedBy: decidedBy(loads.ai),
-    primary: geyser.asking_since
+    primary: geyser.asking_since && !quiet
       ? { label: "On now", icon: Check, run: () => onGeyserCloudy(true), busy: geyserPending }
       : geyser.phase !== "off" && geyser.phase !== "done"
         ? { label: "Hot enough", icon: Check, run: onGeyserDone, busy: geyserPending }
         : undefined,
     extras: [
-      ...(geyser.asking_since ? [{ value: "x:not-today", label: "Not today", run: () => onGeyserCloudy(false) }] : []),
+      ...(geyser.asking_since && !quiet ? [{ value: "x:not-today", label: "Not today", run: () => onGeyserCloudy(false) }] : []),
       ...(canSwitch
         ? [
             ...geyserLevels.map((watts) => ({ value: `x:on-${watts}`, label: `Switch on at ${watts} W`, run: () => onSwitchGeyser(watts) })),
@@ -642,7 +658,7 @@ export function SolarLoadsCard({
     icon: CookingPot,
     name: "Hotplate",
     badge: LOAD_PHASES[hotplate.phase],
-    line: hotplate.note ?? "–",
+    line: quietLine && promises(hotplate.phase) ? quietLine : (hotplate.note ?? "–"),
     meter:
       hotplate.running_since && hotplate.running_w != null
         ? {
@@ -668,7 +684,9 @@ export function SolarLoadsCard({
     icon: Bike,
     name: "Scooter",
     badge: LOAD_PHASES[ev.phase],
-    line: ev.check_failed && !readToday(ev.soc_at)
+    line: quietLine && promises(ev.phase)
+      ? quietLine
+      : ev.check_failed && !readToday(ev.soc_at)
       ? "Couldn't reach it for today's check. Tap Read now near it."
       : ev.soc == null && ev.read_error
         ? "Can't reach the scooter. Tap Read now near it."

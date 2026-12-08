@@ -1174,7 +1174,7 @@ async fn loads_reminder(
         .latest()
         .await
         .and_then(|read| read.soc.map(|soc| loads::EvReading { soc, at: read.read_at, live: read.power_cycled }));
-    let remote_ready = geyser_remote_ready(memory, config).await;
+    let remote_ready = config.enabled && geyser_remote_ready(memory, config).await;
     let tonight_start = ctx.clock.night_start_on(today);
     let tonight_needs_soc = reading.soc.and_then(|_| {
         night_trajectory(ctx, reading, config, tonight_start, 100.0, None)

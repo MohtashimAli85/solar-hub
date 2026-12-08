@@ -297,9 +297,6 @@ pub async fn press_geyser_button(state: State<'_, AutomationState>, name: String
 #[tauri::command]
 pub async fn switch_geyser(state: State<'_, AutomationState>, watts: Option<f64>) -> Result<(), String> {
     let config = state.config().await;
-    if config.dry_run {
-        return Err("Dry run is on, so the app presses nothing".into());
-    }
     if config.geyser_esp32_host.is_empty() {
         return Err("Set the ESP32's address in the geyser settings first".into());
     }
@@ -320,9 +317,6 @@ pub async fn switch_geyser(state: State<'_, AutomationState>, watts: Option<f64>
 #[tauri::command]
 pub async fn toggle_geyser_element(state: State<'_, AutomationState>, name: String) -> Result<(), String> {
     let config = state.config().await;
-    if config.dry_run {
-        return Err("Dry run is on, so the app presses nothing".into());
-    }
     if config.geyser_esp32_host.is_empty() {
         return Err("Set the ESP32's address in the geyser settings first".into());
     }

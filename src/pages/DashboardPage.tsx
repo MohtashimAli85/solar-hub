@@ -91,6 +91,7 @@ export function DashboardPage({ onOpenAutomation }: { onOpenAutomation: () => vo
             hotplatePending={automation.hotplateFinish.isPending || automation.hotplateSkip.isPending}
             editPending={automation.loadEdit.isPending}
             config={automation.config}
+            automation={automation.status}
             geyserLevels={geyserLevels(automation.config)}
             onWaterDone={() => automation.waterDone.mutate()}
             onGeyserDone={() => automation.geyserDone.mutate()}

@@ -368,6 +368,7 @@ export type AutomationPhase =
 
 export interface AutomationStatus {
   enabled: boolean;
+  ai_configured: boolean;
   dry_run: boolean;
   phase: AutomationPhase;
   mode_name: string | null;
