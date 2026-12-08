@@ -34,10 +34,6 @@ pub struct AppSettings {
     pub longitude: Option<f64>,
     #[serde(default)]
     pub node_path: String,
-    #[serde(skip)]
-    pub has_gemini_api_key: bool,
-    #[serde(skip)]
-    pub has_groq_api_key: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -598,16 +594,8 @@ pub fn get_gemini_api_key() -> Result<Option<String>, String> {
     keychain_get(GEMINI_API_KEY_ACCOUNT)
 }
 
-pub fn save_gemini_api_key(key: &str) -> Result<(), String> {
-    keychain_save(GEMINI_API_KEY_ACCOUNT, key)
-}
-
 pub fn get_groq_api_key() -> Result<Option<String>, String> {
     keychain_get(GROQ_API_KEY_ACCOUNT)
-}
-
-pub fn save_groq_api_key(key: &str) -> Result<(), String> {
-    keychain_save(GROQ_API_KEY_ACCOUNT, key)
 }
 
 /// More Groq keys, tried in turn when the first one is busy or out of quota.
@@ -617,8 +605,20 @@ pub fn get_extra_groq_keys() -> Result<Vec<String>, String> {
         .unwrap_or_default())
 }
 
-pub fn save_extra_groq_keys(keys: &[String]) -> Result<(), String> {
-    keychain_save(EXTRA_GROQ_KEYS_ACCOUNT, &keys.join("\n"))
+fn ai_key_account(id: &str) -> String {
+    format!("ai-key-{id}")
+}
+
+pub fn get_ai_key(id: &str) -> Result<Option<String>, String> {
+    keychain_get(&ai_key_account(id))
+}
+
+pub fn save_ai_key(id: &str, key: &str) -> Result<(), String> {
+    keychain_save(&ai_key_account(id), key)
+}
+
+pub fn clear_ai_key(id: &str) -> Result<(), String> {
+    keychain_clear(&ai_key_account(id))
 }
 
 #[cfg(test)]

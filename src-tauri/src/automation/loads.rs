@@ -501,6 +501,7 @@ pub struct LoadsInput<'a> {
     pub solar_mode: bool,
     pub no_battery: bool,
     pub press_on_load: bool,
+    pub automatic: bool,
 }
 
 /// What a yes/no answer to a question is about.
@@ -3575,7 +3576,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
             GeyserRequest::Switch(intent) => manual_geyser(memory, intent, geyser_running.as_ref(), !after_sunset, config, &mut result.notify),
             GeyserRequest::Toggle(button) => toggle_element(memory, button, geyser_running.as_ref(), !after_sunset, config, &mut result.notify),
         };
-    } else if let Some(control) = control.filter(|_| geyser_season || (input.press_on_load && memory.geyser.pending.is_some())) {
+    } else if let Some(control) = control.filter(|_| input.automatic && (geyser_season || (input.press_on_load && memory.geyser.pending.is_some()))) {
         result.geyser_command = geyser_command(memory, &geyser_verdict, geyser_running.as_ref(), control, now, config, &mut result.notify);
         match result.geyser_command.as_ref().map(|command| command.intent) {
             Some(GeyserIntent::On(_)) if reheat_open && geyser_running.is_none() => memory.geyser.reheat_since = Some(now),
@@ -3599,7 +3600,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
     if memory.ev.check.day != Some(today) {
         memory.ev.check = EvCheck { day: Some(today), ..EvCheck::default() };
     }
-    if config.ev_enabled && !input.ev_reader_busy {
+    if config.ev_enabled && !input.ev_reader_busy && input.automatic {
         let since = |at: Option<NaiveDateTime>, minutes: i64| at.is_none_or(|at| now - at >= Duration::minutes(minutes));
         let live_due = charging && config.ev_power_cycle_reads && since(memory.ev.last_live_request, EV_LIVE_READ_MINUTES);
         let check_due = config.ev_daily_check
@@ -3633,7 +3634,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
     if drain_started || memory.geyser.watch.as_ref().is_some_and(|watch| watch.ended_at == Some(now) && !watch.announced) {
         memory.ai.next_at = Some(now);
     }
-    if input.ai_available && daytime && config.any_load_planned() && memory.ai.due(now, input.load_w, &ai_state) {
+    if input.automatic && input.ai_available && daytime && config.any_load_planned() && memory.ai.due(now, input.load_w, &ai_state) {
         let app_plan = plan(&sun, &needs_for(ev_charge, ev_need, ev_required, geyser_level));
         let required_kinds: Vec<LoadKind> = [(LoadKind::Geyser, geyser_required.is_some()), (LoadKind::Ev, ev_required)]
             .into_iter()
@@ -4621,6 +4622,7 @@ mod tests {
             battery_w: None,
             no_battery: false,
             press_on_load: false,
+            automatic: true,
         }
     }
 
@@ -4867,6 +4869,19 @@ mod tests {
         }));
         let chilly = input(at(9, 30), 100.0, 1500.0, 300.0, Some(&cold), &config);
         assert!(geyser_first_reason(&chilly).unwrap().contains("7°C"));
+    }
+
+    #[test]
+    fn with_no_provider_the_loads_never_ask_the_ai_or_read_the_scooter() {
+        let config = config();
+        let sun = sunny(800.0);
+        let mut memory = LoadsMemory::default();
+        let step_off = |memory: &mut LoadsMemory| {
+            step(memory, &LoadsInput { automatic: false, ..ai_step(at(11, 25), 1370.0, &sun, &config) })
+        };
+        let result = step_off(&mut memory);
+        assert!(result.ai_request.is_none() && result.ev_read.is_none() && result.geyser_command.is_none());
+        assert!(step(&mut memory, &ai_step(at(11, 26), 1370.0, &sun, &config)).ai_request.is_some());
     }
 
     #[test]

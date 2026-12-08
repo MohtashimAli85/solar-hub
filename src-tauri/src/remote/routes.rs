@@ -46,6 +46,11 @@ const DESKTOP_ONLY: &[&str] = &[
     "update_watchpower_appliance",
     "remove_watchpower_appliance",
     "set_meters",
+    "ai_providers_get",
+    "ai_providers_save",
+    "ai_providers_reorder",
+    "ai_provider_test",
+    "ai_provider_models",
 ];
 
 #[derive(Clone)]
@@ -246,6 +251,7 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         }
         "remove_solar_account" => to_json(inverter::sources::remove_solar_account(app.clone(), app.state()).await),
         "get_phone_setup" => to_json(phone_setup(app)),
+        "ai_automation_status" => to_json(crate::ai::commands::ai_automation_status(app.state()).await),
 
         "get_automation_status" => to_json(auto::get_automation_status(app.state()).await),
         "get_automation_config" => to_json(auto::get_automation_config(app.state()).await),

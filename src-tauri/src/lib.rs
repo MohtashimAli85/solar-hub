@@ -10,6 +10,7 @@ use storage::{
 };
 use tracing_appender::non_blocking::WorkerGuard;
 
+pub mod ai;
 pub mod automation;
 pub mod battery;
 pub mod computer;
@@ -217,6 +218,10 @@ pub fn run() {
             let watchpower_energy = energy::watchpower::WatchPowerEnergy::new(&handle, history.root().to_path_buf());
             let automation =
                 AutomationState::new(automation_config, history, storage::load_saved_days(&handle));
+            match ai::provider_count(&handle) {
+                Ok(count) => automation.init_ai_providers(count),
+                Err(error) => tracing::warn!("could not read the AI providers at startup: {error}"),
+            }
             if let Ok(mut appliances) = automation.appliances.try_lock() {
                 *appliances = storage::load_appliances(&handle);
             }
@@ -304,9 +309,12 @@ pub fn run() {
             inverter::sources::show_watchpower_device,
             inverter::sources::remove_watchpower_account,
             inverter::sources::remove_solar_account,
-            inverter::commands::extra_groq_key_count,
-            inverter::commands::add_extra_groq_key,
-            inverter::commands::remove_extra_groq_key,
+            ai::commands::ai_providers_get,
+            ai::commands::ai_providers_save,
+            ai::commands::ai_providers_reorder,
+            ai::commands::ai_provider_test,
+            ai::commands::ai_provider_models,
+            ai::commands::ai_automation_status,
             automation::commands::get_automation_status,
             automation::commands::get_automation_config,
             automation::commands::update_automation_config,

@@ -161,7 +161,8 @@ pub fn spawn(
         let agent = agent::NodeAgent::new(app.clone());
         let mut memory = EngineMemory::default();
         loop {
-            let config = state.config().await;
+            let mut config = state.config().await;
+            config.enabled &= state.ai_configured();
             let settings = crate::storage::load_app_settings(&app);
             let services = Services {
                 app: &app,
@@ -1209,7 +1210,8 @@ async fn loads_reminder(
     let recent_from = ctx.samples.partition_point(|sample| sample.at < now - chrono::Duration::minutes(LOADS_RECENT_MINUTES));
     let ev_reader_busy = scooter.busy().await;
     let grid_before = memory.loads.grid_now().is_some();
-    let step = loads::step(
+    let automatic = state.ai_configured();
+    let mut step = loads::step(
         &mut memory.loads,
         &LoadsInput {
             now,
@@ -1254,8 +1256,15 @@ async fn loads_reminder(
             solar_mode: reading.mode == Some(SOLAR_MODE),
             no_battery,
             press_on_load: source != BatterySource::Ble,
+            automatic,
         },
     );
+    if !automatic {
+        step.asks.clear();
+        step.ai_request = None;
+        step.ev_read = None;
+        step.notify.retain(|notice| notice.importance == Importance::Info && notice.title == loads::GEYSER_TITLE);
+    }
     if !step.learned.is_empty() {
         let mut known = state.appliances.lock().await;
         for learned in &step.learned {

@@ -13,7 +13,7 @@ pub mod telemetry;
 pub mod water;
 pub mod weather;
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use chrono::{NaiveDate, NaiveDateTime};
@@ -51,6 +51,7 @@ pub struct LastEvent {
 #[derive(Debug, Clone, Serialize)]
 pub struct AutomationStatus {
     pub enabled: bool,
+    pub ai_configured: bool,
     pub dry_run: bool,
     pub phase: Phase,
     pub mode_name: Option<String>,
@@ -76,6 +77,7 @@ impl Default for AutomationStatus {
     fn default() -> Self {
         Self {
             enabled: false,
+            ai_configured: false,
             dry_run: true,
             phase: Phase::Idle,
             mode_name: None,
@@ -147,6 +149,7 @@ pub struct AutomationState {
     /// A mode write that errored, and when: the inverter may still have taken
     /// it, so seeing that mode next isn't the family taking over.
     pub failed_mode_write: Arc<std::sync::Mutex<Option<(u32, std::time::Instant)>>>,
+    pub ai_providers: Arc<AtomicUsize>,
 }
 
 impl AutomationState {
@@ -182,6 +185,30 @@ impl AutomationState {
             loads_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             battery_source_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             failed_mode_write: Arc::new(std::sync::Mutex::new(None)),
+            ai_providers: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    pub fn ai_provider_count(&self) -> usize {
+        self.ai_providers.load(Ordering::SeqCst)
+    }
+
+    pub fn ai_configured(&self) -> bool {
+        self.ai_provider_count() > 0
+    }
+
+    pub fn init_ai_providers(&self, count: usize) {
+        self.ai_providers.store(count, Ordering::SeqCst);
+        if let Ok(mut status) = self.status.try_lock() {
+            status.ai_configured = count > 0;
+        }
+    }
+
+    pub async fn set_ai_providers(&self, count: usize) {
+        let previous = self.ai_providers.swap(count, Ordering::SeqCst);
+        self.set_status(|status| status.ai_configured = count > 0).await;
+        if previous != count {
+            self.wake.notify_one();
         }
     }
 

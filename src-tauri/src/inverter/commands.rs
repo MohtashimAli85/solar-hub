@@ -11,8 +11,7 @@ use crate::battery::reading::{resolve, InverterInput};
 use crate::battery::BatteryState;
 use crate::events;
 use crate::storage::{
-    load_household, get_gemini_api_key, get_groq_api_key, get_solar_password, load_app_settings, save_app_settings,
-    save_gemini_api_key, save_groq_api_key, save_solar_password, AppSettings,
+    load_household, get_solar_password, load_app_settings, save_app_settings, save_solar_password, AppSettings,
 };
 
 #[tauri::command]
@@ -226,49 +225,7 @@ pub struct SolarSettingsInput {
     #[serde(default)]
     pub longitude: Option<f64>,
     #[serde(default)]
-    pub gemini_api_key: Option<String>,
-    #[serde(default)]
-    pub groq_api_key: Option<String>,
-    #[serde(default)]
     pub node_path: Option<String>,
-}
-
-/// Secrets live in the OS keychain and are never returned; the UI only learns
-/// whether each one is saved.
-fn with_secret_flags(mut settings: AppSettings) -> Result<AppSettings, String> {
-    settings.has_gemini_api_key = get_gemini_api_key()?.is_some();
-    settings.has_groq_api_key = get_groq_api_key()?.is_some();
-    Ok(settings)
-}
-
-#[tauri::command]
-pub async fn extra_groq_key_count() -> Result<usize, String> {
-    Ok(crate::storage::get_extra_groq_keys()?.len())
-}
-
-#[tauri::command]
-pub async fn add_extra_groq_key(key: String) -> Result<usize, String> {
-    let key = key.trim().to_string();
-    if key.is_empty() || key.contains(char::is_whitespace) {
-        return Err("Paste one Groq API key.".into());
-    }
-    let mut keys = crate::storage::get_extra_groq_keys()?;
-    if keys.contains(&key) || get_groq_api_key()?.as_deref() == Some(key.as_str()) {
-        return Err("That key is already saved.".into());
-    }
-    keys.push(key);
-    crate::storage::save_extra_groq_keys(&keys)?;
-    Ok(keys.len())
-}
-
-#[tauri::command]
-pub async fn remove_extra_groq_key(index: usize) -> Result<usize, String> {
-    let mut keys = crate::storage::get_extra_groq_keys()?;
-    if index < keys.len() {
-        keys.remove(index);
-        crate::storage::save_extra_groq_keys(&keys)?;
-    }
-    Ok(keys.len())
 }
 
 /// `None` keeps the saved secret; an empty string removes it.
@@ -278,7 +235,7 @@ fn save_secret(value: Option<String>, save: fn(&str) -> Result<(), String>) -> R
 
 #[tauri::command]
 pub async fn get_solar_settings(app: AppHandle) -> Result<AppSettings, String> {
-    with_secret_flags(load_app_settings(&app))
+    Ok(load_app_settings(&app))
 }
 
 #[tauri::command]
@@ -301,8 +258,6 @@ pub async fn update_solar_settings(
     };
     save_app_settings(&app, &settings)?;
     save_secret(input.password, save_solar_password)?;
-    save_secret(input.gemini_api_key, save_gemini_api_key)?;
-    save_secret(input.groq_api_key, save_groq_api_key)?;
     let stored_password = get_solar_password()
         .map_err(|error| error.to_string())?
         .unwrap_or_default();
@@ -314,7 +269,7 @@ pub async fn update_solar_settings(
         time_zone: settings.time_zone.clone(),
     };
     state.solar_client().set_credentials(credentials).await;
-    with_secret_flags(settings)
+    Ok(settings)
 }
 
 #[tauri::command]
@@ -349,7 +304,7 @@ pub async fn fill_site_from_station(
     let settings = load_app_settings(&app);
     let station_id = station_id.trim();
     if station_id.is_empty() || (settings.latitude.is_some() && settings.longitude.is_some()) {
-        return with_secret_flags(settings);
+        return Ok(settings);
     }
     match state.solar_client().station_location(station_id).await {
         Ok(location) => {
@@ -360,10 +315,10 @@ pub async fn fill_site_from_station(
                     ..settings
                 };
                 save_app_settings(&app, &filled)?;
-                return with_secret_flags(filled);
+                return Ok(filled);
             }
         }
         Err(error) => tracing::warn!("inverter: could not read the station location: {error}"),
     }
-    with_secret_flags(settings)
+    Ok(settings)
 }
