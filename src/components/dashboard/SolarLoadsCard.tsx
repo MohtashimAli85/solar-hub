@@ -4,6 +4,8 @@ import { GeyserHeatTime } from "./GeyserHeatTime";
 import { GeyserRemotePanel } from "@/components/automation/GeyserRemotePanel";
 import { clock, modelLabel } from "@/components/automation/shared";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useGoTo } from "@/hooks/useGoTo";
+import { useGoToTarget } from "@/hooks/useGoToTarget";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -355,7 +357,7 @@ function useRowOpen(kind: string): [boolean, () => void] {
 
 const ROW_GRID = "grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-1.5 @lg:grid-cols-[10rem_5rem_minmax(0,1fr)_auto_auto] @lg:items-start @lg:gap-x-4";
 
-function LoadRowView({ item, menu, children }: { item: LoadItem; menu: ReactNode; children?: ReactNode }) {
+function LoadRowView({ item, menu, children, below }: { item: LoadItem; menu: ReactNode; children?: ReactNode; below?: ReactNode }) {
   const Icon = item.icon;
   const Action = item.primary?.icon;
   const expandable = Boolean(item.meter || item.lights || item.decidedBy || children);
@@ -408,6 +410,7 @@ function LoadRowView({ item, menu, children }: { item: LoadItem; menu: ReactNode
           ) : null}
         </div>
       </div>
+      {below ? <div className="pt-2.5 @3xl:pl-[calc(15rem+2rem)]">{below}</div> : null}
       {expandable ? (
         <div
           className={cn(
@@ -641,9 +644,11 @@ export function SolarLoadsCard({
   failed = false,
 }: SolarLoadsCardProps) {
   const [heatTimeOpen, setHeatTimeOpen] = useState(false);
+  const anchor = useGoToTarget<HTMLElement>("dashboard.loads");
+  const goTo = useGoTo();
   if (!water || !loads) {
     return (
-      <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
+      <section ref={anchor} className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
         <h3 className="inline-flex items-center gap-2 text-label font-semibold uppercase tracking-wide text-muted-foreground">
           <Sun className="size-4" aria-hidden /> Solar loads
         </h3>
@@ -811,7 +816,7 @@ export function SolarLoadsCard({
   const items = [waterItem, geyserItem, hotplateItem, scooterItem].filter((item) => switchedOn[item.kind]);
 
   return (
-    <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
+    <section ref={anchor} className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <h3 className="inline-flex items-center gap-2 text-label font-semibold uppercase tracking-wide text-muted-foreground">
           <Sun className="size-4" aria-hidden /> Solar loads
@@ -850,9 +855,27 @@ export function SolarLoadsCard({
                       onEdit={onEdit}
                     />
                   }
-                >
-                  {item.kind === "geyser" && canSwitch ? <GeyserRemotePanel className="space-y-2 p-2.5" /> : null}
-                </LoadRowView>
+                  below={
+                    item.kind === "geyser" ? (
+                      canSwitch ? (
+                        <GeyserRemotePanel className="space-y-2 p-2.5" />
+                      ) : (
+                        <p className="text-xs text-muted-foreground">
+                          Switch it from here once the ESP32 remote is ready.{" "}
+                          <Button
+                            type="button"
+                            variant="link"
+                            size="sm"
+                            className="h-auto p-0 text-xs align-baseline"
+                            onClick={() => void goTo({ tab: "devices", section: "devices.geyser" })}
+                          >
+                            Set up
+                          </Button>
+                        </p>
+                      )
+                    ) : undefined
+                  }
+                />
                 {item.kind === "geyser" && heatTimeOpen ? (
                   <li className="pb-2.5">
                     <GeyserHeatTime
