@@ -1,7 +1,9 @@
-import { Battery, BrainCircuit, Gauge, Moon, Plug, Settings, Sun } from "lucide-react";
+import { Battery, BrainCircuit, Gauge, Moon, Plug, Search, Settings, Sun } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
 import type { Theme } from "@/hooks/useTheme";
+import { SEARCH_KEYS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { SolarHubMark } from "./SolarHubMark";
 
@@ -28,6 +30,10 @@ interface NavProps {
   tabs?: typeof TABS;
 }
 
+interface SearchProps {
+  onSearch: () => void;
+}
+
 interface ThemeProps {
   theme: Theme;
   onToggleTheme: () => void;
@@ -38,6 +44,14 @@ function Logo() {
     <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
       <SolarHubMark className="size-5" />
     </span>
+  );
+}
+
+function SearchIconButton({ onSearch }: SearchProps) {
+  return (
+    <Button variant="ghost" size="icon" onClick={onSearch} aria-label="Search">
+      <Search className="size-4" />
+    </Button>
   );
 }
 
@@ -54,7 +68,7 @@ function ThemeButton({ theme, onToggleTheme }: ThemeProps) {
   );
 }
 
-export function Sidebar({ tab, onSelect, tabs = TABS, theme, onToggleTheme, device }: NavProps & ThemeProps & { device?: ReactNode }) {
+export function Sidebar({ tab, onSelect, tabs = TABS, theme, onToggleTheme, device, onSearch }: NavProps & ThemeProps & SearchProps & { device?: ReactNode }) {
   return (
     <aside className="hidden w-52 shrink-0 flex-col border-r border-border bg-card lg:flex">
       <div className="flex items-center gap-2 px-4 py-5">
@@ -63,6 +77,13 @@ export function Sidebar({ tab, onSelect, tabs = TABS, theme, onToggleTheme, devi
           <p className="text-sm font-semibold leading-tight">Solar Hub</p>
           <p className="text-xs text-muted-foreground">battery + inverter</p>
         </div>
+      </div>
+      <div className="px-3 pb-3">
+        <Button variant="outline" onClick={onSearch} className="w-full justify-start gap-2 font-normal text-muted-foreground">
+          <Search className="size-4" />
+          Search
+          <Kbd className="ml-auto">{SEARCH_KEYS}</Kbd>
+        </Button>
       </div>
       {device ? <div className="px-3 pb-4">{device}</div> : null}
       <nav className="flex flex-col gap-1 px-2">
@@ -91,7 +112,7 @@ export function Sidebar({ tab, onSelect, tabs = TABS, theme, onToggleTheme, devi
   );
 }
 
-export function NavRail({ tab, onSelect, tabs = TABS, theme, onToggleTheme }: NavProps & ThemeProps) {
+export function NavRail({ tab, onSelect, tabs = TABS, theme, onToggleTheme, onSearch }: NavProps & ThemeProps & SearchProps) {
   return (
     <aside className="hidden w-20 shrink-0 flex-col items-center border-r border-border bg-card py-4 md:flex lg:hidden">
       <Logo />
@@ -113,7 +134,8 @@ export function NavRail({ tab, onSelect, tabs = TABS, theme, onToggleTheme }: Na
           </button>
         ))}
       </nav>
-      <div className="mt-auto">
+      <div className="mt-auto flex flex-col items-center gap-1">
+        <SearchIconButton onSearch={onSearch} />
         <ThemeButton theme={theme} onToggleTheme={onToggleTheme} />
       </div>
     </aside>
@@ -122,7 +144,7 @@ export function NavRail({ tab, onSelect, tabs = TABS, theme, onToggleTheme }: Na
 
 const BOTTOM_TABS_MAX = 5;
 
-export function MobileHeader({ tab, onSelect, tabs = TABS, theme, onToggleTheme, device }: NavProps & ThemeProps & { device?: ReactNode }) {
+export function MobileHeader({ tab, onSelect, tabs = TABS, theme, onToggleTheme, device, onSearch }: NavProps & ThemeProps & SearchProps & { device?: ReactNode }) {
   const settingsHere = tabs.length > BOTTOM_TABS_MAX && tabs.some(({ id }) => id === "settings");
   return (
     <header className="flex items-center justify-between border-b border-border bg-card gap-2 px-4 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:hidden">
@@ -132,6 +154,7 @@ export function MobileHeader({ tab, onSelect, tabs = TABS, theme, onToggleTheme,
       </div>
       <div className="flex min-w-0 items-center gap-1 min-[400px]:gap-2">
         {device}
+        <SearchIconButton onSearch={onSearch} />
         <ThemeButton theme={theme} onToggleTheme={onToggleTheme} />
         {settingsHere ? (
           <Button

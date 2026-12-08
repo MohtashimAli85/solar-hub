@@ -10,6 +10,8 @@ import { useBattery } from "@/hooks/useBattery";
 import { useActiveDevice } from "@/hooks/useActiveDevice";
 import { useLink } from "@/hooks/useLink";
 import { useAppShortcuts } from "@/hooks/useAppShortcuts";
+import { useGoToNavigator } from "@/hooks/useGoTo";
+import { useSearchShortcut } from "@/hooks/useSearchShortcut";
 import { useDesktopRefresh } from "@/hooks/useDesktopRefresh";
 import { usePullToRefresh } from "@/hooks/usePullToRefresh";
 import { useRefreshOnFocus } from "@/hooks/useRefreshOnFocus";
@@ -18,6 +20,7 @@ import { useSwipeNavigation } from "@/hooks/useSwipeNavigation";
 import { useTabHistory } from "@/hooks/useTabHistory";
 import { useWheelPull } from "@/hooks/useWheelPull";
 import { useSources } from "@/hooks/useSources";
+import { SearchPalette, type SearchView } from "@/components/layout/SearchPalette";
 import { PullIndicator } from "@/components/layout/PullIndicator";
 import { SwipeIndicator } from "@/components/layout/SwipeIndicator";
 import { DecisionBanner, LinkBanner } from "@/components/remote/LinkBanner";
@@ -68,6 +71,17 @@ function Shell({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }
   const isVisible = useCallback((id: Tab) => tabs.some((entry) => entry.id === id), [tabs]);
   const { tab, navigate: setTab, back, forward, canBack, canForward } = useTabHistory(isVisible);
   const page = isVisible(tab) ? tab : "dashboard";
+  const [search, setSearch] = useState<{ open: boolean; view: SearchView }>({ open: false, view: "all" });
+  const openSearch = useCallback((view: SearchView = "all") => setSearch({ open: true, view }), []);
+  const goToTab = useCallback(
+    (target: Tab) => {
+      if (!isVisible(target)) return false;
+      setTab(target);
+      return true;
+    },
+    [isVisible, setTab],
+  );
+  useGoToNavigator(goToTab);
   const deviceSwitcher = needsSetup ? null : <DeviceSwitcher />;
   useDeviceAutoPick(paired);
 
@@ -123,6 +137,12 @@ function Shell({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }
   const swipe = useSwipeNavigation({ enabled: gesturesOn, canBack, canForward, onBack: back, onForward: forward });
   useAppShortcuts({ enabled: gesturesOn, tabs, onSelect: setTab, onBack: back, onForward: forward, onRefresh: () => void refreshNow() });
   useScrollRestoration(mainRef, contentRef, page, gesturesOn);
+  useSearchShortcut({
+    enabled: gesturesOn,
+    onToggle: () => setSearch((current) => ({ open: !current.open, view: "all" })),
+    onOpen: () => openSearch("all"),
+    onOpenShortcuts: () => openSearch("shortcuts"),
+  });
 
   if (!paired) {
     return (
@@ -151,8 +171,8 @@ function Shell({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }
         </Badge>
       ) : null}
       {isAndroidApp && !onItsOwn ? <DecisionBanner /> : null}
-      <Sidebar tab={page} tabs={tabs} onSelect={setTab} theme={theme} onToggleTheme={toggleTheme} device={deviceSwitcher} />
-      <NavRail tab={page} tabs={tabs} onSelect={setTab} theme={theme} onToggleTheme={toggleTheme} />
+      <Sidebar tab={page} tabs={tabs} onSelect={setTab} theme={theme} onToggleTheme={toggleTheme} device={deviceSwitcher} onSearch={() => openSearch("all")} />
+      <NavRail tab={page} tabs={tabs} onSelect={setTab} theme={theme} onToggleTheme={toggleTheme} onSearch={() => openSearch("all")} />
 
       <div className="relative flex min-w-0 flex-1 flex-col">
         <MobileHeader
@@ -161,6 +181,7 @@ function Shell({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }
           onSelect={setTab}
           theme={theme}
           onToggleTheme={toggleTheme}
+          onSearch={() => openSearch("all")}
           device={needsSetup ? null : <DeviceSwitcher className="min-w-0" triggerClassName="max-w-48" />}
         />
         <PullIndicator {...pulling} />
@@ -208,6 +229,16 @@ function Shell({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }
         <BottomNav tab={page} tabs={tabs} onSelect={setTab} />
         {watchpower || needsSetup || onItsOwn ? null : <NowToasts />}
       </div>
+      <SearchPalette
+        open={search.open}
+        onOpenChange={(open) => setSearch((current) => ({ ...current, open }))}
+        view={search.view}
+        onViewChange={(view) => setSearch((current) => ({ ...current, view }))}
+        tabs={tabs}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onRefresh={() => void refreshNow()}
+      />
     </div>
   );
 }
