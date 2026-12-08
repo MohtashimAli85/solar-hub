@@ -349,17 +349,18 @@ impl Context {
         let draw_ratio = history::draw_ratio(&samples, clock.now - chrono::Duration::days(RECENT_DAYS))
             .unwrap_or(DRAW_RATIO_FALLBACK)
             .clamp(DRAW_RATIO_RANGE.0, DRAW_RATIO_RANGE.1);
+        let pv_samples = history::panel_samples(&samples, clock.now - chrono::Duration::days(PV_SHAPE_DAYS));
         let pv_ratio = forecast
             .as_ref()
             .and_then(|forecast| {
-                loads::pv_ratio(&samples, forecast, config.pv_array_watts, clock.now - chrono::Duration::days(RECENT_DAYS))
+                loads::pv_ratio(&pv_samples, forecast, config.pv_array_watts, clock.now - chrono::Duration::days(RECENT_DAYS))
             })
             .unwrap_or_else(loads::default_pv_ratio);
         let mut today_pv = Vec::new();
         let mut sky_factor = None;
         let weather = forecast.as_ref().map(|forecast| {
             let shape = solar::PvShape::learn(
-                &samples,
+                &pv_samples,
                 forecast,
                 config.pv_array_watts,
                 pv_ratio,
@@ -367,7 +368,7 @@ impl Context {
                 clock.sunrise_today,
                 clock.sunset_today,
             );
-            sky_factor = solar::live_factor(&shape, forecast, config.pv_array_watts, &samples, clock.now);
+            sky_factor = solar::live_factor(&shape, forecast, config.pv_array_watts, &pv_samples, clock.now);
             today_pv = solar::expected_today(&shape, forecast, config.pv_array_watts, sky_factor, clock.now);
             weather::summarize(
                 forecast,

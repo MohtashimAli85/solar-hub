@@ -37,6 +37,10 @@ const SLEEP_HOURS: std::ops::Range<u32> = 0..6;
 const STANDBY_DARK_PV_W: f64 = 50.0;
 const STANDBY_MAX_A: f64 = 3.0;
 const STANDBY_MIN_SAMPLES: usize = 6;
+pub const CLOUD_SURPLUS_W: f64 = 150.0;
+const ABSORPTION_MIN_V: f64 = 27.8;
+const ABSORPTION_MARGIN_V: f64 = 0.15;
+const MEASURED_CAP_MIN_A: f64 = 20.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sample {
@@ -727,6 +731,23 @@ fn mean(values: impl Iterator<Item = f64>) -> Option<f64> {
     (count > 0).then(|| sum / count as f64)
 }
 
+pub fn panel_samples(samples: &[Sample], since: NaiveDateTime) -> Vec<Sample> {
+    let mut rows: Vec<Sample> = samples.iter().filter(|s| s.at >= since).cloned().collect();
+    let measured_cap = rows.iter().filter_map(|s| s.battery_a).fold(0.0, f64::max);
+    let top_volts = rows.iter().filter_map(|s| s.battery_v).fold(0.0, f64::max);
+    let absorbing = |volts: f64| top_volts >= ABSORPTION_MIN_V && volts >= top_volts - ABSORPTION_MARGIN_V;
+    for row in rows.iter_mut().filter(|s| s.source == CLOUD_SOURCE && s.battery_a.is_none()) {
+        let (Some(pv), Some(load), Some(volts)) = (row.pv_w, row.load_w, row.battery_v) else { continue };
+        let surplus = pv - load;
+        if surplus < CLOUD_SURPLUS_W || volts <= 0.0 || absorbing(volts) || row.soc.is_some_and(|soc| soc >= FULL_SOC) {
+            continue;
+        }
+        let amps = surplus / volts;
+        row.battery_a = Some(if measured_cap >= MEASURED_CAP_MIN_A { amps.min(measured_cap) } else { amps });
+    }
+    rows
+}
+
 /// The last `nights` recorded nights before `exclude_night`, newest first.
 pub fn night_outcomes(samples: &[Sample], exclude_night: NaiveDate, nights: usize) -> Vec<NightOutcome> {
     let mut by_night: std::collections::BTreeMap<NaiveDate, Vec<&Sample>> = std::collections::BTreeMap::new();
@@ -1146,4 +1167,51 @@ mod tests {
         assert!(at(12) <= 2.0 * at(10) + 1.0, "noon held near the rest: {}", at(12));
     }
 
+    fn charging_day(source: &str, pv: f64, load: f64, volts: f64) -> Sample {
+        Sample {
+            pv_w: Some(pv),
+            load_w: Some(load),
+            battery_v: Some(volts),
+            soc: None,
+            battery_a: None,
+            source: source.into(),
+            ..sample(at(21, 11, 0), load, 0.0, Some(true))
+        }
+    }
+
+    #[test]
+    fn cloud_readings_count_as_free_only_when_the_panels_clearly_beat_the_house() {
+        let rows = vec![
+            charging_day(CLOUD_SOURCE, 1500.0, 300.0, 27.0),
+            charging_day(CLOUD_SOURCE, 400.0, 300.0, 27.0),
+            charging_day(CLOUD_SOURCE, 1500.0, 1480.0, 27.0),
+            charging_day(CLOUD_SOURCE, 1500.0, 300.0, 28.5),
+            charging_day(CLOUD_SOURCE, 1500.0, 300.0, 27.0),
+        ];
+        let amps: Vec<Option<f64>> = panel_samples(&rows, at(1, 0, 0)).iter().map(|s| s.battery_a).collect();
+        assert!((amps[0].unwrap() - 1200.0 / 27.0).abs() < 1e-9);
+        assert_eq!(amps[1], None, "a surplus under the margin says nothing");
+        assert_eq!(amps[2], None, "panels level with the house were held back");
+        assert_eq!(amps[3], None, "a battery in absorption tapers its charge");
+        assert!(amps[4].is_some());
+    }
+
+    #[test]
+    fn local_readings_are_never_touched_and_cap_the_cloud_estimates() {
+        let mut local = charging_day("inverter+bms", 1500.0, 300.0, 27.0);
+        local.battery_a = Some(30.0);
+        let mut no_battery = charging_day("no_battery", 1500.0, 300.0, 27.0);
+        no_battery.battery_a = None;
+        let cloud = charging_day(CLOUD_SOURCE, 2500.0, 300.0, 27.0);
+        let out = panel_samples(&[local.clone(), no_battery.clone(), cloud], at(1, 0, 0));
+        assert_eq!(out[0], local);
+        assert_eq!(out[1], no_battery);
+        assert_eq!(out[2].battery_a, Some(30.0), "never above the charge limit measured locally");
+    }
+
+    #[test]
+    fn old_readings_are_left_out_of_the_panel_samples() {
+        let old = charging_day(CLOUD_SOURCE, 1500.0, 300.0, 27.0);
+        assert!(panel_samples(&[old], at(22, 0, 0)).is_empty());
+    }
 }

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::automation::agent::{EvDayRow, LoadsAiInput};
 use crate::automation::config::AutomationConfig;
-use crate::automation::history::Sample;
+use crate::automation::history::{Sample, CLOUD_SOURCE};
 use crate::automation::solar::{self, PvPoint};
 use crate::automation::telemetry::{soc_per_ah, FULL_SOC};
 use crate::automation::weather::{Forecast, PERFORMANCE_RATIO};
@@ -632,7 +632,7 @@ pub fn pv_ratio(samples: &[Sample], forecast: &Forecast, pv_array_watts: f64, si
     };
     let free: Vec<f64> = recent
         .iter()
-        .filter(|s| s.soc.is_some_and(|soc| soc < 95.0) && s.battery_a.is_some_and(|amps| amps >= 1.0) && !capped(s))
+        .filter(|s| s.soc.map_or(s.source == CLOUD_SOURCE, |soc| soc < 95.0) && s.battery_a.is_some_and(|amps| amps >= 1.0) && !capped(s))
         .filter_map(|s| ratio(s))
         .collect();
     let floors: Vec<f64> = recent
@@ -6358,6 +6358,41 @@ mod tests {
         assert_eq!(pv_ratio(&samples[..5], &sun, 4000.0, at(0, 0)), None);
         samples.iter_mut().for_each(|s| s.battery_a = Some(0.2));
         assert_eq!(pv_ratio(&samples, &sun, 4000.0, at(0, 0)), None);
+    }
+
+    #[test]
+    fn cloud_readings_level_with_the_house_never_move_a_learned_ratio() {
+        let sun = sunny(800.0);
+        let radiation = sun.radiation_during(at(12, 0)).unwrap();
+        let local = |i: u32| Sample {
+            at: at(12, i),
+            soc: Some(70.0),
+            load_w: Some(300.0),
+            pv_w: Some(radiation * 4.0 * 0.6),
+            battery_a: Some(20.0),
+            battery_v: Some(26.5),
+            grid_on: Some(false),
+            grid_basis: String::new(),
+            mode: Some("SBG".into()),
+            source: "inverter+bms".into(),
+        };
+        let held = |i: u32| Sample {
+            at: at(13, i),
+            soc: None,
+            load_w: Some(radiation * 4.0 * 0.3),
+            pv_w: Some(radiation * 4.0 * 0.3),
+            battery_a: None,
+            battery_v: Some(27.0),
+            grid_on: Some(true),
+            grid_basis: String::new(),
+            mode: None,
+            source: CLOUD_SOURCE.into(),
+        };
+        let mut samples: Vec<Sample> = (0..14).map(local).collect();
+        let before = pv_ratio(&crate::automation::history::panel_samples(&samples, at(0, 0)), &sun, 4000.0, at(0, 0)).unwrap();
+        samples.extend((0..30).map(held));
+        let after = pv_ratio(&crate::automation::history::panel_samples(&samples, at(0, 0)), &sun, 4000.0, at(0, 0)).unwrap();
+        assert_eq!(before, after);
     }
 
     #[test]
