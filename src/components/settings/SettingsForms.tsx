@@ -49,6 +49,7 @@ export function FormFooter({
   disabled,
   message,
   error,
+  unrestricted = false,
   children,
 }: {
   busy: boolean;
@@ -56,9 +57,10 @@ export function FormFooter({
   disabled?: boolean;
   message: string | null;
   error: string | null;
+  unrestricted?: boolean;
   children?: ReactNode;
 }) {
-  const canEdit = useCanEdit();
+  const canEdit = useCanEdit() || unrestricted;
   return (
     <div className="space-y-3">
       {error ? <p className="text-sm break-words text-destructive">{error}</p> : null}

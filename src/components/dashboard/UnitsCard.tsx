@@ -1,9 +1,13 @@
 import { ArrowLeftRight, CircleCheck, TriangleAlert } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Cell, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { CHART_FONT, ChartTooltipBox, chartStep, VIZ } from "@/components/automation/shared";
+import { FormFooter } from "@/components/settings/SettingsForms";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Button } from "@/components/ui/button";
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSeparator, FieldSet } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useCanEdit } from "@/hooks/useCanEdit";
@@ -16,11 +20,6 @@ import { cn } from "@/lib/utils";
 const SOLAR_FILL = "var(--viz-accent)";
 const BATTERY_FILL = "var(--viz-context-strong)";
 const READING_DAYS = Array.from({ length: 28 }, (_, index) => index + 1);
-
-const FIELD =
-  "h-7 rounded-md border border-border bg-background px-1.5 text-xs pointer-coarse:h-10 pointer-coarse:text-base tabular-nums text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
-const TEXT_BUTTON =
-  "rounded px-1 pointer-coarse:inline-flex pointer-coarse:min-h-10 pointer-coarse:items-center font-medium text-foreground underline underline-offset-2 hover:text-foreground/80 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 type Editor = "readings" | "assign" | null;
 
@@ -205,8 +204,8 @@ export function UnitsCard({ sn }: { sn?: string }) {
               </span>
             </AccordionTrigger>
             <AccordionContent className="h-auto px-4 sm:px-5 pb-4">
-              <dl className="grid grid-cols-1 gap-x-6 gap-y-5 sm:grid-cols-[10rem_minmax(0,1fr)]">
-                <SettingRow label="Meter readings" hint="Corrects the counts">
+              <FieldGroup className="gap-6 pt-1">
+                <SettingsSection title="Meter readings" hint="Type in what the meters show so the counts match.">
                   <MeterReadings
                     open={editor === "readings"}
                     onOpenChange={(open) => setEditor(open ? "readings" : null)}
@@ -219,24 +218,28 @@ export function UnitsCard({ sn }: { sn?: string }) {
                     onSave={(baseAt, base, at, values) => saveReadings.mutateAsync({ baseAt, base, at, values })}
                     onRemove={(at) => removeReading.mutate(at)}
                   />
-                </SettingRow>
+                </SettingsSection>
                 {multi ? (
-                  <SettingRow label="Past units" hint="Which meter the grid was on">
-                    <AssignPast
-                      meters={meters}
-                      open={editor === "assign"}
-                      onOpenChange={(open) => setEditor(open ? "assign" : null)}
-                      billStart={summary.bill?.start ?? null}
-                      assignments={summary.assignments}
-                      unassigned={unassigned}
-                      pending={assignRange.isPending || removeAssignment.isPending}
-                      error={assignRange.error ? String(assignRange.error) : removeAssignment.error ? String(removeAssignment.error) : null}
-                      onAssign={(from, to, meter) => assignRange.mutateAsync({ from, to, meter })}
-                      onRemove={(from) => removeAssignment.mutate(from)}
-                    />
-                  </SettingRow>
+                  <>
+                    <FieldSeparator />
+                    <SettingsSection title="Past units" hint="Say which meter the grid was on.">
+                      <AssignPast
+                        meters={meters}
+                        open={editor === "assign"}
+                        onOpenChange={(open) => setEditor(open ? "assign" : null)}
+                        billStart={summary.bill?.start ?? null}
+                        assignments={summary.assignments}
+                        unassigned={unassigned}
+                        pending={assignRange.isPending || removeAssignment.isPending}
+                        error={assignRange.error ? String(assignRange.error) : removeAssignment.error ? String(removeAssignment.error) : null}
+                        onAssign={(from, to, meter) => assignRange.mutateAsync({ from, to, meter })}
+                        onRemove={(from) => removeAssignment.mutate(from)}
+                      />
+                    </SettingsSection>
+                  </>
                 ) : null}
-                <SettingRow label="Reading day" hint="When the meters are read">
+                <FieldSeparator />
+                <SettingsSection title="Reading day" hint="When the meters are read each month.">
                   <ReadingPicker
                     day={summary.bill_reading_day}
                     time={summary.bill_reading_time}
@@ -244,30 +247,33 @@ export function UnitsCard({ sn }: { sn?: string }) {
                     error={saveReading.error ? String(saveReading.error) : null}
                     onSave={(day, time) => saveReading.mutate({ day, time })}
                   />
-                </SettingRow>
+                </SettingsSection>
                 {canEdit ? (
-                  <SettingRow label="Meters" hint="How many, and what to call them">
-                    <MeterSetup
-                      meters={meters}
-                      pending={saveMeters.isPending}
-                      error={saveMeters.error ? String(saveMeters.error) : null}
-                      onSave={(next) => saveMeters.mutateAsync(next)}
-                    />
-                  </SettingRow>
+                  <>
+                    <FieldSeparator />
+                    <SettingsSection title="Meters" hint="How many there are, and what to call them.">
+                      <MeterSetup
+                        meters={meters}
+                        pending={saveMeters.isPending}
+                        error={saveMeters.error ? String(saveMeters.error) : null}
+                        onSave={(next) => saveMeters.mutateAsync(next)}
+                      />
+                    </SettingsSection>
+                    <FieldSeparator />
+                    <SettingsSection title="Meter alert" hint={multi ? "Get told when to switch meters." : "Get told when the meter nears its limit."}>
+                      <MeterAlertField
+                        units={summary.meter_alert_units}
+                        multi={multi}
+                        pending={saveMeterAlert.isPending}
+                        error={saveMeterAlert.error ? String(saveMeterAlert.error) : null}
+                        onSave={(units) => saveMeterAlert.mutate(units)}
+                      />
+                    </SettingsSection>
+                  </>
                 ) : null}
-                {canEdit ? (
-                  <SettingRow label="Meter alert" hint={multi ? "Get told to switch meters" : "Get told near the limit"}>
-                    <MeterAlertField
-                      units={summary.meter_alert_units}
-                      multi={multi}
-                      pending={saveMeterAlert.isPending}
-                      error={saveMeterAlert.error ? String(saveMeterAlert.error) : null}
-                      onSave={(units) => saveMeterAlert.mutate(units)}
-                    />
-                  </SettingRow>
-                ) : null}
-                <SettingRow label="Inverter's own draw" hint="Grid power its log doesn't show">
-                  <div className="space-y-2">
+                <FieldSeparator />
+                <SettingsSection title="Inverter's own draw" hint="Grid power its log doesn't show.">
+                  <div className="space-y-4">
                     <StandbyField
                       watts={summary.standby_w}
                       pending={saveStandby.isPending}
@@ -283,14 +289,14 @@ export function UnitsCard({ sn }: { sn?: string }) {
                       onFixReadings={() => openEditor("readings")}
                     />
                   </div>
-                </SettingRow>
-              </dl>
-              <p className="mt-5 max-w-3xl border-t pt-3 text-micro leading-relaxed text-muted-foreground">
-                {sn
-                  ? "Counted from the inverter's log: the house load that solar didn't cover while the grid was on, plus the inverter's own draw from the grid. Loads not wired through the inverter aren't counted."
-                  : "Counted from the inverter's 5-minute log: the house load that solar and the battery didn't cover while the grid was on, plus the inverter's own draw from the grid. Loads not wired through the inverter, and grid charging of the battery, aren't counted."}{" "}
-                Meter readings rescale the counts to match what the meters really show.
-              </p>
+                </SettingsSection>
+                <FieldDescription className="max-w-3xl">
+                  {sn
+                    ? "Counted from the inverter's log: the house load that solar didn't cover while the grid was on, plus the inverter's own draw from the grid. Loads not wired through the inverter aren't counted."
+                    : "Counted from the inverter's 5-minute log: the house load that solar and the battery didn't cover while the grid was on, plus the inverter's own draw from the grid. Loads not wired through the inverter, and grid charging of the battery, aren't counted."}{" "}
+                  Meter readings rescale the counts to match what the meters really show.
+                </FieldDescription>
+              </FieldGroup>
             </AccordionContent>
           </AccordionItem>
         </Accordion>
@@ -299,15 +305,18 @@ export function UnitsCard({ sn }: { sn?: string }) {
   );
 }
 
-function SettingRow({ label, hint, children }: { label: string; hint: string; children: ReactNode }) {
+function SettingsSection({ title, hint, children }: { title: string; hint: string; children: ReactNode }) {
+  const id = useId();
   return (
-    <div className="contents">
-      <dt className="text-xs font-medium text-foreground sm:pt-1.5">
-        {label}
-        <span className="block text-micro font-normal text-muted-foreground">{hint}</span>
-      </dt>
-      <dd className="min-w-0 text-xs text-muted-foreground">{children}</dd>
-    </div>
+    <section aria-labelledby={id} className="grid gap-3 @2xl/field-group:grid-cols-[14rem_minmax(0,1fr)] @2xl/field-group:gap-8">
+      <div className="space-y-0.5">
+        <h3 id={id} className="text-sm font-medium">
+          {title}
+        </h3>
+        <FieldDescription>{hint}</FieldDescription>
+      </div>
+      <div className="min-w-0">{children}</div>
+    </section>
   );
 }
 
@@ -351,6 +360,7 @@ function MeterReadings({
   onSave: (baseAt: string, base: Record<number, number>, at: string, values: Record<number, number>) => Promise<unknown>;
   onRemove: (at: string) => void;
 }) {
+  const id = useId();
   const textOf = (reading: MeterReading | null) =>
     Object.fromEntries(meters.map((meter) => [meter.id, reading ? String(reading.values[String(meter.id)] ?? 0) : ""]));
   const initial = () => ({
@@ -384,93 +394,92 @@ function MeterReadings({
     }
   };
 
-  const input = (group: "base" | "values", id: number, label: string) => (
-    <input
-      type="number"
-      inputMode="decimal"
-      min={0}
-      step="any"
-      aria-label={label}
-      className={cn(FIELD, "w-24 pointer-coarse:w-28")}
-      value={draft[group][id]}
-      onChange={(event) => setDraft({ ...draft, [group]: { ...draft[group], [id]: event.target.value } })}
-    />
+  const meterInputs = (group: "base" | "values") => (
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(6.5rem,1fr))] gap-3">
+      {meters.map((meter) => (
+        <Field key={meter.id}>
+          <FieldLabel htmlFor={`${id}-${group}-${meter.id}`}>{meterLabel(meters, meter.id)}</FieldLabel>
+          <Input
+            id={`${id}-${group}-${meter.id}`}
+            type="number"
+            inputMode="decimal"
+            min={0}
+            step="any"
+            value={draft[group][meter.id]}
+            onChange={(event) => setDraft({ ...draft, [group]: { ...draft[group], [meter.id]: event.target.value } })}
+          />
+        </Field>
+      ))}
+    </div>
   );
 
   if (open) {
     return (
-      <form onSubmit={submit} className="space-y-3">
-        <div className="grid w-fit items-center gap-x-3 gap-y-2" style={{ gridTemplateColumns: `repeat(${meters.length + 2}, auto)` }}>
-          <span />
-          <span className="text-micro font-medium uppercase tracking-wide">Taken</span>
-          {meters.map((meter) => (
-            <span key={meter.id} className="text-micro font-medium uppercase tracking-wide">
-              {meterLabel(meters, meter.id)}
-            </span>
-          ))}
-          <span>Bill's meter photo</span>
-          <input
-            type="datetime-local"
-            aria-label="When the bill's meter photo was taken"
-            className={FIELD}
-            value={draft.baseAt}
-            onChange={(event) => setDraft({ ...draft, baseAt: event.target.value })}
-          />
-          {meters.map((meter) => (
-            <span key={meter.id}>{input("base", meter.id, `${meterLabel(meters, meter.id)} in the bill's photo`)}</span>
-          ))}
-          <span>Latest</span>
-          <input
-            type="datetime-local"
-            aria-label={multi ? "When you read the meters" : "When you read the meter"}
-            className={FIELD}
-            value={draft.at}
-            max={localInputValue(new Date())}
-            onChange={(event) => setDraft({ ...draft, at: event.target.value })}
-          />
-          {meters.map((meter) => (
-            <span key={meter.id}>{input("values", meter.id, `${meterLabel(meters, meter.id)} at the latest reading`)}</span>
-          ))}
-        </div>
-        <p className="max-w-lg text-micro leading-snug">
-          A “Pro-Rata” bill's Present Reading is an estimate for the reading date. Use the number on the meter in the bill's photo, and the
-          date and time printed above the photo (the meter reader's visit). Previous + Outstanding units gives the same number. Type the
-          decimals too.
-        </p>
-        {backwards ? (
-          <p role="alert" className="text-destructive">
-            The latest reading can't be lower than the photo.
-          </p>
-        ) : null}
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="submit" size="sm" disabled={pending || !ready || backwards}>
-            Save readings
-          </Button>
-          <Button type="button" variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-        </div>
-        <ErrorText error={error} />
+      <form onSubmit={submit}>
+        <FieldGroup className="gap-6">
+          <div className="grid gap-6 @xl/field-group:grid-cols-2">
+            <FieldSet>
+              <FieldLegend variant="label">Bill's meter photo</FieldLegend>
+              <FieldGroup className="gap-3">
+                <Field>
+                  <FieldLabel htmlFor={`${id}-base-at`}>Date and time above the photo</FieldLabel>
+                  <Input
+                    id={`${id}-base-at`}
+                    type="datetime-local"
+                    value={draft.baseAt}
+                    onChange={(event) => setDraft({ ...draft, baseAt: event.target.value })}
+                  />
+                </Field>
+                {meterInputs("base")}
+              </FieldGroup>
+            </FieldSet>
+            <FieldSet>
+              <FieldLegend variant="label">Latest reading</FieldLegend>
+              <FieldGroup className="gap-3">
+                <Field>
+                  <FieldLabel htmlFor={`${id}-latest-at`}>{multi ? "When you read the meters" : "When you read the meter"}</FieldLabel>
+                  <Input
+                    id={`${id}-latest-at`}
+                    type="datetime-local"
+                    value={draft.at}
+                    max={localInputValue(new Date())}
+                    onChange={(event) => setDraft({ ...draft, at: event.target.value })}
+                  />
+                </Field>
+                {meterInputs("values")}
+              </FieldGroup>
+            </FieldSet>
+          </div>
+          <FieldDescription>
+            A “Pro-Rata” bill's Present Reading is an estimate for the reading date. Use the number on the meter in the bill's photo, and the
+            date and time printed above the photo (the meter reader's visit). Previous + Outstanding units gives the same number. Type the
+            decimals too.
+          </FieldDescription>
+          {backwards ? <FieldError>The latest reading can't be lower than the photo.</FieldError> : null}
+          <FormFooter unrestricted busy={pending} label="Save readings" disabled={!ready || backwards} message={null} error={error}>
+            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+          </FormFooter>
+        </FieldGroup>
       </form>
     );
   }
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-3 text-xs text-muted-foreground">
       {latest ? (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <ReadingPair label={opening ? readingMoment(opening.at) : "Bill's meter photo"} reading={opening ?? undefined} meters={meters} />
-          <span aria-hidden className="text-muted-foreground">
-            →
-          </span>
+          <span aria-hidden>→</span>
           <ReadingPair label={readingMoment(latest.at)} reading={latest} meters={meters} />
           <span className="flex items-center gap-1">
             <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(true)} disabled={!billStart}>
               Edit
             </Button>
-            <button type="button" disabled={pending} onClick={() => onRemove(latest.at)} className={cn(TEXT_BUTTON, "hover:text-destructive")}>
+            <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={() => onRemove(latest.at)}>
               Remove
-            </button>
+            </Button>
           </span>
         </div>
       ) : (
@@ -509,6 +518,7 @@ function AssignPast({
   onAssign: (from: string, to: string, meter: MeterNumber) => Promise<unknown>;
   onRemove: (from: string) => void;
 }) {
+  const id = useId();
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [meter, setMeter] = useState<MeterNumber>(meters[1]?.id ?? meters[0].id);
@@ -533,49 +543,59 @@ function AssignPast({
   };
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-3 text-xs text-muted-foreground">
       {assignments.length > 0 ? (
-        <ul className="space-y-1">
+        <ul className="divide-y divide-border border-y border-border">
           {assignments.map((assignment) => (
-            <li key={assignment.from} className="flex flex-wrap items-center gap-2 tabular-nums">
-              <span className="size-2 shrink-0 rounded-full" style={{ background: METER_FILL[String(assignment.meter)] }} aria-hidden />
-              <span className="text-foreground">
-                {readingMoment(assignment.from)} – {readingMoment(assignment.to)}
+            <li key={assignment.from} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1.5 tabular-nums">
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="size-2 shrink-0 rounded-full" style={{ background: METER_FILL[String(assignment.meter)] }} aria-hidden />
+                <span className="text-foreground">
+                  {readingMoment(assignment.from)} – {readingMoment(assignment.to)}
+                </span>
+                <span>on {meterLabel(meters, assignment.meter)}</span>
               </span>
-              <span>on {meterLabel(meters, assignment.meter)}</span>
-              <button type="button" disabled={pending} onClick={() => onRemove(assignment.from)} className={cn(TEXT_BUTTON, "hover:text-destructive")}>
+              <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={() => onRemove(assignment.from)}>
                 Remove
-              </button>
+              </Button>
             </li>
           ))}
         </ul>
       ) : null}
       {open ? (
-        <form onSubmit={submit} className="flex flex-wrap items-center gap-2">
-          <label className="inline-flex items-center gap-1.5">
-            From
-            <input type="datetime-local" className={FIELD} value={from} max={to || undefined} onChange={(event) => setFrom(event.target.value)} />
-          </label>
-          <label className="inline-flex items-center gap-1.5">
-            to
-            <input type="datetime-local" className={FIELD} value={to} min={from || undefined} onChange={(event) => setTo(event.target.value)} />
-          </label>
-          <label className="inline-flex items-center gap-1.5">
-            the grid was on
-            <select className={FIELD} value={meter} onChange={(event) => setMeter(Number(event.target.value) as MeterNumber)}>
-              {meters.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {meterLabel(meters, option.id)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <Button type="submit" size="sm" disabled={pending || !from || !to}>
-            Assign
-          </Button>
-          <Button type="button" variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
+        <form onSubmit={submit}>
+          <FieldGroup className="gap-4">
+            <div className="grid gap-3 @xl/field-group:grid-cols-3">
+              <Field>
+                <FieldLabel htmlFor={`${id}-from`}>From</FieldLabel>
+                <Input id={`${id}-from`} type="datetime-local" value={from} max={to || undefined} onChange={(event) => setFrom(event.target.value)} />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor={`${id}-to`}>To</FieldLabel>
+                <Input id={`${id}-to`} type="datetime-local" value={to} min={from || undefined} onChange={(event) => setTo(event.target.value)} />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor={`${id}-meter`}>The grid was on</FieldLabel>
+                <Select value={String(meter)} onValueChange={(next) => next && setMeter(Number(next) as MeterNumber)}>
+                  <SelectTrigger id={`${id}-meter`} className="h-9 w-full pointer-coarse:h-11">
+                    <SelectValue>{meterLabel(meters, meter)}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {meters.map((option) => (
+                      <SelectItem key={option.id} value={String(option.id)}>
+                        {meterLabel(meters, option.id)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+            </div>
+            <FormFooter unrestricted busy={pending} label="Assign" disabled={!from || !to} message={null} error={error}>
+              <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+                Cancel
+              </Button>
+            </FormFooter>
+          </FieldGroup>
         </form>
       ) : (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -589,7 +609,7 @@ function AssignPast({
           </Button>
         </div>
       )}
-      <ErrorText error={error} />
+      {open ? null : <ErrorText error={error} />}
     </div>
   );
 }
@@ -607,42 +627,56 @@ function ReadingPicker({
   error: string | null;
   onSave: (day: number, time: string) => void;
 }) {
+  const id = useId();
+  const [draftDay, setDraftDay] = useState(day);
   const [draftTime, setDraftTime] = useState(time);
-  const [shownTime, setShownTime] = useState(time);
-  if (time !== shownTime) {
-    setShownTime(time);
+  const [shown, setShown] = useState({ day, time });
+  if (day !== shown.day || time !== shown.time) {
+    setShown({ day, time });
+    setDraftDay(day);
     setDraftTime(time);
   }
-  const saveTime = () => {
-    if (draftTime && draftTime !== time) onSave(day, draftTime);
+  const dirty = draftDay !== day || draftTime !== time;
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (dirty && draftTime) onSave(draftDay, draftTime);
   };
   return (
-    <div className="space-y-1">
-      <div className="flex flex-wrap items-center gap-2">
-        <span>The</span>
-        <select aria-label="Reading day" className={FIELD} value={day} disabled={pending} onChange={(event) => onSave(Number(event.target.value), time)}>
-          {READING_DAYS.map((option) => (
-            <option key={option} value={option}>
-              {ordinal(option)}
-            </option>
-          ))}
-        </select>
-        <span>of each month, at</span>
-        <input
-          type="time"
-          aria-label="Reading time"
-          className={FIELD}
-          value={draftTime}
-          disabled={pending}
-          onChange={(event) => setDraftTime(event.target.value)}
-          onBlur={saveTime}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") saveTime();
-          }}
-        />
-      </div>
-      <ErrorText error={error} />
-    </div>
+    <form onSubmit={submit}>
+      <FieldGroup className="gap-4">
+        <div className="grid max-w-md grid-cols-2 gap-3">
+          <Field>
+            <FieldLabel htmlFor={`${id}-day`}>Day of the month</FieldLabel>
+            <Select value={String(draftDay)} onValueChange={(next) => next && setDraftDay(Number(next))} disabled={pending}>
+              <SelectTrigger id={`${id}-day`} className="h-9 w-full pointer-coarse:h-11">
+                <SelectValue>{ordinal(draftDay)}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {READING_DAYS.map((option) => (
+                  <SelectItem key={option} value={String(option)}>
+                    {ordinal(option)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={`${id}-time`}>Time</FieldLabel>
+            <Input id={`${id}-time`} type="time" value={draftTime} disabled={pending} onChange={(event) => setDraftTime(event.target.value)} />
+          </Field>
+        </div>
+        {dirty || error ? (
+          <FormFooter unrestricted busy={pending} label="Save" disabled={!dirty || !draftTime} message={null} error={error}>
+            <Button type="button" variant="ghost" disabled={pending} onClick={() => {
+                setDraftDay(day);
+                setDraftTime(time);
+              }}>
+              Cancel
+            </Button>
+          </FormFooter>
+        ) : null}
+      </FieldGroup>
+    </form>
   );
 }
 
@@ -657,43 +691,40 @@ function StandbyField({
   error: string | null;
   onSave: (watts: number) => void;
 }) {
+  const id = useId();
   const [draft, setDraft] = useState(String(watts));
   const [shown, setShown] = useState(watts);
   if (watts !== shown) {
     setShown(watts);
     setDraft(String(watts));
   }
-  const save = () => {
-    const value = Number(draft);
-    if (draft.trim() === "" || !Number.isFinite(value)) {
+  const value = Number(draft);
+  const valid = draft.trim() !== "" && Number.isFinite(value);
+  const dirty = draft !== String(watts);
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!valid) {
       setDraft(String(watts));
       return;
     }
     if (value !== watts) onSave(value);
   };
   return (
-    <div className="space-y-1">
-      <label className="inline-flex items-center gap-2">
-        <input
-          type="number"
-          inputMode="decimal"
-          aria-label="Inverter's own draw in watts"
-          min={0}
-          max={100}
-          step={1}
-          value={draft}
-          disabled={pending}
-          onChange={(event) => setDraft(event.target.value)}
-          onBlur={save}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") save();
-          }}
-          className={cn(FIELD, "w-16 pointer-coarse:w-20")}
-        />
-        W
-      </label>
-      <ErrorText error={error} />
-    </div>
+    <form onSubmit={submit}>
+      <FieldGroup className="gap-4">
+        <Field className="max-w-xs">
+          <FieldLabel htmlFor={id}>Draw in watts</FieldLabel>
+          <Input id={id} type="number" inputMode="decimal" min={0} max={100} step={1} value={draft} disabled={pending} onChange={(event) => setDraft(event.target.value)} />
+        </Field>
+        {dirty || error ? (
+          <FormFooter unrestricted busy={pending} label="Save" disabled={!dirty || !valid} message={null} error={error}>
+            <Button type="button" variant="ghost" disabled={pending} onClick={() => setDraft(String(watts))}>
+              Cancel
+            </Button>
+          </FormFooter>
+        ) : null}
+      </FieldGroup>
+    </form>
   );
 }
 
@@ -712,6 +743,7 @@ function MeterAlertField({
   error: string | null;
   onSave: (units: number | null) => void;
 }) {
+  const id = useId();
   const text = (value: number | null) => (value == null ? "" : String(value));
   const [draft, setDraft] = useState(text(units));
   const [shown, setShown] = useState(units);
@@ -719,7 +751,9 @@ function MeterAlertField({
     setShown(units);
     setDraft(text(units));
   }
-  const save = () => {
+  const dirty = draft !== text(units);
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
     if (draft.trim() === "") {
       if (units != null) onSave(null);
       return;
@@ -732,38 +766,40 @@ function MeterAlertField({
     if (value !== units) onSave(value);
   };
   return (
-    <div className="space-y-1">
-      <label className="inline-flex items-center gap-2">
-        At
-        <input
-          type="number"
-          inputMode="numeric"
-          aria-label="Meter alert units"
-          placeholder="Off"
-          min={1}
-          max={5000}
-          step={1}
-          value={draft}
-          disabled={pending}
-          onChange={(event) => setDraft(event.target.value)}
-          onBlur={save}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") save();
-          }}
-          className={cn(FIELD, "w-20 pointer-coarse:w-24")}
-        />
-        units this bill
-      </label>
-      <p className="leading-snug">
-        {units == null
-          ? "Off. Enter units to get a notification."
-          : multi
-            ? "Notifies once when the meter in use passes this, and names the meter to switch to."
-            : "Notifies once when the meter passes this."}{" "}
-        Leave it empty for no alert.
-      </p>
-      <ErrorText error={error} />
-    </div>
+    <form onSubmit={submit}>
+      <FieldGroup className="gap-4">
+        <Field className="max-w-xs">
+          <FieldLabel htmlFor={id}>Alert at (units this bill)</FieldLabel>
+          <Input
+            id={id}
+            type="number"
+            inputMode="numeric"
+            placeholder="Off"
+            min={1}
+            max={5000}
+            step={1}
+            value={draft}
+            disabled={pending}
+            onChange={(event) => setDraft(event.target.value)}
+          />
+          <FieldDescription>
+            {units == null
+              ? "Off. Enter units to get a notification."
+              : multi
+                ? "Notifies once when the meter in use passes this, and names the meter to switch to."
+                : "Notifies once when the meter passes this."}{" "}
+            Leave it empty for no alert.
+          </FieldDescription>
+        </Field>
+        {dirty || error ? (
+          <FormFooter unrestricted busy={pending} label="Save" disabled={!dirty} message={null} error={error}>
+            <Button type="button" variant="ghost" disabled={pending} onClick={() => setDraft(text(units))}>
+              Cancel
+            </Button>
+          </FormFooter>
+        ) : null}
+      </FieldGroup>
+    </form>
   );
 }
 
@@ -778,6 +814,7 @@ function MeterSetup({
   error: string | null;
   onSave: (meters: MeterInfo[]) => Promise<unknown>;
 }) {
+  const id = useId();
   const initial = () => meters.map((meter) => meter.name ?? "");
   const [names, setNames] = useState(initial);
   const [shown, setShown] = useState(meters);
@@ -791,50 +828,66 @@ function MeterSetup({
 
   const setCount = (count: number) => setNames(Array.from({ length: count }, (_, index) => names[index] ?? ""));
 
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (changed) void onSave(draft).catch(() => undefined);
+  };
+
   return (
-    <div className="space-y-2">
-      <label className="inline-flex items-center gap-2">
-        Electricity meters
-        <select className={FIELD} value={names.length} disabled={pending} onChange={(event) => setCount(Number(event.target.value))}>
-          {Array.from({ length: MAX_METERS }, (_, index) => index + 1).map((count) => (
-            <option key={count} value={count}>
-              {count}
-            </option>
-          ))}
-        </select>
-      </label>
-      <div className="flex flex-wrap items-center gap-2">
-        {names.map((name, index) => (
-          <input
-            key={index}
-            type="text"
-            maxLength={24}
-            aria-label={`Name of meter ${index + 1}`}
-            placeholder={`Meter ${index + 1}`}
-            className={cn(FIELD, "w-28 pointer-coarse:w-32")}
-            value={name}
+    <form onSubmit={submit}>
+      <FieldGroup className="gap-4">
+        <Field>
+          <FieldLabel id={`${id}-count`}>How many meters</FieldLabel>
+          <ToggleGroup
+            aria-labelledby={`${id}-count`}
+            variant="outline"
+            size="lg"
+            spacing={0}
+            value={[String(names.length)]}
             disabled={pending}
-            onChange={(event) => setNames(names.map((current, at) => (at === index ? event.target.value : current)))}
-          />
-        ))}
-      </div>
-      {removed.length > 0 ? (
-        <p className="leading-snug">
-          {removed.length === 1 ? `${meterLabel(meters, removed[0].id)}'s` : "Their"} past units stay in the records.
-        </p>
-      ) : null}
-      {changed ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" size="sm" disabled={pending} onClick={() => void onSave(draft).catch(() => undefined)}>
-            Save meters
-          </Button>
-          <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={() => setNames(initial())}>
-            Cancel
-          </Button>
+            onValueChange={(next) => {
+              const count = Number(next[0]);
+              if (Number.isInteger(count) && count >= 1) setCount(count);
+            }}
+          >
+            {Array.from({ length: MAX_METERS }, (_, index) => index + 1).map((count) => (
+              <ToggleGroupItem key={count} value={String(count)} className="min-w-11">
+                {count}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        </Field>
+        <div className="grid gap-3 @md/field-group:grid-cols-2">
+          {names.map((name, index) => (
+            <Field key={index}>
+              <FieldLabel htmlFor={`${id}-name-${index}`}>
+                <span className="size-2 shrink-0 rounded-full" style={{ background: METER_FILL[String(index + 1)] }} aria-hidden />
+                Meter {index + 1} name
+              </FieldLabel>
+              <Input
+                id={`${id}-name-${index}`}
+                type="text"
+                maxLength={24}
+                placeholder={`Meter ${index + 1}`}
+                value={name}
+                disabled={pending}
+                onChange={(event) => setNames(names.map((current, at) => (at === index ? event.target.value : current)))}
+              />
+            </Field>
+          ))}
         </div>
-      ) : null}
-      <ErrorText error={error} />
-    </div>
+        {removed.length > 0 ? (
+          <FieldDescription>{removed.length === 1 ? `${meterLabel(meters, removed[0].id)}'s` : "Their"} past units stay in the records.</FieldDescription>
+        ) : null}
+        {changed || error ? (
+          <FormFooter busy={pending} label="Save meters" disabled={!changed} message={null} error={error}>
+            <Button type="button" variant="ghost" disabled={pending} onClick={() => setNames(initial())}>
+              Cancel
+            </Button>
+          </FormFooter>
+        ) : null}
+      </FieldGroup>
+    </form>
   );
 }
 
@@ -862,9 +915,9 @@ function CalibrationHint({
         <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
         <span>
           Leave this as it is for now — {meterLabel(meters, check.suspect.meter)}'s readings don't line up with the log yet.{" "}
-          <button type="button" onClick={onFixReadings} className={TEXT_BUTTON}>
+          <Button type="button" variant="link" size="sm" className="h-auto p-0 align-baseline" onClick={onFixReadings}>
             Check the readings
-          </button>
+          </Button>
         </span>
       </p>
     );
@@ -1049,6 +1102,7 @@ function MeterSwitcher({
   error: string | null;
   onSwitch: (meter: MeterNumber, at: string | null) => Promise<unknown>;
 }) {
+  const id = useId();
   const [target, setTarget] = useState<MeterNumber | null>(null);
   const [time, setTime] = useState("");
   const [openedAt, setOpenedAt] = useState("");
@@ -1073,7 +1127,7 @@ function MeterSwitcher({
   };
 
   return (
-    <div className="flex flex-col items-start gap-1 sm:items-end">
+    <div className="flex flex-col items-start gap-3 sm:items-end">
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <span className="text-muted-foreground">Grid from</span>
         <ToggleGroup
@@ -1096,20 +1150,21 @@ function MeterSwitcher({
         </ToggleGroup>
       </div>
       {target != null ? (
-        <form onSubmit={submit} className="flex flex-wrap items-center gap-2 text-xs sm:justify-end">
-          <label className="inline-flex items-center gap-1.5">
-            Switched to {target != null ? meterLabel(meters, target) : ""} at
-            <input type="time" value={time} max={openedAt} onChange={(event) => setTime(event.target.value)} className={FIELD} />
-          </label>
-          <Button type="submit" size="sm" disabled={pending}>
-            Save
-          </Button>
-          <Button type="button" variant="ghost" size="sm" onClick={() => setTarget(null)}>
-            Cancel
-          </Button>
+        <form onSubmit={submit} className="w-full">
+          <FieldGroup className="gap-3">
+            <Field className="max-w-xs">
+              <FieldLabel htmlFor={`${id}-switched`}>Switched to {meterLabel(meters, target)} at</FieldLabel>
+              <Input id={`${id}-switched`} type="time" value={time} max={openedAt} onChange={(event) => setTime(event.target.value)} />
+            </Field>
+            <FormFooter unrestricted busy={pending} label="Save" message={null} error={error}>
+              <Button type="button" variant="ghost" onClick={() => setTarget(null)}>
+                Cancel
+              </Button>
+            </FormFooter>
+          </FieldGroup>
         </form>
       ) : null}
-      {error ? (
+      {error && target == null ? (
         <p role="alert" className="text-micro text-destructive">
           {error}
         </p>
@@ -1370,18 +1425,18 @@ function CurrentBill({
           <p className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs tabular-nums text-muted-foreground">
             <CircleCheck className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden />
             Checked with your {meters.length > 1 ? "meters" : "meter"} {readingMoment(check.meters.latest.at)}
-            <button type="button" onClick={onCheckReadings} className={TEXT_BUTTON}>
+            <Button type="button" variant="link" size="sm" className="h-auto p-0 align-baseline" onClick={onCheckReadings}>
               Update
-            </button>
+            </Button>
           </p>
           <MetersVsLog period={period} configured={meters} meters={check.meters} />
         </>
       ) : (
         <p className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
           Estimated from the inverter's log ·
-          <button type="button" onClick={onCheckReadings} className={TEXT_BUTTON}>
+          <Button type="button" variant="link" size="sm" className="h-auto p-0 align-baseline" onClick={onCheckReadings}>
             Check against your {meters.length > 1 ? "meters" : "meter"}
-          </button>
+          </Button>
         </p>
       )}
     </div>
@@ -1467,6 +1522,7 @@ function LastBill({
   error: string | null;
   onSave: (values: Record<number, number>) => Promise<unknown>;
 }) {
+  const id = useId();
   const billed = bill ? Object.fromEntries(meters.map((meter) => [meter.id, bill.values[String(meter.id)] ?? 0])) : null;
   const counted = period.so_far.grid_kwh;
   const [editing, setEditing] = useState(false);
@@ -1506,28 +1562,33 @@ function LastBill({
         ) : null}
       </p>
       {editing ? (
-        <form onSubmit={submit} className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <span>Units on the bill</span>
-          {meters.map((meter) => (
-            <label key={meter.id} className="inline-flex items-center gap-1.5">
-              {meterLabel(meters, meter.id)}
-              <input
-                type="number"
-                inputMode="decimal"
-                min={0}
-                step="any"
-                className={cn(FIELD, "w-20 pointer-coarse:w-24")}
-                value={draft[meter.id] ?? ""}
-                onChange={(event) => setDraft({ ...draft, [meter.id]: event.target.value })}
-              />
-            </label>
-          ))}
-          <Button type="submit" size="sm" disabled={pending || !ready}>
-            Save
-          </Button>
-          <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(false)}>
-            Cancel
-          </Button>
+        <form onSubmit={submit} className="mt-3">
+          <FieldGroup className="gap-3">
+            <FieldSet>
+              <FieldLegend variant="label">Units on the bill</FieldLegend>
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(6.5rem,1fr))] gap-3">
+                {meters.map((meter) => (
+                  <Field key={meter.id}>
+                    <FieldLabel htmlFor={`${id}-${meter.id}`}>{meterLabel(meters, meter.id)}</FieldLabel>
+                    <Input
+                      id={`${id}-${meter.id}`}
+                      type="number"
+                      inputMode="decimal"
+                      min={0}
+                      step="any"
+                      value={draft[meter.id] ?? ""}
+                      onChange={(event) => setDraft({ ...draft, [meter.id]: event.target.value })}
+                    />
+                  </Field>
+                ))}
+              </div>
+            </FieldSet>
+            <FormFooter unrestricted busy={pending} label="Save" disabled={!ready} message={null} error={error}>
+              <Button type="button" variant="ghost" onClick={() => setEditing(false)}>
+                Cancel
+              </Button>
+            </FormFooter>
+          </FieldGroup>
         </form>
       ) : (
         <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs tabular-nums text-muted-foreground">
@@ -1540,14 +1601,16 @@ function LastBill({
             "Counted by the app · compare with your bill"
           )}
           {missing > 0 ? ` · ${missing} ${missing === 1 ? "day has" : "days have"} no data` : ""}
-          <button type="button" onClick={begin} className={TEXT_BUTTON}>
+          <Button type="button" variant="link" size="sm" className="h-auto p-0 align-baseline" onClick={begin}>
             {billed ? "Edit" : "Enter the bill's units"}
-          </button>
+          </Button>
         </p>
       )}
-      <div className="mt-1 text-xs">
-        <ErrorText error={error} />
-      </div>
+      {editing ? null : (
+        <div className="mt-1 text-xs">
+          <ErrorText error={error} />
+        </div>
+      )}
     </div>
   );
 }
@@ -1654,9 +1717,9 @@ function AttentionStrip({
               {item.actions.map((action) => (
                 <span key={action.label}>
                   {" "}
-                  <button type="button" disabled={pending} onClick={action.onClick} className={TEXT_BUTTON}>
+                  <Button type="button" variant="link" size="sm" className="h-auto p-0 align-baseline" disabled={pending} onClick={action.onClick}>
                     {action.label}
-                  </button>
+                  </Button>
                 </span>
               ))}
             </span>
