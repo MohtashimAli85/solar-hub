@@ -90,7 +90,7 @@ export function SearchPalette({ open, onOpenChange, view, onViewChange, tabs, th
       className="top-[8%] rounded-lg sm:top-1/3 sm:max-w-lg"
     >
       <Command filter={paletteFilter}>
-        <CommandInput placeholder={view === "shortcuts" ? "Find a shortcut" : "Search for a page or setting"} className="text-sm" />
+        <CommandInput autoComplete="off" autoCorrect="off" spellCheck={false} placeholder={view === "shortcuts" ? "Find a shortcut" : "Search for a page or setting"} className="text-sm" />
         <CommandList className="max-h-[60dvh] sm:max-h-96">
           <CommandEmpty>Nothing found. Try a simpler word.</CommandEmpty>
           {view === "shortcuts" ? (
