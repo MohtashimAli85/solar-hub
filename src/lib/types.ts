@@ -749,6 +749,7 @@ export interface EnergySummary {
   today_hourly: HourUnits[];
   yesterday: DayUnits | null;
   recent_days: DayUnits[];
+  first_data_date: string | null;
   bill: BillPeriod | null;
   previous_bill: BillPeriod | null;
   balance: MeterBalance | null;
