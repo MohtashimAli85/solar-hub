@@ -7,10 +7,20 @@
     "night": "node --env-file=.env night.js",
     "day": "node --env-file=.env day.js",
     "loads": "node --env-file=.env loads.js",
-    "sun": "node --env-file=.env sun.js"
+    "sun": "node --env-file=.env sun.js",
+    "test": "node --test providers.test.js"
   },
   "dependencies": {
-    "@google/genai": "^1.0.0",
-    "suncalc": "^1.9.0"
+    "@ai-sdk/anthropic": "4.0.108",
+    "@ai-sdk/deepseek": "3.0.89",
+    "@ai-sdk/google": "4.0.126",
+    "@ai-sdk/groq": "4.0.86",
+    "@ai-sdk/mistral": "4.0.89",
+    "@ai-sdk/openai": "4.0.123",
+    "@ai-sdk/openai-compatible": "3.0.94",
+    "@ai-sdk/xai": "5.0.50",
+    "ai": "7.0.181",
+    "suncalc": "^1.9.0",
+    "zod": "4.6.7"
   }
 }

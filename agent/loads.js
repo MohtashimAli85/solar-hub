@@ -2,17 +2,6 @@ import { runAgent, isMainModule } from "./lib.js";
 
 const LOAD = { type: "string", enum: ["water", "geyser", "hotplate", "scooter"] };
 
-// The Lite models and Gemma failed the app's checks on most load decisions,
-// so a load decision falls back to the app's own rules rather than to them.
-const LOADS_MODELS = [
-  "openai/gpt-oss-120b",
-  "gemini-3.8-flash",
-  "gemini-3.7-flash",
-  "gemini-3.6-flash",
-  "gemini-3.5-flash",
-  "openai/gpt-oss-20b",
-];
-
 export const LOADS_SCHEMA = {
   type: "object",
   properties: {
@@ -155,7 +144,9 @@ Answer:
 }
 
 if (isMainModule(import.meta.url)) {
-  runAgent({ schema: LOADS_SCHEMA, buildPrompt, models: LOADS_MODELS }).catch((error) => {
+  // The Lite models and Gemma failed the app's checks on most load decisions,
+  // so a load decision falls back to the app's own rules rather than to them.
+  runAgent({ schema: LOADS_SCHEMA, buildPrompt, strongOnly: true }).catch((error) => {
     console.error(error);
     process.exit(1);
   });
