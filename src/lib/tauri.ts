@@ -1,5 +1,10 @@
 import { invoke } from "./transport";
 import type {
+  AiAutomationStatus,
+  AiProviderEntry,
+  AiProviderInput,
+  AiProviderModelsResult,
+  AiProviderTestResult,
   ApplianceSpec,
   AppSettings,
   AutomationConfig,
@@ -267,6 +272,15 @@ export const setRemoteEnabled = (enabled: boolean) => invoke<RemoteStatus>("set_
 export const regenerateRemotePin = () => invoke<RemoteStatus>("regenerate_remote_pin");
 
 export const removeRemotePhone = (id: string) => invoke<RemoteStatus>("remove_remote_phone", { id });
-export const extraGroqKeyCount = () => invoke<number>("extra_groq_key_count");
-export const addExtraGroqKey = (key: string) => invoke<number>("add_extra_groq_key", { key });
-export const removeExtraGroqKey = (index: number) => invoke<number>("remove_extra_groq_key", { index });
+
+export const getAiProviders = () => invoke<AiProviderEntry[]>("ai_providers_get");
+
+export const saveAiProviders = (entries: AiProviderInput[]) => invoke<AiProviderEntry[]>("ai_providers_save", { entries });
+
+export const reorderAiProviders = (ids: string[]) => invoke<AiProviderEntry[]>("ai_providers_reorder", { ids });
+
+export const testAiProvider = (entry: AiProviderInput) => invoke<AiProviderTestResult>("ai_provider_test", { entry });
+
+export const listAiProviderModels = (entry: AiProviderInput) => invoke<AiProviderModelsResult>("ai_provider_models", { entry });
+
+export const getAiAutomationStatus = () => invoke<AiAutomationStatus>("ai_automation_status");

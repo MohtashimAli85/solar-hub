@@ -41,7 +41,7 @@ export function SolarAccountRemove() {
         onConfirm={() => void remove()}
         question={`Remove the Solar of Things login? Solar Hub forgets the user ID, station, device and password.${
           isDesktop ? " The automation stops until you add it again." : ""
-        } Past records stay. Location, time zone and AI keys are kept.`}
+        } Past records stay. Location, time zone and AI providers are kept.`}
       />
       {error ? <p className="text-sm break-words text-destructive">{error}</p> : null}
     </div>

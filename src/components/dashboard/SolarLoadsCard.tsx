@@ -374,7 +374,7 @@ function AiLine({ ai, onAsk, asking }: { ai: LoadsAiStatus; onAsk: () => void; a
         ? "App's own plan · the AI's answer failed the checks"
         : "App's own plan";
   const detail =
-    ai.mode === "ai" ? ai.reason : ai.mode === "fallback" ? null : "The AI plans the loads when a Groq or Gemini key is set.";
+    ai.mode === "ai" ? ai.reason : ai.mode === "fallback" ? null : "The AI plans the loads when an AI provider is set up in Settings.";
   const problems = ai.mode === "fallback" ? ai.problems : [];
   return (
     <div className="flex flex-wrap items-start justify-between gap-2">

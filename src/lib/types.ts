@@ -541,8 +541,6 @@ export interface AppSettings {
   latitude: number | null;
   longitude: number | null;
   node_path: string;
-  has_gemini_api_key: boolean;
-  has_groq_api_key: boolean;
 }
 
 export interface RemoteStatus {
@@ -572,8 +570,6 @@ export interface SolarSettingsInput {
   password?: string;
   latitude?: number | null;
   longitude?: number | null;
-  gemini_api_key?: string;
-  groq_api_key?: string;
   node_path?: string;
 }
 
@@ -902,4 +898,36 @@ export interface SolarOutlook {
   measured: MeasuredPv[];
   fetched_at: LocalDateTime | null;
   location_set: boolean;
+}
+
+export interface AiProviderEntry {
+  id: string;
+  provider: string;
+  model: string | null;
+  baseUrl: string | null;
+  hasKey: boolean;
+}
+
+export interface AiProviderInput {
+  id: string | null;
+  provider: string;
+  model: string | null;
+  baseUrl: string | null;
+  apiKey: string | null;
+}
+
+export interface AiProviderTestResult {
+  ok: boolean;
+  message: string;
+}
+
+export interface AiProviderModelsResult {
+  ok: boolean;
+  models: string[];
+  message: string;
+}
+
+export interface AiAutomationStatus {
+  enabled: boolean;
+  providers: number;
 }

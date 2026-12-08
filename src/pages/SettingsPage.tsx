@@ -4,7 +4,8 @@ import { PairScreen } from "@/components/remote/PairScreen";
 import { PhoneAccessCard } from "@/components/settings/PhoneAccessCard";
 import { PhoneLinkCard } from "@/components/settings/PhoneLinkCard";
 import { RemindersCard } from "@/components/settings/RemindersCard";
-import { AiKeysForm, LocationForm, SolarOfThingsForm } from "@/components/settings/SettingsForms";
+import { AiAutomationBadge, AiProvidersForm } from "@/components/ai/AiProvidersForm";
+import { LocationForm, NodePathForm, SolarOfThingsForm } from "@/components/settings/SettingsForms";
 import { WatchPowerAccountCard } from "@/components/settings/WatchPowerAccountCard";
 import { SolarAccountRemove } from "@/components/settings/SolarAccountRemove";
 import { SectionTitle } from "@/components/automation/shared";
@@ -84,7 +85,7 @@ export function SettingsPage() {
       <div>
         <h1 className="text-xl font-bold tracking-tight sm:text-2xl">Settings</h1>
         <p className="text-sm text-muted-foreground sm:text-base">
-          {watchpowerOnly ? "Your inverter login and location." : "Inverter logins, location, AI keys and phone access."}
+          {watchpowerOnly ? "Your inverter login and location." : "Inverter logins, location, AI providers and phone access."}
         </p>
       </div>
 
@@ -134,11 +135,19 @@ export function SettingsPage() {
           <section className="space-y-4">
             <SectionTitle eyebrow="Automation" title="What the automation plans with" />
             <SettingsCard
-              title="AI keys"
+              title="AI providers"
               description="The automation asks an AI to check its plans. Keys are kept in the computer's password store."
             >
-              <AiKeysForm showExtraKeys />
+              <div className="space-y-5">
+                <AiAutomationBadge />
+                <AiProvidersForm />
+              </div>
             </SettingsCard>
+            {isDesktop ? (
+              <SettingsCard title="Node.js" description="The AI runs on Node.js.">
+                <NodePathForm />
+              </SettingsCard>
+            ) : null}
           </section>
 
           <section className="space-y-4">

@@ -3,7 +3,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight, Check, CircleCheck, CircleDashed, Cloud, Loader2, Sun } from "lucide-react";
 import { SolarHubMark } from "@/components/layout/SolarHubMark";
 import { BatterySourceForm } from "@/components/settings/BatterySourceForm";
-import { AiKeysForm, LocationForm, SolarOfThingsForm } from "@/components/settings/SettingsForms";
+import { AiProvidersForm, useAiProviders } from "@/components/ai/AiProvidersForm";
+import { LocationForm, SolarOfThingsForm } from "@/components/settings/SettingsForms";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -288,6 +289,7 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
   const afterBattery: Step = onItsOwn ? "done" : "ai";
   const afterPanels: Step = provider === "solar_of_things" ? "battery" : "done";
   const saved = settings.data;
+  const aiProviders = useAiProviders().data?.length ?? 0;
 
   return (
     <main className="h-dvh w-full overflow-y-auto pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)]">
@@ -417,12 +419,15 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
 
         {step === "ai" ? (
           <StepCard
-            title="AI keys for the automation"
-            description="The automation asks an AI to check its plans. The Gemini key is needed for the AI to run."
+            title="AI for the automation"
+            description="The automation asks an AI to check its plans. Without one the app still shows readings and alerts, but won't switch anything. You can add one later in Settings."
           >
-            <AiKeysForm submitLabel="Continue" onSaved={() => setStep("done")}>
+            <AiProvidersForm submitLabel="Continue" onSaved={() => setStep("done")}>
               <BackButton onClick={() => setStep("battery")} />
-            </AiKeysForm>
+              <Button type="button" variant="ghost" onClick={() => setStep("done")}>
+                Skip, no automation
+              </Button>
+            </AiProvidersForm>
           </StepCard>
         ) : null}
 
@@ -456,8 +461,10 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
                   <SummaryRow done={battery != null}>{batterySummary(battery)}</SummaryRow>
                   {onItsOwn ? null : (
                     <>
-                      <SummaryRow done={Boolean(saved?.has_groq_api_key || saved?.has_gemini_api_key)}>
-                        {saved?.has_groq_api_key || saved?.has_gemini_api_key ? "AI key saved" : "No AI key yet. The automation needs one."}
+                      <SummaryRow done={aiProviders > 0}>
+                        {aiProviders > 0
+                          ? `${aiProviders} AI ${aiProviders === 1 ? "provider" : "providers"} saved`
+                          : "No AI provider yet. The automation stays off; readings and alerts still work. Add one in Settings."}
                       </SummaryRow>
                       <SummaryRow done={false}>The automation is off until you turn it on in the Automation tab.</SummaryRow>
                       <SummaryRow done={false}>
