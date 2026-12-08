@@ -2,15 +2,24 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
-import { useTheme } from "@/hooks/useTheme";
+import { Toaster } from "@/components/ui/sonner";
+import { useTheme, type Theme } from "@/hooks/useTheme";
 import { BottomNav, LOCAL_TABS, MobileHeader, NavRail, Sidebar, TABS, WATCHPOWER_TABS, type Tab } from "@/components/layout/AppNav";
 import { DeviceSwitcher, useDeviceAutoPick } from "@/components/layout/DeviceSwitcher";
 import { useBattery } from "@/hooks/useBattery";
 import { useActiveDevice } from "@/hooks/useActiveDevice";
 import { useLink } from "@/hooks/useLink";
+import { useAppShortcuts } from "@/hooks/useAppShortcuts";
+import { useDesktopRefresh } from "@/hooks/useDesktopRefresh";
 import { usePullToRefresh } from "@/hooks/usePullToRefresh";
+import { useRefreshOnFocus } from "@/hooks/useRefreshOnFocus";
+import { useScrollRestoration } from "@/hooks/useScrollRestoration";
+import { useSwipeNavigation } from "@/hooks/useSwipeNavigation";
+import { useTabHistory } from "@/hooks/useTabHistory";
+import { useWheelPull } from "@/hooks/useWheelPull";
 import { useSources } from "@/hooks/useSources";
 import { PullIndicator } from "@/components/layout/PullIndicator";
+import { SwipeIndicator } from "@/components/layout/SwipeIndicator";
 import { DecisionBanner, LinkBanner } from "@/components/remote/LinkBanner";
 import { NowToasts } from "@/components/dashboard/NowStrip";
 import { PairScreen } from "@/components/remote/PairScreen";
@@ -36,16 +45,14 @@ function PageFallback() {
 
 const queryClient = new QueryClient({
   defaultOptions: {
-    queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 5_000 },
+    queries: { retry: 1, refetchOnWindowFocus: true, staleTime: 5_000 },
   },
 });
 
-function Shell() {
-  const [tab, setTab] = useState<Tab>("dashboard");
+function Shell({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }) {
   const [paired, setPaired] = useState(true);
   const onItsOwn = useLink().mode === "local";
   const [refreshing, setRefreshing] = useState(false);
-  const { theme, toggleTheme } = useTheme();
   const active = useActiveDevice();
   const sources = useSources(paired);
   const solarSource = sources.data?.find((source) => source.kind === "solar_of_things");
@@ -58,7 +65,9 @@ function Shell() {
   const noBattery = battery.source === "none" || battery.source === "unset";
   const fullTabs = onItsOwn ? LOCAL_TABS : TABS;
   const tabs = watchpower || needsSetup ? WATCHPOWER_TABS : noBattery ? fullTabs.filter(({ id }) => id !== "battery") : fullTabs;
-  const page = tabs.some(({ id }) => id === tab) ? tab : "dashboard";
+  const isVisible = useCallback((id: Tab) => tabs.some((entry) => entry.id === id), [tabs]);
+  const { tab, navigate: setTab, back, forward, canBack, canForward } = useTabHistory(isVisible);
+  const page = isVisible(tab) ? tab : "dashboard";
   const deviceSwitcher = needsSetup ? null : <DeviceSwitcher />;
   useDeviceAutoPick(paired);
 
@@ -89,22 +98,31 @@ function Shell() {
     return queryClient.refetchQueries({ type: "active" }, { cancelRefetch: false }).finally(() => setRefreshing(false));
   }, []);
 
-  useEffect(() => {
-    if (!paired) return;
-    const refresh = () => {
-      if (document.visibilityState !== "visible") return;
-      void refetchActive();
-    };
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [paired, refetchActive]);
+  useRefreshOnFocus(paired);
 
   const mainRef = useRef<HTMLElement>(null);
-  const pulling = usePullToRefresh(mainRef, refetchActive, paired && setup !== "open");
+  const contentRef = useRef<HTMLDivElement>(null);
+  const gesturesOn = paired && setup !== "open";
+  const touchPull = usePullToRefresh(mainRef, refetchActive, gesturesOn);
+
+  const refreshDesktop = useDesktopRefresh({ watchpowerSn: watchpower?.id ?? null, forecast: !onItsOwn && !needsSetup });
+  const inflight = useRef<Promise<void> | null>(null);
+  const refreshNow = useCallback(() => {
+    if (inflight.current) return inflight.current;
+    setRefreshing(true);
+    const run = refreshDesktop().finally(() => {
+      inflight.current = null;
+      setRefreshing(false);
+    });
+    inflight.current = run;
+    return run;
+  }, [refreshDesktop]);
+
+  const wheelPull = useWheelPull(mainRef, refreshNow, gesturesOn);
+  const pulling = wheelPull.pull > 0 || wheelPull.busy ? wheelPull : touchPull;
+  const swipe = useSwipeNavigation({ enabled: gesturesOn, canBack, canForward, onBack: back, onForward: forward });
+  useAppShortcuts({ enabled: gesturesOn, tabs, onSelect: setTab, onBack: back, onForward: forward, onRefresh: () => void refreshNow() });
+  useScrollRestoration(mainRef, contentRef, page, gesturesOn);
 
   if (!paired) {
     return (
@@ -136,7 +154,7 @@ function Shell() {
       <Sidebar tab={page} tabs={tabs} onSelect={setTab} theme={theme} onToggleTheme={toggleTheme} device={deviceSwitcher} />
       <NavRail tab={page} tabs={tabs} onSelect={setTab} theme={theme} onToggleTheme={toggleTheme} />
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="relative flex min-w-0 flex-1 flex-col">
         <MobileHeader
           tab={page}
           tabs={tabs}
@@ -146,42 +164,45 @@ function Shell() {
           device={needsSetup ? null : <DeviceSwitcher className="min-w-0" triggerClassName="max-w-48" />}
         />
         <PullIndicator {...pulling} />
-        <main ref={mainRef} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto p-4 md:p-5 lg:p-6">
-          <div className="mx-auto w-full max-w-[1600px]">
+        <SwipeIndicator {...swipe} />
+        <main ref={mainRef} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-x-none p-4 md:p-5 lg:p-6">
+          <div ref={contentRef} className="mx-auto w-full max-w-[1600px]">
             {isAndroidApp ? <LinkBanner /> : null}
             {needsSetup ? null : <DeviceSwitcher className="mb-4 hidden max-w-xs md:block lg:hidden" />}
-            <Suspense fallback={<PageFallback />}>
-              {needsSetup ? (
-                page === "settings" ? (
-                  <SettingsPage />
+            <div key={page} className="md:animate-in md:fade-in-0 md:duration-150 motion-reduce:animate-none">
+              <Suspense fallback={<PageFallback />}>
+                {needsSetup ? (
+                  page === "settings" ? (
+                    <SettingsPage />
+                  ) : (
+                    <SetupPrompt onStart={() => setSetup("open")} />
+                  )
+                ) : watchpower ? (
+                  page === "settings" ? (
+                    <SettingsPage />
+                  ) : page === "devices" ? (
+                    <WatchPowerDevicesPage />
+                  ) : (
+                    <WatchPowerDashboardPage
+                      key={watchpower.id}
+                      sn={watchpower.id}
+                      name={watchpower.name}
+                      onOpenSettings={() => setTab("settings")}
+                      onOpenDevices={() => setTab("devices")}
+                    />
+                  )
                 ) : (
-                  <SetupPrompt onStart={() => setSetup("open")} />
-                )
-              ) : watchpower ? (
-                page === "settings" ? (
-                  <SettingsPage />
-                ) : page === "devices" ? (
-                  <WatchPowerDevicesPage />
-                ) : (
-                  <WatchPowerDashboardPage
-                    key={watchpower.id}
-                    sn={watchpower.id}
-                    name={watchpower.name}
-                    onOpenSettings={() => setTab("settings")}
-                    onOpenDevices={() => setTab("devices")}
-                  />
-                )
-              ) : (
-                <>
-                  {page === "dashboard" ? <DashboardPage onOpenAutomation={() => setTab("automation")} onOpenSettings={() => setTab("settings")} /> : null}
-                  {page === "battery" ? <BatteryPage /> : null}
-                  {page === "inverter" ? <InverterPage /> : null}
-                  {page === "automation" ? <AutomationPage onOpenSettings={() => setTab("settings")} /> : null}
-                  {page === "devices" ? <DevicesPage /> : null}
-                  {page === "settings" ? <SettingsPage /> : null}
-                </>
-              )}
-            </Suspense>
+                  <>
+                    {page === "dashboard" ? <DashboardPage onOpenAutomation={() => setTab("automation")} onOpenSettings={() => setTab("settings")} /> : null}
+                    {page === "battery" ? <BatteryPage /> : null}
+                    {page === "inverter" ? <InverterPage /> : null}
+                    {page === "automation" ? <AutomationPage onOpenSettings={() => setTab("settings")} /> : null}
+                    {page === "devices" ? <DevicesPage /> : null}
+                    {page === "settings" ? <SettingsPage /> : null}
+                  </>
+                )}
+              </Suspense>
+            </div>
           </div>
         </main>
         <BottomNav tab={page} tabs={tabs} onSelect={setTab} />
@@ -192,9 +213,11 @@ function Shell() {
 }
 
 export default function App() {
+  const { theme, toggleTheme } = useTheme();
   return (
     <QueryClientProvider client={queryClient}>
-      <Shell />
+      <Shell theme={theme} toggleTheme={toggleTheme} />
+      <Toaster theme={theme} position="bottom-center" mobileOffset={{ bottom: "calc(5rem + env(safe-area-inset-bottom))" }} />
     </QueryClientProvider>
   );
 }
