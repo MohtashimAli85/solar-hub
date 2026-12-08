@@ -13,6 +13,7 @@
     "windows": [
       {
         "title": "Solar Hub",
+        "center": true,
         "width": 1180,
         "height": 760,
         "minWidth": 360,
