@@ -175,6 +175,9 @@ pub fn spawn(
                 weather: &weather,
             };
             let sleep_for = tick(&state, &services, &config, &settings, &mut memory).await;
+            if !memory.settling {
+                state.mark_ready().await;
+            }
             let status = state.status().await;
             crate::events::emit(&app, crate::events::AUTOMATION_STATUS, status);
             tokio::select! {
@@ -707,6 +710,7 @@ pub struct EngineMemory {
     last_mode: Option<u32>,
     dry_run: Option<bool>,
     started_at: Option<Instant>,
+    settling: bool,
     read_failures: usize,
     water: WaterMemory,
     stuck_sbg_since: Option<Instant>,
@@ -885,6 +889,7 @@ async fn tick(
 ) -> Duration {
     let now = Local::now().naive_local().with_nanosecond(0).unwrap_or_else(|| Local::now().naive_local());
     let started = *memory.started_at.get_or_insert_with(Instant::now);
+    memory.settling = false;
     let source = config.battery_source;
     if !memory.modes_loaded {
         memory.modes_loaded = true;
@@ -902,6 +907,7 @@ async fn tick(
     // Right after launch the saved battery takes a few seconds to reconnect;
     // deciding before that means deciding without the battery %.
     if source == BatterySource::Ble && bms.is_none() && connection.reconnecting && started.elapsed() < STARTUP_BATTERY_WAIT {
+        memory.settling = true;
         return STARTUP_RECHECK;
     }
 
@@ -1483,6 +1489,7 @@ async fn loads_reminder(
     status.ev.reading = scooter.busy().await;
     status.ev.read_error = scooter.last_error().await;
     state.set_status(|current| current.loads = status).await;
+    state.mark_ready().await;
     if let Some((input, checker)) = step.ai_request {
         crate::events::emit(services.app, crate::events::AUTOMATION_STATUS, state.status().await);
         ask_loads(state, services.agent, &mut memory.loads, input, checker, reading.load_w, now, generation).await;
@@ -3753,6 +3760,7 @@ fn build_insights(
     });
 
     AutomationInsights {
+        ready: false,
         updated_at: Some(clock.now),
         window: Some(window.label()),
         sunrise: Some(clock.sunrise_today),

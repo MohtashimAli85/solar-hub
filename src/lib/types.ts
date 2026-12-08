@@ -367,6 +367,7 @@ export type AutomationPhase =
   | "blocked";
 
 export interface AutomationStatus {
+  ready?: boolean;
   enabled: boolean;
   ai_configured: boolean;
   dry_run: boolean;
@@ -471,6 +472,7 @@ export interface DayProjection {
 }
 
 export interface AutomationInsights {
+  ready?: boolean;
   updated_at: LocalDateTime | null;
   window: "day" | "night" | null;
   sunrise: LocalDateTime | null;

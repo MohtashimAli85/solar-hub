@@ -2,7 +2,8 @@ import { Area, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveCont
 import { RefreshCw, SunMedium } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { CHART_FONT, ChartTooltipBox, chartStep, clock, Skeleton, toMs, VIZ } from "@/components/automation/shared";
+import { CHART_FONT, ChartTooltipBox, chartStep, clock, toMs, VIZ } from "@/components/automation/shared";
+import { Skeleton } from "@/components/ui/skeleton";
 import { fmtNumber } from "@/lib/format";
 import type { MeasuredPv, PvPoint } from "@/lib/types";
 

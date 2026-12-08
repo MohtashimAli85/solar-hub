@@ -1,4 +1,5 @@
-import { automationPhaseLabel, clock, PHASE_VARIANTS, relativeUntil, Skeleton } from "@/components/automation/shared";
+import { automationPhaseLabel, clock, PHASE_VARIANTS, relativeUntil } from "@/components/automation/shared";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { AutomationStatus } from "@/lib/types";

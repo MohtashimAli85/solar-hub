@@ -50,6 +50,7 @@ pub struct LastEvent {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AutomationStatus {
+    pub ready: bool,
     pub enabled: bool,
     pub ai_configured: bool,
     pub dry_run: bool,
@@ -76,6 +77,7 @@ pub struct AutomationStatus {
 impl Default for AutomationStatus {
     fn default() -> Self {
         Self {
+            ready: false,
             enabled: false,
             ai_configured: false,
             dry_run: true,
@@ -249,7 +251,14 @@ impl AutomationState {
     }
 
     pub async fn set_insights(&self, insights: AutomationInsights) {
-        *self.insights.lock().await = insights;
+        let mut current = self.insights.lock().await;
+        let ready = current.ready;
+        *current = AutomationInsights { ready, ..insights };
+    }
+
+    pub async fn mark_ready(&self) {
+        self.status.lock().await.ready = true;
+        self.insights.lock().await.ready = true;
     }
 
     pub fn loads_touched(&self) {

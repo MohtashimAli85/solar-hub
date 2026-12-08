@@ -1,7 +1,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { CardRefreshHeader } from "@/components/inverter/CardRefreshHeader";
-import { Skeleton } from "@/components/ui/switch";
+import { Skeleton } from "@/components/ui/skeleton";
 import { fmtNumber } from "@/lib/format";
 import type { DeviceDetails } from "@/lib/types";
 

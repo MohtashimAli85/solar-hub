@@ -4,7 +4,7 @@ import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import { CHART_FONT, ChartTooltipBox, chartStep, VIZ } from "@/components/automation/shared";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/switch";
+import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useCanEdit } from "@/hooks/useCanEdit";
 import { useEnergyUnits } from "@/hooks/useEnergyUnits";
@@ -111,8 +111,13 @@ export function UnitsCard({ sn }: { sn?: string }) {
   const [editor, setEditor] = useState<Editor>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
 
-  if (!summary) {
-    return <section className="h-64 animate-pulse rounded-xl border border-border bg-card motion-reduce:animate-none" />;
+  if (!summary || (summary.configured && summary.updated_at == null && !summary.error)) {
+    return (
+      <section className="space-y-4 rounded-xl border border-border bg-card p-4 sm:p-5" aria-busy="true">
+        <Skeleton className="h-4 w-40" />
+        <Skeleton className="h-48 w-full" />
+      </section>
+    );
   }
 
   const check = meterCheck(summary);

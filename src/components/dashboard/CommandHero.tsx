@@ -1,6 +1,6 @@
 import { GridStatusPill } from "@/components/inverter/GridStatusPill";
 import { PvBreakdown } from "@/components/inverter/PvBreakdown";
-import { Skeleton } from "@/components/ui/switch";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useNow } from "@/hooks/useNow";
 import { batteryEta, describeEta, EMPTY_TARGET_PERCENT, type SunOutlook } from "@/lib/batteryEta";
 import { etaInput, feedHasBattery, staleText, type BatteryFeed } from "@/lib/batteryReading";

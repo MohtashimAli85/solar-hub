@@ -163,11 +163,14 @@ export function useAutomation({ withInsights = false, decisionLimit = 0, enabled
     onSettled: () => queryClient.invalidateQueries({ queryKey: STATUS_KEY }),
   });
 
+  const statusReady = statusQuery.data?.ready !== false;
+  const insightsReady = insightsQuery.data?.ready !== false;
+
   return {
-    status: statusQuery.data,
+    status: statusReady ? statusQuery.data : undefined,
     config: configQuery.data,
-    insights: insightsQuery.data,
-    insightsLoading: insightsQuery.isPending,
+    insights: insightsReady ? insightsQuery.data : undefined,
+    insightsLoading: insightsQuery.isPending || !insightsReady,
     insightsFailed: insightsQuery.isError && insightsQuery.data == null,
     statusFailed: statusQuery.isError && statusQuery.data == null,
     decisions: decisionsQuery.data,

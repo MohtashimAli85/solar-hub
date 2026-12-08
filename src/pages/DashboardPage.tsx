@@ -29,6 +29,9 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
   const automation = useAutomation({ withInsights: true, decisionLimit: DASHBOARD_DECISIONS, enabled: !onItsOwn });
 
   const settings = settingsHook.settings ?? inverter.snapshot?.settings ?? null;
+  const batteryLoading =
+    battery.isLoading ||
+    (battery.reading?.soc == null && (battery.source === "inverter" ? inverter.isLoading : battery.reading?.freshness === "connecting"));
 
   return (
     <div className="space-y-5">
@@ -47,7 +50,7 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
             ? { fullBy: automation.status.loads.full_by, sunsetSoc: automation.status.loads.projected_sunset_soc }
             : null
         }
-        batteryLoading={battery.isLoading}
+        batteryLoading={batteryLoading}
         inverterLoading={inverter.isLoading}
       />
 

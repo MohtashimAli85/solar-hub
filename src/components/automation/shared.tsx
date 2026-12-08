@@ -147,10 +147,6 @@ export function EmptyNote({ children }: { children: ReactNode }) {
   );
 }
 
-export function Skeleton({ className }: { className?: string }) {
-  return <div className={cn("animate-pulse rounded-md bg-muted motion-reduce:animate-none", className)} />;
-}
-
 export function ChartTooltipBox({ children }: { children: ReactNode }) {
   return (
     <div className="rounded-md border border-border bg-popover px-2.5 py-1.5 text-xs text-popover-foreground shadow-md tabular-nums">

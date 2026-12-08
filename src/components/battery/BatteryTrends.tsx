@@ -1,6 +1,7 @@
 import { Suspense, lazy } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { EmptyState, Skeleton } from "@/components/ui/switch";
+import { EmptyState } from "@/components/ui/switch";
+import { Skeleton } from "@/components/ui/skeleton";
 import type { BatteryHistoryPoint } from "@/hooks/useBatteryHistory";
 
 const TrendChart = lazy(() =>

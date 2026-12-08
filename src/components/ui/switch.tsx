@@ -49,10 +49,6 @@ function Separator({ className, orientation = "horizontal", ...props }: Separato
   );
 }
 
-function Skeleton({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("animate-pulse rounded-md bg-muted", className)} {...props} />;
-}
-
 function Progress({ value, className }: { value: number; className?: string }) {
   const clamped = Math.max(0, Math.min(100, value));
   return (
@@ -73,4 +69,4 @@ function EmptyState({ message }: { message: string }) {
   );
 }
 
-export { EmptyState, Progress, Separator, Skeleton, Switch };
+export { EmptyState, Progress, Separator, Switch };

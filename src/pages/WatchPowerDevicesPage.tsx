@@ -1,5 +1,5 @@
 import { AlertCircle } from "lucide-react";
-import { Skeleton } from "@/components/automation/shared";
+import { Skeleton } from "@/components/ui/skeleton";
 import { AppliancesSettings } from "@/components/devices/AppliancesSettings";
 import { Card, CardContent } from "@/components/ui/card";
 import { useCanEdit } from "@/hooks/useCanEdit";

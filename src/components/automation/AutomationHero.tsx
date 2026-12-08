@@ -7,7 +7,8 @@ import type { AutomationConfig, AutomationInsights, AutomationStatus } from "@/l
 import { cn } from "@/lib/utils";
 import { FlaskConical, RefreshCw, Settings } from "lucide-react";
 import { BudgetBar } from "./BudgetBar";
-import { automationPhaseLabel, clock, modelLabel, PHASE_VARIANTS, relativeUntil, Skeleton } from "./shared";
+import { automationPhaseLabel, clock, modelLabel, PHASE_VARIANTS, relativeUntil } from "./shared";
+import { Skeleton } from "@/components/ui/skeleton";
 
 interface AutomationHeroProps {
   status: AutomationStatus;

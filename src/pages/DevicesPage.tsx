@@ -1,6 +1,7 @@
 import { AlertCircle, Copy, Plus } from "lucide-react";
 import type { ReactNode } from "react";
-import { SectionTitle, Skeleton } from "@/components/automation/shared";
+import { SectionTitle } from "@/components/automation/shared";
+import { Skeleton } from "@/components/ui/skeleton";
 import { GeyserSettings, HotplateSettings, ScooterSettings, type SettingsProps } from "@/components/automation/LoadsSettings";
 import { WaterTankSettings } from "@/components/automation/WaterTankSettings";
 import { AppliancesSettings } from "@/components/devices/AppliancesSettings";

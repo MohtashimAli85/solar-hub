@@ -1,7 +1,8 @@
 import { TriangleAlert } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { CHART_FONT, ChartTooltipBox, Skeleton, VIZ } from "@/components/automation/shared";
+import { CHART_FONT, ChartTooltipBox, VIZ } from "@/components/automation/shared";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useEnergyUnits } from "@/hooks/useEnergyUnits";
@@ -31,7 +32,14 @@ function monthOf(at: string): string {
 
 export function BillCard({ sn }: { sn?: string }) {
   const { summary, saveBillUnits, saveRates } = useEnergyUnits(sn);
-  if (!summary) return <Skeleton className="h-64 rounded-xl" />;
+  if (!summary || (summary.configured && summary.updated_at == null && !summary.error)) {
+    return (
+      <section className="space-y-4 rounded-xl border border-border bg-card p-4 sm:p-5" aria-busy="true">
+        <Skeleton className="h-4 w-40" />
+        <Skeleton className="h-40 w-full" />
+      </section>
+    );
+  }
   if (!summary.configured) return null;
   const estimate = summary.expected_bill;
   const meters = summary.configured_meters;

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { getGeyserRemote, pressGeyserButton, toggleGeyserElement } from "@/lib/tauri";
@@ -57,6 +58,7 @@ export function GeyserRemotePanel({ disabled = false, className }: { disabled?: 
         </p>
         <div className="flex items-center gap-1">
           <Button variant="ghost" size="sm" onClick={() => remote.refetch()} disabled={remote.isFetching}>
+            <RefreshCw className={remote.isFetching ? "animate-spin motion-reduce:animate-none" : undefined} />
             Refresh
           </Button>
           <Button variant="ghost" size="sm" onClick={() => setChecking(false)}>

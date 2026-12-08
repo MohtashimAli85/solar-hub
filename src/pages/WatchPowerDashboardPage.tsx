@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { AlertCircle, ChevronRight, RefreshCw } from "lucide-react";
-import { clock as hourClock, Skeleton } from "@/components/automation/shared";
+import { clock as hourClock } from "@/components/automation/shared";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { BillCard } from "@/components/dashboard/BillCard";

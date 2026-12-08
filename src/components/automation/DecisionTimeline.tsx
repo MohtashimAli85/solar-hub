@@ -3,7 +3,8 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import type { AutomationDecision } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Moon, Sun } from "lucide-react";
-import { clock, EmptyNote, modelLabel, SectionTitle, Skeleton } from "./shared";
+import { clock, EmptyNote, modelLabel, SectionTitle } from "./shared";
+import { Skeleton } from "@/components/ui/skeleton";
 
 const MODE_LABELS: Record<string, string> = {
   sbg: "Battery",

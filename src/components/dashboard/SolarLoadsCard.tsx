@@ -1,7 +1,8 @@
 import { Fragment, useState, type FormEvent, type ReactNode } from "react";
 import { GeyserHeatTime } from "./GeyserHeatTime";
 import { GeyserRemotePanel } from "@/components/automation/GeyserRemotePanel";
-import { clock, modelLabel, Skeleton } from "@/components/automation/shared";
+import { clock, modelLabel } from "@/components/automation/shared";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
