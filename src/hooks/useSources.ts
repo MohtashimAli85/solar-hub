@@ -14,7 +14,7 @@ import type { ApplianceList, ApplianceSpec, HouseholdDevice } from "@/lib/types"
 
 export const SOURCES_KEY = ["sources"] as const;
 
-const readingKey = (sn: string) => ["watchpower", "reading", sn] as const;
+export const readingKey = (sn: string) => ["watchpower", "reading", sn] as const;
 
 export function useSources(enabled = true) {
   return useQuery({
@@ -41,7 +41,7 @@ export function useRefreshWatchpowerReading(sn: string) {
   });
 }
 
-const outlookKey = (sn: string) => ["watchpower", "outlook", sn] as const;
+export const outlookKey = (sn: string) => ["watchpower", "outlook", sn] as const;
 
 export function useWatchpowerOutlook(sn: string) {
   return useQuery({
