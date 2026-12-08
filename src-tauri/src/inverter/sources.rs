@@ -8,6 +8,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use super::watchpower_history::{SolarPoint, WatchPowerHistory};
+use super::watchpower_loads::{advise_all, apply_live_sun, due_reminders, LivePv, LoadAdvice, LoadKind, LoadsBook, MarkKind, WatchLoad};
+use crate::notifications::Notifier;
 use crate::automation::solar::MeasuredPv;
 use crate::energy::units::split_point;
 use crate::energy::watchpower::unit_points_from_samples;
@@ -18,7 +20,7 @@ use chrono::{Duration, Local, NaiveDateTime};
 use super::watchpower::{WatchPowerClient, WatchPowerCredentials, WatchPowerDevice, WatchPowerReading};
 use crate::energy::watchpower::WatchPowerEnergy;
 use crate::storage::{
-    clear_solar_account, clear_watchpower_account, get_watchpower_password, load_app_settings, load_hidden_watchpower, load_watchpower_appliances, load_watchpower_panels, load_watchpower_user, save_watchpower_appliances, save_watchpower_panel, save_watchpower_password, save_watchpower_user, set_watchpower_hidden, AppSettings,
+    clear_solar_account, clear_watchpower_account, get_watchpower_password, load_app_settings, load_hidden_watchpower, load_watchpower_appliances, load_watchpower_loads, load_watchpower_panels, save_watchpower_loads, load_watchpower_user, save_watchpower_appliances, save_watchpower_panel, save_watchpower_password, save_watchpower_user, set_watchpower_hidden, AppSettings,
 };
 use super::client::SolarCredentials;
 use super::InverterState;
@@ -214,6 +216,32 @@ pub async fn get_watchpower_outlook(
 pub struct WatchPowerSunLoads {
     pub sun_hours: Vec<SunHour>,
     pub appliances: Vec<Device>,
+    pub loads: Vec<LoadAdvice>,
+}
+
+async fn watchpower_sun_hours(
+    app: &AppHandle,
+    weather: &SiteWeather,
+    history: &WatchPowerHistory,
+    sn: &str,
+    live: Option<&LivePv>,
+    now: NaiveDateTime,
+) -> Vec<SunHour> {
+    let outlook = watchpower_outlook(app, weather, history, sn, false, now).await;
+    let from = (now.date() - Duration::days(HOUSE_PROFILE_DAYS)).and_hms_opt(0, 0, 0).expect("midnight");
+    let loads: Vec<(NaiveDateTime, f64)> =
+        history.between(app, sn, from, now).into_iter().filter_map(|point| Some((point.at, point.load_w?))).collect();
+    let live_house = loads.iter().filter(|(at, _)| at.date() == now.date()).max_by_key(|(at, _)| *at).map(|(_, watts)| *watts);
+    let profile = house_profile(&loads, now, HOUSE_PROFILE_DAYS);
+    let mut hours = spare_sun(&outlook.expected, &profile, live_house, now);
+    if let Some(live) = live {
+        apply_live_sun(&mut hours, live, now);
+    }
+    hours
+}
+
+fn live_pv(reading: &WatchPowerReading) -> LivePv {
+    LivePv { pv_w: reading.pv_w, soc: reading.battery_soc, battery_detected: reading.battery_detected, stale: reading.stale }
 }
 
 #[tauri::command]
@@ -225,16 +253,87 @@ pub async fn get_watchpower_sun_loads(
 ) -> Result<WatchPowerSunLoads, String> {
     let sn = sn.trim();
     let now = Local::now().naive_local();
-    let outlook = watchpower_outlook(&app, &weather, &history, sn, false, now).await;
-    let from = (now.date() - Duration::days(HOUSE_PROFILE_DAYS)).and_hms_opt(0, 0, 0).expect("midnight");
-    let loads: Vec<(NaiveDateTime, f64)> =
-        history.between(&app, sn, from, now).into_iter().filter_map(|point| Some((point.at, point.load_w?))).collect();
-    let live = loads.iter().filter(|(at, _)| at.date() == now.date()).max_by_key(|(at, _)| *at).map(|(_, watts)| *watts);
-    let profile = house_profile(&loads, now, HOUSE_PROFILE_DAYS);
-    Ok(WatchPowerSunLoads {
-        sun_hours: spare_sun(&outlook.expected, &profile, live, now),
-        appliances: load_watchpower_appliances(&app).devices,
+    let reading = match app.try_state::<WatchPowerClient>() {
+        Some(client) => client.reading(sn, false).await.ok(),
+        None => None,
+    };
+    let sun_hours = watchpower_sun_hours(&app, &weather, &history, sn, reading.as_ref().map(live_pv).as_ref(), now).await;
+    let loads = advise_all(&load_watchpower_loads(&app), sn, &sun_hours, now);
+    Ok(WatchPowerSunLoads { sun_hours, appliances: load_watchpower_appliances(&app).devices, loads })
+}
+
+static LOADS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn edit_loads<T>(app: &AppHandle, edit: impl FnOnce(&mut LoadsBook) -> Result<T, String>) -> Result<T, String> {
+    let _guard = LOADS_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut book = load_watchpower_loads(app);
+    let result = edit(&mut book)?;
+    save_watchpower_loads(app, &book)?;
+    Ok(result)
+}
+
+fn inverter_sn(sn: &str) -> Result<&str, String> {
+    let sn = sn.trim();
+    if sn.is_empty() {
+        return Err("Pick an inverter first.".into());
+    }
+    Ok(sn)
+}
+
+#[tauri::command]
+pub async fn get_watchpower_loads(app: AppHandle, sn: String) -> Result<Vec<WatchLoad>, String> {
+    Ok(load_watchpower_loads(&app).loads_of(sn.trim()))
+}
+
+#[tauri::command]
+pub async fn save_watchpower_load(app: AppHandle, sn: String, load: WatchLoad) -> Result<Vec<WatchLoad>, String> {
+    let sn = inverter_sn(&sn)?;
+    edit_loads(&app, |book| {
+        book.save_load(sn, load)?;
+        Ok(book.loads_of(sn))
     })
+}
+
+#[tauri::command]
+pub async fn remove_watchpower_load(app: AppHandle, sn: String, kind: LoadKind) -> Result<Vec<WatchLoad>, String> {
+    let sn = inverter_sn(&sn)?;
+    edit_loads(&app, |book| {
+        book.remove_load(sn, kind);
+        Ok(book.loads_of(sn))
+    })
+}
+
+#[tauri::command]
+pub async fn mark_watchpower_load(app: AppHandle, sn: String, kind: LoadKind, mark: Option<MarkKind>) -> Result<(), String> {
+    let sn = inverter_sn(&sn)?;
+    edit_loads(&app, |book| book.set_mark(sn, kind, mark, Local::now().date_naive()))
+}
+
+async fn remind_watchpower_loads(app: &AppHandle, sn: &str, reading: &WatchPowerReading) {
+    let (Some(weather), Some(history), Some(notifier)) =
+        (app.try_state::<SiteWeather>(), app.try_state::<WatchPowerHistory>(), app.try_state::<Notifier>())
+    else {
+        return;
+    };
+    let now = Local::now().naive_local();
+    let hours = watchpower_sun_hours(app, &weather, &history, sn, Some(&live_pv(reading)), now).await;
+    let due = match edit_loads(app, |book| {
+        let advice = advise_all(book, sn, &hours, now);
+        let due = due_reminders(book, sn, &reading.device.display_name(), &advice, now.date());
+        for reminder in &due {
+            book.note_reminded(sn, reminder.kind, now.date());
+        }
+        Ok(due)
+    }) {
+        Ok(due) => due,
+        Err(error) => {
+            tracing::warn!("WatchPower load reminders skipped for {sn}: {error}");
+            return;
+        }
+    };
+    for reminder in due {
+        notifier.send(reminder.kind.importance(), &reminder.title, &reminder.body);
+    }
 }
 
 const HOUSE_PROFILE_DAYS: i64 = 7;
@@ -306,7 +405,10 @@ async fn record_all_watchpower(app: &AppHandle) {
     };
     for device in devices {
         match watchpower.reading(&device.sn, false).await {
-            Ok(reading) => history.record(app, &device.sn, &reading),
+            Ok(reading) => {
+                history.record(app, &device.sn, &reading);
+                remind_watchpower_loads(app, &device.sn, &reading).await;
+            }
             Err(error) => tracing::warn!("WatchPower solar record couldn't read {}: {error}", device.sn),
         }
     }

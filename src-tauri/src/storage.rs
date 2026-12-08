@@ -8,6 +8,7 @@ use tauri_plugin_store::StoreExt as _;
 use crate::automation::config::AutomationConfig;
 use crate::household::Household;
 use crate::inverter::watchpower_history::SolarRecord;
+use crate::inverter::watchpower_loads::LoadsBook;
 use crate::energy::EnergyConfig;
 use crate::remote::RemoteConfig;
 
@@ -15,6 +16,7 @@ const SETTINGS_STORE: &str = "settings.json";
 const AUTOMATION_STORE: &str = "automation.json";
 const WATCHPOWER_STORE: &str = "watchpower.json";
 const WATCHPOWER_SOLAR_STORE: &str = "watchpower-solar.json";
+const WATCHPOWER_LOADS_STORE: &str = "watchpower-loads.json";
 const HOUSEHOLD_STORE: &str = "household.json";
 pub const PRODUCTION_IDENTIFIER: &str = "com.mohtashimali.solarhub";
 
@@ -195,6 +197,22 @@ pub fn save_watchpower_appliances(app: &AppHandle, household: &Household) -> Res
         .store(WATCHPOWER_STORE)
         .map_err(|error| error.to_string())?;
     store.set("appliances", json!(household));
+    store.save().map_err(|error| error.to_string())
+}
+
+pub fn load_watchpower_loads(app: &AppHandle) -> LoadsBook {
+    app.store(WATCHPOWER_LOADS_STORE)
+        .ok()
+        .and_then(|store| store.get("book"))
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_watchpower_loads(app: &AppHandle, book: &LoadsBook) -> Result<(), String> {
+    let store = app
+        .store(WATCHPOWER_LOADS_STORE)
+        .map_err(|error| error.to_string())?;
+    store.set("book", json!(book));
     store.save().map_err(|error| error.to_string())
 }
 

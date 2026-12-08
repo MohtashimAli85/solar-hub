@@ -45,6 +45,8 @@ const DESKTOP_ONLY: &[&str] = &[
     "add_watchpower_appliance",
     "update_watchpower_appliance",
     "remove_watchpower_appliance",
+    "save_watchpower_load",
+    "remove_watchpower_load",
     "set_meters",
     "ai_providers_get",
     "ai_providers_save",
@@ -225,6 +227,17 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         ),
         "get_watchpower_sun_loads" => to_json(
             inverter::sources::get_watchpower_sun_loads(app.clone(), app.state(), app.state(), arg(args, "sn")?).await,
+        ),
+        "get_watchpower_loads" => to_json(inverter::sources::get_watchpower_loads(app.clone(), arg(args, "sn")?).await),
+        "save_watchpower_load" => {
+            to_json(inverter::sources::save_watchpower_load(app.clone(), arg(args, "sn")?, arg(args, "load")?).await)
+        }
+        "remove_watchpower_load" => {
+            to_json(inverter::sources::remove_watchpower_load(app.clone(), arg(args, "sn")?, arg(args, "kind")?).await)
+        }
+        "mark_watchpower_load" => to_json(
+            inverter::sources::mark_watchpower_load(app.clone(), arg(args, "sn")?, arg(args, "kind")?, arg(args, "mark")?)
+                .await,
         ),
         "get_watchpower_appliances" => to_json(inverter::sources::get_watchpower_appliances(app.clone()).await),
         "add_watchpower_appliance" => to_json(
