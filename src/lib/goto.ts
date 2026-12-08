@@ -49,7 +49,7 @@ async function waitFor(id: string, run: number): Promise<Registered | null> {
   return null;
 }
 
-function highlight(element: HTMLElement) {
+export function highlight(element: HTMLElement) {
   const ring = getComputedStyle(document.documentElement).getPropertyValue("--ring").trim();
   if (!ring || typeof element.animate !== "function") return;
   const base = { outlineStyle: "solid", outlineWidth: "2px", outlineOffset: "4px" };

@@ -37,7 +37,7 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
 
   return (
     <div className="space-y-5">
-      <div>
+      <div data-tour="top">
         <h1 className="text-xl font-bold tracking-tight sm:text-2xl">Dashboard</h1>
         <p className="text-sm text-muted-foreground">Where your power is coming from and going, and what the automation is doing.</p>
       </div>

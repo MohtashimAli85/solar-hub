@@ -13,6 +13,7 @@ export function InfoHint({ text, label = "What does this mean?" }: { text: strin
             variant="ghost"
             size="icon"
             aria-label={label}
+            data-tour="info"
             className="inline-flex size-4 align-middle pointer-coarse:size-5"
           />
         }

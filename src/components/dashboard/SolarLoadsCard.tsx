@@ -648,7 +648,7 @@ export function SolarLoadsCard({
   const goTo = useGoTo();
   if (!water || !loads) {
     return (
-      <section ref={anchor} className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
+      <section ref={anchor} data-tour={failed ? undefined : "loads"} aria-busy={failed ? undefined : true} className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
         <h3 className="inline-flex items-center gap-2 text-label font-semibold uppercase tracking-wide text-muted-foreground">
           <Sun className="size-4" aria-hidden /> Solar loads
         </h3>
@@ -816,7 +816,7 @@ export function SolarLoadsCard({
   const items = [waterItem, geyserItem, hotplateItem, scooterItem].filter((item) => switchedOn[item.kind]);
 
   return (
-    <section ref={anchor} className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
+    <section ref={anchor} data-tour="loads" className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <h3 className="inline-flex items-center gap-2 text-label font-semibold uppercase tracking-wide text-muted-foreground">
           <Sun className="size-4" aria-hidden /> Solar loads

@@ -49,7 +49,7 @@ function Logo() {
 
 function SearchIconButton({ onSearch }: SearchProps) {
   return (
-    <Button variant="ghost" size="icon" onClick={onSearch} aria-label="Search">
+    <Button variant="ghost" size="icon" onClick={onSearch} aria-label="Search" data-tour="search">
       <Search className="size-4" />
     </Button>
   );
@@ -79,7 +79,7 @@ export function Sidebar({ tab, onSelect, tabs = TABS, theme, onToggleTheme, devi
         </div>
       </div>
       <div className="px-3 pb-3">
-        <Button variant="outline" onClick={onSearch} className="w-full justify-start gap-2 font-normal text-muted-foreground">
+        <Button variant="outline" onClick={onSearch} data-tour="search" className="w-full justify-start gap-2 font-normal text-muted-foreground">
           <Search className="size-4" />
           Search
           <Kbd className="ml-auto">{SEARCH_KEYS}</Kbd>

@@ -74,7 +74,7 @@ export function NeedsYouCard({
 
   if (loading) {
     return (
-      <Card aria-busy="true" aria-label="Needs you">
+      <Card aria-busy="true" aria-label="Needs you" data-tour="needs">
         <CardContent className="py-4 sm:py-5">
           <Skeleton className="h-10 w-full" />
         </CardContent>
@@ -168,7 +168,7 @@ export function NeedsYouCard({
 
   if (needs.length === 0) {
     return (
-      <Card role="status" aria-label="Needs you">
+      <Card role="status" aria-label="Needs you" data-tour="needs">
         <CardContent className="flex items-center gap-2.5 py-4 text-sm text-muted-foreground sm:py-5">
           <CircleCheck className="size-4 shrink-0" aria-hidden />
           All good — nothing needs you right now
@@ -178,7 +178,7 @@ export function NeedsYouCard({
   }
 
   return (
-    <Card aria-label="Needs you" className="@container">
+    <Card aria-label="Needs you" className="@container" data-tour="needs">
       <CardHeader className="flex-row items-center gap-2 pb-3 sm:pb-3">
         <CardTitle>Needs you</CardTitle>
         <Badge variant="secondary">{needs.length}</Badge>
