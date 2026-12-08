@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, startTransition, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Toaster } from "@/components/ui/sonner";
 import { useTheme, type Theme } from "@/hooks/useTheme";
@@ -33,17 +33,27 @@ import { isAndroidApp, isDesktop, listen, onLinkChange, onPairingNeeded, startAn
 import { DashboardPage } from "@/pages/DashboardPage";
 import { SetupPrompt, SetupWizard } from "@/components/setup/SetupWizard";
 
-const AutomationPage = lazy(() => import("@/pages/AutomationPage").then((m) => ({ default: m.AutomationPage })));
-const BatteryPage = lazy(() => import("@/pages/BatteryPage").then((m) => ({ default: m.BatteryPage })));
-const InverterPage = lazy(() => import("@/pages/InverterPage").then((m) => ({ default: m.InverterPage })));
-const DevicesPage = lazy(() => import("@/pages/DevicesPage").then((m) => ({ default: m.DevicesPage })));
-const SettingsPage = lazy(() => import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage })));
-const WatchPowerDevicesPage = lazy(() =>
-  import("@/pages/WatchPowerDevicesPage").then((m) => ({ default: m.WatchPowerDevicesPage })),
-);
-const WatchPowerDashboardPage = lazy(() =>
-  import("@/pages/WatchPowerDashboardPage").then((m) => ({ default: m.WatchPowerDashboardPage })),
-);
+const pageLoaders = {
+  automation: () => import("@/pages/AutomationPage"),
+  battery: () => import("@/pages/BatteryPage"),
+  inverter: () => import("@/pages/InverterPage"),
+  devices: () => import("@/pages/DevicesPage"),
+  settings: () => import("@/pages/SettingsPage"),
+  watchpowerDevices: () => import("@/pages/WatchPowerDevicesPage"),
+  watchpowerDashboard: () => import("@/pages/WatchPowerDashboardPage"),
+};
+
+function preloadPages() {
+  Object.values(pageLoaders).forEach((load) => void load());
+}
+
+const AutomationPage = lazy(() => pageLoaders.automation().then((m) => ({ default: m.AutomationPage })));
+const BatteryPage = lazy(() => pageLoaders.battery().then((m) => ({ default: m.BatteryPage })));
+const InverterPage = lazy(() => pageLoaders.inverter().then((m) => ({ default: m.InverterPage })));
+const DevicesPage = lazy(() => pageLoaders.devices().then((m) => ({ default: m.DevicesPage })));
+const SettingsPage = lazy(() => pageLoaders.settings().then((m) => ({ default: m.SettingsPage })));
+const WatchPowerDevicesPage = lazy(() => pageLoaders.watchpowerDevices().then((m) => ({ default: m.WatchPowerDevicesPage })));
+const WatchPowerDashboardPage = lazy(() => pageLoaders.watchpowerDashboard().then((m) => ({ default: m.WatchPowerDashboardPage })));
 
 function PageFallback() {
   return <div className="h-40 animate-pulse rounded-xl border border-border bg-card motion-reduce:animate-none" />;
@@ -72,7 +82,8 @@ function Shell({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }
   const fullTabs = onItsOwn ? LOCAL_TABS : TABS;
   const tabs = watchpower || needsSetup ? WATCHPOWER_TABS : noBattery ? fullTabs.filter(({ id }) => id !== "battery") : fullTabs;
   const isVisible = useCallback((id: Tab) => tabs.some((entry) => entry.id === id), [tabs]);
-  const { tab, navigate: setTab, back, forward, canBack, canForward } = useTabHistory(isVisible);
+  const { tab, navigate: navigateTab, back, forward, canBack, canForward } = useTabHistory(isVisible);
+  const setTab = useCallback((target: Tab) => startTransition(() => navigateTab(target)), [navigateTab]);
   const page = isVisible(tab) ? tab : "dashboard";
   const [search, setSearch] = useState<{ open: boolean; view: SearchView }>({ open: false, view: "all" });
   const openSearch = useCallback((view: SearchView = "all") => setSearch({ open: true, view }), []);
@@ -87,6 +98,11 @@ function Shell({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }
   useGoToNavigator(goToTab);
   const deviceSwitcher = needsSetup ? null : <DeviceSwitcher />;
   useDeviceAutoPick(paired);
+
+  useEffect(() => {
+    const timer = window.setTimeout(preloadPages, 300);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     if (isDesktop) return;
