@@ -2,7 +2,8 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 use solar_hub_lib::automation::config::{AutomationConfig, BatterySource};
-use solar_hub_lib::automation::loads::{Appliance, GeyserAsks, SavedLoads};
+use solar_hub_lib::automation::loads::{Appliance, GeyserAsks, SavedDay, SavedLoads};
+use solar_hub_lib::automation::runner::SavedModes;
 use solar_hub_lib::energy::EnergyConfig;
 use solar_hub_lib::household::{DeviceKind, Household};
 use solar_hub_lib::remote::RemoteConfig;
@@ -74,6 +75,15 @@ fn the_other_saved_automation_state_still_reads() {
         assert!(serde_json::from_value::<chrono::NaiveDate>(saved[key].clone()).is_ok(), "{key}");
     }
     assert!(saved.get("geyser_asks").is_none_or(|asks| serde_json::from_value::<GeyserAsks>(asks.clone()).is_ok()));
+}
+
+#[test]
+fn an_install_from_before_the_day_state_has_none_and_the_new_records_read_with_only_their_times() {
+    let saved = store("automation.json");
+    assert!(saved.get("day_state").is_none());
+    assert!(saved.get("modes_saved").is_none());
+    assert!(serde_json::from_value::<SavedDay>(json!({ "day": "2026-11-12", "at": "2026-11-12T10:00:00" })).is_ok());
+    assert!(serde_json::from_value::<SavedModes>(json!({ "at": "2026-11-12T10:00:00" })).is_ok());
 }
 
 #[test]

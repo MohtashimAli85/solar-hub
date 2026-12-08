@@ -413,6 +413,39 @@ pub fn save_saved_loads(app: &AppHandle, saved: &crate::automation::loads::Saved
     store.save().map_err(|error| error.to_string())
 }
 
+const SAVED_DAY_KEY: &str = "day_state";
+const SAVED_MODES_KEY: &str = "modes_saved";
+
+pub fn load_saved_day(app: &AppHandle) -> Option<crate::automation::loads::SavedDay> {
+    app.store(AUTOMATION_STORE)
+        .ok()
+        .and_then(|store| store.get(SAVED_DAY_KEY))
+        .and_then(|value| serde_json::from_value(value).ok())
+}
+
+pub fn save_saved_day(app: &AppHandle, saved: &crate::automation::loads::SavedDay) -> Result<(), String> {
+    let store = app
+        .store(AUTOMATION_STORE)
+        .map_err(|error| error.to_string())?;
+    store.set(SAVED_DAY_KEY, json!(saved));
+    store.save().map_err(|error| error.to_string())
+}
+
+pub fn load_saved_modes(app: &AppHandle) -> Option<crate::automation::runner::SavedModes> {
+    app.store(AUTOMATION_STORE)
+        .ok()
+        .and_then(|store| store.get(SAVED_MODES_KEY))
+        .and_then(|value| serde_json::from_value(value).ok())
+}
+
+pub fn save_saved_modes(app: &AppHandle, saved: &crate::automation::runner::SavedModes) -> Result<(), String> {
+    let store = app
+        .store(AUTOMATION_STORE)
+        .map_err(|error| error.to_string())?;
+    store.set(SAVED_MODES_KEY, json!(saved));
+    store.save().map_err(|error| error.to_string())
+}
+
 fn load_done_on(app: &AppHandle, key: &str) -> Option<chrono::NaiveDate> {
     app.store(AUTOMATION_STORE)
         .ok()

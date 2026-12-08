@@ -13,6 +13,9 @@ use crate::notifications::Importance;
 use crate::geyser::Button;
 
 mod ai;
+mod saved;
+
+pub use saved::{CatchUp, CaughtUp, SavedDay};
 pub use ai::{AiMode, AiStatus, Checker, LoadsQuestion, Verified};
 
 pub const GEYSER_TITLE: &str = "Geyser";
@@ -189,7 +192,7 @@ pub enum LoadPhase {
     Ask,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SocBasis {
     Read,
@@ -237,7 +240,7 @@ pub struct OtherRun {
     pub since: NaiveDateTime,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EvCharge {
     Yes,
@@ -299,7 +302,7 @@ pub struct GeyserStatus {
     pub asking_since: Option<NaiveDateTime>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckState {
     Checking,
@@ -308,7 +311,7 @@ pub enum CheckState {
 }
 
 /// The last thing the ESP32 was asked to do and whether the load showed it.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GeyserCheck {
     pub action: String,
     pub sent_at: NaiveDateTime,
@@ -400,7 +403,7 @@ pub struct EvReading {
     pub live: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EvDecision {
     pub charge: EvCharge,
     pub reason: String,
@@ -427,7 +430,7 @@ pub enum Sent {
     Failed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum GeyserIntent {
     On(f64),
     Off,
@@ -1251,7 +1254,7 @@ struct RowMemory {
     last_stop_at: Option<NaiveDateTime>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct EvSoc {
     soc: f64,
     at: NaiveDateTime,
@@ -1305,7 +1308,7 @@ struct HotplateAsk {
     change: Option<Change>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct HotplateRun {
     since: NaiveDateTime,
     /// The house load just before cooking started.
@@ -1463,6 +1466,7 @@ pub struct LoadsMemory {
     grid_now: Option<String>,
     elements: ElementsBelief,
     others: Vec<OtherRun>,
+    gap: Option<(NaiveDateTime, NaiveDateTime)>,
 }
 
 /// Which of the geyser's two elements the app believes are switched on. They

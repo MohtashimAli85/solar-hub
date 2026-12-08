@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, Timelike, Utc};
+use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 use crate::automation::agent::{
@@ -715,9 +716,64 @@ pub struct EngineMemory {
     geyser_remote: Option<(String, Instant, bool)>,
     mode_probe_at: Option<Instant>,
     source_generation: Option<u64>,
+    modes_loaded: bool,
+    restored_modes: Option<SavedModes>,
+    modes_saved: Option<SavedModes>,
+    day_saved: Option<loads::SavedDay>,
+}
+
+/// What the app switched on the inverter, kept across a restart so it can
+/// still undo it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedModes {
+    pub at: NaiveDateTime,
+    #[serde(default)]
+    day_smart_load: Option<bool>,
+    #[serde(default)]
+    night_smart_load: Option<bool>,
+    #[serde(default)]
+    day_written_mode: Option<u32>,
+    #[serde(default)]
+    night_written_mode: Option<u32>,
+}
+
+const MODES_FRESH_HOURS: i64 = 12;
+
+impl SavedModes {
+    fn empty(&self) -> bool {
+        self.day_smart_load.is_none() && self.night_smart_load.is_none() && self.day_written_mode.is_none() && self.night_written_mode.is_none()
+    }
+
+    fn differs(&self, other: &SavedModes) -> bool {
+        let mut same_time = self.clone();
+        same_time.at = other.at;
+        same_time != *other
+    }
+
+    fn usable(&self, now: NaiveDateTime) -> bool {
+        now >= self.at && (self.at.date() == now.date() || now - self.at <= chrono::Duration::hours(MODES_FRESH_HOURS))
+    }
 }
 
 impl EngineMemory {
+    fn saved_modes(&self, now: NaiveDateTime) -> SavedModes {
+        SavedModes {
+            at: now,
+            day_smart_load: self.day.smart_load_applied,
+            night_smart_load: self.night.smart_load_applied,
+            day_written_mode: self.day.last_written_mode,
+            night_written_mode: self.night.last_written_mode,
+        }
+    }
+
+    fn apply_restored_modes(&mut self, now: NaiveDateTime) {
+        let Some(saved) = self.restored_modes.take().filter(|saved| saved.usable(now)) else { return };
+        self.day.smart_load_applied = self.day.smart_load_applied.or(saved.day_smart_load);
+        self.night.smart_load_applied = self.night.smart_load_applied.or(saved.night_smart_load);
+        self.day.last_written_mode = self.day.last_written_mode.or(saved.day_written_mode);
+        self.night.last_written_mode = self.night.last_written_mode.or(saved.night_written_mode);
+    }
+
     fn battery_source_changed(&mut self) {
         let night = NightMemory {
             last_written_mode: self.night.last_written_mode,
@@ -738,6 +794,7 @@ impl EngineMemory {
     }
 
     fn reset_automation(&mut self) {
+        self.restored_modes = None;
         self.window = None;
         self.night = NightMemory::default();
         self.day = DayMemory::default();
@@ -828,6 +885,11 @@ async fn tick(
     let now = Local::now().naive_local().with_nanosecond(0).unwrap_or_else(|| Local::now().naive_local());
     let started = *memory.started_at.get_or_insert_with(Instant::now);
     let source = config.battery_source;
+    if !memory.modes_loaded {
+        memory.modes_loaded = true;
+        memory.modes_saved = crate::storage::load_saved_modes(services.app);
+        memory.restored_modes = memory.modes_saved.clone().filter(|saved| !saved.empty());
+    }
     watch_source(memory, state.battery_source_generation());
     services.notifier.set_battery_source(source);
     let connection = services.battery.connection_status().await;
@@ -951,7 +1013,31 @@ async fn tick(
     state.set_insights(build_insights(state, config, memory, weather_fetched_at, &reading, &ctx)).await;
     let water_next = water_reminder(state, services.notifier, memory, &reading, &ctx, config).await;
     let loads_next = loads_reminder(state, services, memory, &reading, &ctx, config).await;
+    persist_modes(services, memory, now);
     until(now, water_next.into_iter().chain(loads_next).min(), sleep_for)
+}
+
+fn persist_day(services: &Services<'_>, memory: &mut EngineMemory, now: NaiveDateTime) {
+    let Some(saved) = memory.loads.saved_day(now) else { return };
+    if memory.day_saved.as_ref().is_none_or(|last| saved.differs(last)) {
+        match crate::storage::save_saved_day(services.app, &saved) {
+            Ok(()) => memory.day_saved = Some(saved),
+            Err(error) => tracing::warn!("could not save today's state: {error}"),
+        }
+    }
+}
+
+fn persist_modes(services: &Services<'_>, memory: &mut EngineMemory, now: NaiveDateTime) {
+    if memory.restored_modes.is_some() {
+        return;
+    }
+    let saved = memory.saved_modes(now);
+    if memory.modes_saved.as_ref().is_none_or(|last| saved.differs(last)) && !(memory.modes_saved.is_none() && saved.empty()) {
+        match crate::storage::save_saved_modes(services.app, &saved) {
+            Ok(()) => memory.modes_saved = Some(saved),
+            Err(error) => tracing::warn!("could not save the modes the app set: {error}"),
+        }
+    }
 }
 
 fn engine_reading(
@@ -1034,6 +1120,7 @@ async fn automate(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &Engi
         }
         memory.window = Some(window);
     }
+    memory.apply_restored_modes(ctx.clock.now);
     if engine.state.force_check.swap(false, std::sync::atomic::Ordering::SeqCst) {
         memory.night.next_check_at = None;
         memory.loads.ask_ai_now();
@@ -1206,6 +1293,33 @@ async fn loads_reminder(
                 tracing::info!("loads: picked up what was on before the restart");
             }
         }
+        if let Some(saved) = crate::storage::load_saved_day(services.app) {
+            if memory.loads.restore_day(saved.clone(), now) {
+                tracing::info!("loads: picked up today's state from before the restart");
+                memory.day_saved = Some(saved);
+            }
+        }
+    }
+    memory.loads.mark_gap(now);
+    let catch_up_ready = memory.loads.catch_up_ready(state.cloud_filled(), now);
+    state.catching_up.store(memory.loads.gap().is_some() && !catch_up_ready, std::sync::atomic::Ordering::SeqCst);
+    if catch_up_ready {
+        let caught = memory.loads.catch_up(&loads::CatchUp {
+            samples: &ctx.samples,
+            now,
+            config,
+            appliances: &appliances,
+            sunrise: ctx.clock.sunrise_today,
+            sunset: ctx.clock.sunset_today,
+            hotplate_open: hotplate_on != Some(today) && hotplate_skip_on != Some(today),
+        });
+        tracing::info!("loads: caught up on the time the app wasn't watching");
+        if caught.hotplate_cooked {
+            match crate::storage::save_hotplate_on(services.app, today) {
+                Ok(()) => *state.hotplate_on.lock().await = Some(today),
+                Err(error) => tracing::warn!("could not save today's cooking day: {error}"),
+            }
+        }
     }
     let recent_from = ctx.samples.partition_point(|sample| sample.at < now - chrono::Duration::minutes(LOADS_RECENT_MINUTES));
     let ev_reader_busy = scooter.busy().await;
@@ -1373,6 +1487,7 @@ async fn loads_reminder(
         ask_loads(state, services.agent, &mut memory.loads, input, checker, reading.load_w, now, generation).await;
         next_at = Some(now);
     }
+    persist_day(services, memory, now);
     next_at
 }
 
@@ -5532,5 +5647,67 @@ mod tests {
         assert_eq!(sky_now(Some(SBG_MODE), &context, &dim(false)), Some(Sky::Sun), "Bluetooth without its BMS stays as it was");
         assert!(draining_on_sbg(&dim(true)));
         assert!(!draining_on_sbg(&dim(false)));
+    }
+    fn recording_state(config: AutomationConfig) -> (AutomationState, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("solar-hub-recording-{}", uuid::Uuid::new_v4()));
+        (AutomationState::new(config, HistoryStore::new(dir.clone()), crate::automation::SavedDays::default()), dir)
+    }
+
+    #[test]
+    fn samples_are_recorded_with_the_automation_off_in_dry_run_and_with_no_ai_provider() {
+        let off = AutomationConfig { enabled: false, dry_run: false, ..AutomationConfig::default() };
+        let dry = AutomationConfig { enabled: true, dry_run: true, ..AutomationConfig::default() };
+        let no_ai = AutomationConfig { enabled: true, dry_run: false, ..AutomationConfig::default() };
+        for (index, config) in [off, dry, no_ai].into_iter().enumerate() {
+            let (state, dir) = recording_state(config);
+            if index == 2 {
+                state.init_ai_providers(0);
+                assert!(!state.ai_configured());
+            }
+            let mut memory = EngineMemory::default();
+            record_sample(&state, &mut memory, &reading(80.0, SOLAR_MODE, 450.0), BatterySource::Ble, at(26, 12, 0));
+            record_sample(&state, &mut memory, &reading(80.0, SOLAR_MODE, 450.0), BatterySource::Ble, at(26, 12, 1));
+            let samples = state.history.recent_samples(at(26, 12, 0).date());
+            assert_eq!(samples.len(), 1, "case {index}");
+            assert_eq!(samples[0].load_w, Some(450.0));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn what_the_app_switched_on_the_inverter_is_still_undone_after_a_restart() {
+        let mut before = EngineMemory::default();
+        before.day.smart_load_applied = Some(true);
+        before.night.last_written_mode = Some(SBG_MODE);
+        let saved = before.saved_modes(at(26, 20, 0));
+        let json = serde_json::to_string(&saved).unwrap();
+
+        let mut after = EngineMemory { restored_modes: serde_json::from_str(&json).ok(), ..EngineMemory::default() };
+        after.apply_restored_modes(at(26, 22, 30));
+        assert_eq!(after.day.smart_load_applied, Some(true));
+        assert_eq!(after.night.last_written_mode, Some(SBG_MODE));
+        assert!(after.restored_modes.is_none());
+
+        let mut next_day = EngineMemory { restored_modes: Some(saved.clone()), ..EngineMemory::default() };
+        next_day.apply_restored_modes(at(28, 9, 0));
+        assert_eq!(next_day.day.smart_load_applied, None);
+        assert_eq!(next_day.night.last_written_mode, None);
+
+        let mut early = EngineMemory { restored_modes: Some(saved), ..EngineMemory::default() };
+        early.apply_restored_modes(at(26, 19, 0));
+        assert_eq!(early.day.smart_load_applied, None, "a clock that went backwards isn't a restart");
+    }
+
+    #[tokio::test]
+    async fn a_restored_smart_load_marker_lets_the_app_release_it() {
+        let h = Harness::new(true);
+        let agent = FakeAgent::new(Vec::new());
+        let mut before = EngineMemory::default();
+        before.day.smart_load_applied = Some(true);
+        let mut memory = EngineMemory { restored_modes: Some(before.saved_modes(at(26, 14, 0))), ..EngineMemory::default() };
+        memory.apply_restored_modes(at(26, 15, 0));
+        let on = EngineReading { smart_load: Some(true), ..reading(80.0, SOLAR_MODE, 450.0) };
+        release_smart_load(&h.engine(&agent), &mut memory, &on, at(26, 15, 0)).await;
+        assert_eq!(memory.day.smart_load_applied, Some(false));
     }
 }
