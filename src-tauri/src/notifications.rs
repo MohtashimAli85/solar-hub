@@ -3,6 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+use tauri::Manager;
 use tauri::AppHandle;
 use tauri_plugin_notification::NotificationExt;
 
@@ -309,6 +311,31 @@ struct NotifierInner {
     latch: StdMutex<(Reading, HashMap<&'static str, Option<bool>>)>,
     gate: StdMutex<Gate>,
     source: StdMutex<BatterySource>,
+    asks: StdMutex<PendingAsks>,
+}
+
+#[derive(Debug, Default)]
+struct PendingAsks {
+    waiting: usize,
+    shown: usize,
+}
+
+impl PendingAsks {
+    fn begin(&mut self) {
+        self.waiting += 1;
+    }
+
+    fn end(&mut self) {
+        self.waiting = self.waiting.saturating_sub(1);
+    }
+
+    fn changed(&mut self) -> Option<Option<i64>> {
+        if self.waiting == self.shown {
+            return None;
+        }
+        self.shown = self.waiting;
+        Some((self.waiting > 0).then_some(self.waiting as i64))
+    }
 }
 
 #[derive(Clone)]
@@ -326,6 +353,7 @@ impl Notifier {
                 latch: StdMutex::new((Reading::default(), HashMap::new())),
                 gate: StdMutex::new(Gate::default()),
                 source: StdMutex::new(source),
+                asks: StdMutex::new(PendingAsks::default()),
             }),
         }
     }
@@ -430,7 +458,35 @@ impl Notifier {
         play_alert_sound();
         tracing::info!("asking: {title}: {body}");
         let (title, body) = (title.to_string(), body.to_string());
-        std::thread::spawn(move || answered(ask_blocking(&title, &body, buttons)));
+        self.track_ask(true);
+        let notifier = self.clone();
+        std::thread::spawn(move || {
+            let reply = ask_blocking(&title, &body, buttons);
+            notifier.track_ask(false);
+            answered(reply);
+        });
+    }
+
+    fn track_ask(&self, begun: bool) {
+        let change = {
+            let mut asks = self.inner.asks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if begun {
+                asks.begin();
+            } else {
+                asks.end();
+            }
+            asks.changed()
+        };
+        #[cfg(target_os = "macos")]
+        if let Some(count) = change {
+            if let Some(window) = self.inner.app.get_webview_window("main") {
+                if let Err(error) = window.set_badge_count(count) {
+                    tracing::warn!("could not set the Dock badge: {error}");
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = change;
     }
 }
 
@@ -489,6 +545,33 @@ fn play_alert_sound() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn badge_follows_the_waiting_questions() {
+        let mut asks = PendingAsks::default();
+        assert_eq!(asks.changed(), None);
+        asks.begin();
+        assert_eq!(asks.changed(), Some(Some(1)));
+        assert_eq!(asks.changed(), None);
+        asks.begin();
+        asks.begin();
+        assert_eq!(asks.changed(), Some(Some(3)));
+        asks.end();
+        assert_eq!(asks.changed(), Some(Some(2)));
+        asks.end();
+        asks.end();
+        assert_eq!(asks.changed(), Some(None));
+        asks.end();
+        assert_eq!(asks.changed(), None);
+    }
+
+    #[test]
+    fn a_question_answered_before_the_badge_updates_leaves_none() {
+        let mut asks = PendingAsks::default();
+        asks.begin();
+        asks.end();
+        assert_eq!(asks.changed(), None);
+    }
 
     #[test]
     fn only_a_tap_on_an_answer_button_answers() {
