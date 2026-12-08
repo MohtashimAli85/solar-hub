@@ -173,7 +173,7 @@ function Shell() {
                 )
               ) : (
                 <>
-                  {page === "dashboard" ? <DashboardPage onOpenAutomation={() => setTab("automation")} /> : null}
+                  {page === "dashboard" ? <DashboardPage onOpenAutomation={() => setTab("automation")} onOpenSettings={() => setTab("settings")} /> : null}
                   {page === "battery" ? <BatteryPage /> : null}
                   {page === "inverter" ? <InverterPage /> : null}
                   {page === "automation" ? <AutomationPage onOpenSettings={() => setTab("settings")} /> : null}

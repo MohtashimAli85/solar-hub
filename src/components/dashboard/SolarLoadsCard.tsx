@@ -4,6 +4,7 @@ import { GeyserRemotePanel } from "@/components/automation/GeyserRemotePanel";
 import { clock, modelLabel } from "@/components/automation/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger } from "@/components/ui/select";
 import type {
@@ -22,7 +23,7 @@ import type {
   WaterPhase,
   WaterStatus,
 } from "@/lib/types";
-import { Bike, Check, CookingPot, Droplets, Ellipsis, Flame, Plug, PlugZap, RefreshCw, Sparkles, Sun, type LucideIcon } from "lucide-react";
+import { Bike, Check, ChevronDown, CookingPot, Droplets, Ellipsis, Flame, Plug, PlugZap, RefreshCw, Sparkles, Sun, type LucideIcon } from "lucide-react";
 import { spareNowText, type LoadLine } from "./spareSun";
 
 type BadgeVariant = "secondary" | "info" | "success" | "warning";
@@ -205,7 +206,7 @@ function MeterBar({ meter }: { meter: Meter }) {
           <span className="absolute inset-y-0 w-0.5 bg-foreground/50" style={{ left: share(meter.marker) }} aria-hidden />
         ) : null}
       </div>
-      <span className="truncate text-xs text-muted-foreground tabular-nums">{meter.label}</span>
+      <span className="text-xs text-muted-foreground tabular-nums">{meter.label}</span>
     </div>
   );
 }
@@ -252,7 +253,7 @@ function ElementLights({ elements, levels }: { elements: GeyserElements; levels:
             {watts}
           </span>
         ))}
-        <span className="truncate">
+        <span>
           {elements.unsure ? "Not sure: " : ""}
           {elements.why}
           {elements.unsure ? "" : when}
@@ -326,48 +327,102 @@ function checkText(check: GeyserCheck) {
   return `ESP32: ${check.action} at ${clock(check.sent_at)} · ${CHECK_STATES[check.state]}${when}. ${check.note}`;
 }
 
-function LoadRowView({ item, menu }: { item: LoadItem; menu: ReactNode }) {
+const OPEN_KEY = "solar-loads-open";
+
+function readOpen(): Record<string, boolean> {
+  try {
+    return JSON.parse(sessionStorage.getItem(OPEN_KEY) ?? "{}") as Record<string, boolean>;
+  } catch {
+    return {};
+  }
+}
+
+function useRowOpen(kind: string): [boolean, () => void] {
+  const [open, setOpen] = useState(() => readOpen()[kind] ?? false);
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    try {
+      sessionStorage.setItem(OPEN_KEY, JSON.stringify({ ...readOpen(), [kind]: next }));
+    } catch {
+      return;
+    }
+  };
+  return [open, toggle];
+}
+
+const ROW_GRID = "grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-1.5 sm:grid-cols-[10rem_5rem_minmax(0,1fr)_12rem]";
+
+function LoadRowView({ item, menu, children }: { item: LoadItem; menu: ReactNode; children?: ReactNode }) {
   const Icon = item.icon;
   const Action = item.primary?.icon;
+  const expandable = Boolean(item.meter || item.lights || item.decidedBy || children);
+  const [open, toggle] = useRowOpen(item.kind);
   return (
-    <li className="flex flex-wrap items-center gap-x-4 gap-y-1.5 py-2.5">
-      <div className="flex w-full items-center gap-2 sm:w-40 sm:shrink-0">
-        <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="text-sm font-semibold">{item.name}</span>
-        <Badge variant={item.badge.variant} className="ml-auto sm:hidden">
+    <li className="py-2.5">
+      <div className={cn(ROW_GRID, expandable && "cursor-pointer")} onClick={expandable ? toggle : undefined}>
+        <div className="flex min-w-0 items-center gap-2 sm:min-h-8">
+          <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <span className="text-sm font-semibold">{item.name}</span>
+          {expandable ? (
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-label={`${open ? "Hide" : "Show"} details for the ${item.name.toLowerCase()}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                toggle();
+              }}
+              className="rounded text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <ChevronDown className={cn("size-4 transition-transform motion-reduce:transition-none", open && "rotate-180")} aria-hidden />
+            </button>
+          ) : null}
+        </div>
+        <Badge variant={item.badge.variant} className="justify-center justify-self-end sm:w-20 sm:justify-self-start">
           {item.badge.label}
         </Badge>
+        <div className="col-span-2 min-w-0 space-y-1 sm:col-span-1 sm:min-h-8">
+          <p className="break-words text-sm">{item.line}</p>
+          {item.status ? <p className="break-words text-xs text-muted-foreground">{item.status}</p> : null}
+        </div>
+        <div className="col-span-2 flex items-center justify-end gap-1.5 sm:col-span-1" onClick={(event) => event.stopPropagation()}>
+          {item.primary && Action ? (
+            <Button size="sm" variant="outline" className="sm:flex-1" onClick={item.primary.run} disabled={item.primary.busy}>
+              <Action className={item.primary.busy ? "animate-spin motion-reduce:animate-none" : undefined} /> {item.primary.label}
+            </Button>
+          ) : null}
+          {menu}
+        </div>
       </div>
-      <Badge variant={item.badge.variant} className="hidden w-20 justify-center sm:inline-flex">
-        {item.badge.label}
-      </Badge>
-      <div className="min-w-0 flex-1 space-y-1">
-        <p className="break-words text-sm sm:truncate" title={item.line}>
-          {item.line}
-        </p>
-        {item.status ? <p className="text-xs text-muted-foreground">{item.status}</p> : null}
-        {item.meter ? <MeterBar meter={item.meter} /> : null}
-        {item.lights ? <ElementLights {...item.lights} /> : null}
-        {item.decidedBy ? (
-          <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-            <Sparkles className="size-3" aria-hidden />
-            {item.decidedBy}
-          </p>
-        ) : null}
-      </div>
-      <div className="ml-auto flex shrink-0 items-center gap-1.5">
-        {item.primary && Action ? (
-          <Button size="sm" variant="outline" onClick={item.primary.run} disabled={item.primary.busy}>
-            <Action className={item.primary.busy ? "animate-spin motion-reduce:animate-none" : undefined} /> {item.primary.label}
-          </Button>
-        ) : null}
-        {menu}
-      </div>
+      {expandable ? (
+        <div
+          className={cn(
+            "grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none",
+            open ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
+          )}
+          inert={!open}
+        >
+          <div className="min-h-0 overflow-hidden">
+            <div className="space-y-2.5 pt-2.5 sm:pl-[calc(10rem+1rem)]">
+              {item.meter ? <MeterBar meter={item.meter} /> : null}
+              {item.lights ? <ElementLights {...item.lights} /> : null}
+              {children}
+              {item.decidedBy ? (
+                <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <Sparkles className="size-3" aria-hidden />
+                  {item.decidedBy}
+                </p>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
     </li>
   );
 }
 
-function AiLine({ ai, onAsk, asking }: { ai: LoadsAiStatus; onAsk: () => void; asking: boolean }) {
+function AiLine({ ai, onAsk, asking, canAsk }: { ai: LoadsAiStatus; onAsk: () => void; asking: boolean; canAsk: boolean }) {
   const summary =
     ai.mode === "ai"
       ? `AI plan${ai.model ? ` · ${modelLabel(ai.model)}` : ""}${ai.at ? ` · ${clock(ai.at)}` : ""}`
@@ -397,9 +452,11 @@ function AiLine({ ai, onAsk, asking }: { ai: LoadsAiStatus; onAsk: () => void; a
         </div>
       ) : null}
     </details>
-      <Button size="sm" variant="outline" onClick={onAsk} disabled={asking}>
-        <Sparkles className={asking ? "animate-pulse motion-reduce:animate-none" : undefined} /> {asking ? "Asking the AI…" : "Ask the AI now"}
-      </Button>
+      {canAsk ? (
+        <Button size="sm" variant="outline" onClick={onAsk} disabled={asking}>
+          <Sparkles className={asking ? "animate-pulse motion-reduce:animate-none" : undefined} /> {asking ? "Asking the AI…" : "Ask the AI now"}
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -472,6 +529,8 @@ interface SolarLoadsCardProps {
   onNameLoad: (name: string) => void;
   namePending: boolean;
   nameError: string | null;
+  onOpenAutomation: () => void;
+  onOpenSettings: () => void;
 }
 
 const UNKNOWN_SHOWN_W = 300;
@@ -506,32 +565,32 @@ function OtherLoadsRow({
     setName("");
   };
   return (
-    <li className="flex flex-wrap items-center gap-x-4 gap-y-1.5 py-2.5">
-      <div className="flex w-full items-center gap-2 sm:w-40 sm:shrink-0">
-        <Plug className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="text-sm font-semibold">Something else</span>
+    <li className="py-2.5">
+      <div className={ROW_GRID}>
+        <div className="flex min-w-0 items-center gap-2 sm:min-h-8">
+          <Plug className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <span className="text-sm font-semibold">Something else</span>
+        </div>
+        <div className="col-span-2 min-w-0 space-y-1.5 sm:col-span-3 sm:col-start-2">
+          <p className="break-words text-sm">{line}</p>
+          <p className="text-xs text-muted-foreground">
+            {error ?? "Tell the app what's on. It measures the size from the jump and knows it next time."}
+          </p>
+          <form className="flex items-center gap-1.5 pt-1" onSubmit={submit}>
+            <Input
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder={guess ? `${guess}?` : "What is it? e.g. kettle"}
+              aria-label="What is the load that's on now?"
+              maxLength={40}
+              className="sm:w-48"
+            />
+            <Button type="submit" size="sm" variant="outline" disabled={pending || !(name || guess).trim()}>
+              <Check /> Save
+            </Button>
+          </form>
+        </div>
       </div>
-      <div className="min-w-0 flex-1 space-y-1">
-        <p className="break-words text-sm sm:truncate" title={line}>
-          {line}
-        </p>
-        <p className="text-xs text-muted-foreground">
-          {error ?? "Tell the app what's on. It measures the size from the jump and knows it next time."}
-        </p>
-      </div>
-      <form className="ml-auto flex w-full shrink-0 items-center gap-1.5 sm:w-auto" onSubmit={submit}>
-        <Input
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          placeholder={guess ? `${guess}?` : "What is it? e.g. kettle"}
-          aria-label="What is the load that's on now?"
-          maxLength={40}
-          className="sm:w-48"
-        />
-        <Button type="submit" size="sm" variant="outline" disabled={pending || !(name || guess).trim()}>
-          <Check /> Save
-        </Button>
-      </form>
     </li>
   );
 }
@@ -563,6 +622,8 @@ export function SolarLoadsCard({
   onNameLoad,
   namePending,
   nameError,
+  onOpenAutomation,
+  onOpenSettings,
 }: SolarLoadsCardProps) {
   const [heatTimeOpen, setHeatTimeOpen] = useState(false);
   if (!water || !loads) {
@@ -582,10 +643,7 @@ export function SolarLoadsCard({
     .join(" · ");
 
   const quiet = quietReason(automation);
-  const quietLine = quiet
-    ? `${quiet}: the app won't switch this by itself. ${quiet === "No AI provider" ? "Add one in Settings." : "Change it in the Automation tab."}`
-    : null;
-  const promises = (phase: LoadPhase) => phase === "waiting" || phase === "ready" || phase === "ask";
+  const quietNeedsSettings = quiet === "No AI provider";
   const planned = loads.ai.mode === "ai" ? loads.water : null;
   const waterDone = planned ? planned.phase === "done" : water.phase === "done";
   const runMinutes = config?.water_run_minutes ?? 30;
@@ -594,7 +652,7 @@ export function SolarLoadsCard({
     icon: Droplets,
     name: "Water tank",
     badge: planned ? LOAD_PHASES[planned.phase] : loads.water_running_since ? LOAD_PHASES.running : WATER_PHASES[water.phase],
-    line: quietLine && planned && promises(planned.phase) ? quietLine : (planned?.note ?? (loads.water_running_since ? `Motor on since ${clock(loads.water_running_since)}` : waterHeadline(water))),
+    line: planned?.note ?? (loads.water_running_since ? `Motor on since ${clock(loads.water_running_since)}` : waterHeadline(water)),
     meter: loads.water_running_since
       ? {
           name: "Motor run",
@@ -614,7 +672,7 @@ export function SolarLoadsCard({
     icon: Flame,
     name: geyser.auto ? "Geyser · ESP32" : "Geyser",
     badge: geyser.phase === "ask" ? { label: "Asking", variant: "info" } : LOAD_PHASES[geyser.phase],
-    line: quietLine && promises(geyser.phase) ? quietLine : (geyser.note ?? "–"),
+    line: geyser.note ?? "–",
     status: switchError ?? (geyser.check ? checkText(geyser.check) : undefined),
     meter:
       geyser.phase === "off"
@@ -658,7 +716,7 @@ export function SolarLoadsCard({
     icon: CookingPot,
     name: "Hotplate",
     badge: LOAD_PHASES[hotplate.phase],
-    line: quietLine && promises(hotplate.phase) ? quietLine : (hotplate.note ?? "–"),
+    line: hotplate.note ?? "–",
     meter:
       hotplate.running_since && hotplate.running_w != null
         ? {
@@ -684,9 +742,8 @@ export function SolarLoadsCard({
     icon: Bike,
     name: "Scooter",
     badge: LOAD_PHASES[ev.phase],
-    line: quietLine && promises(ev.phase)
-      ? quietLine
-      : ev.check_failed && !readToday(ev.soc_at)
+    line:
+      ev.check_failed && !readToday(ev.soc_at)
       ? "Couldn't reach it for today's check. Tap Read now near it."
       : ev.soc == null && ev.read_error
         ? "Can't reach the scooter. Tap Read now near it."
@@ -729,6 +786,14 @@ export function SolarLoadsCard({
         </h3>
         {header ? <span className="text-xs tabular-nums text-muted-foreground">{header}</span> : null}
       </div>
+      {quiet ? (
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm">
+          <p>{quiet}: the app won't switch loads by itself.</p>
+          <Button size="sm" variant="outline" onClick={quietNeedsSettings ? onOpenSettings : onOpenAutomation}>
+            {quietNeedsSettings ? "Add one in Settings" : "Open the Automation tab"}
+          </Button>
+        </div>
+      ) : null}
       {items.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           Nothing to plan yet. Add a geyser, water motor, scooter or hotplate in Devices.
@@ -749,12 +814,9 @@ export function SolarLoadsCard({
                       onEdit={onEdit}
                     />
                   }
-                />
-                {item.kind === "geyser" && canSwitch ? (
-                  <li className="py-2.5">
-                    <GeyserRemotePanel className="space-y-2 p-2.5" />
-                  </li>
-                ) : null}
+                >
+                  {item.kind === "geyser" && canSwitch ? <GeyserRemotePanel className="space-y-2 p-2.5" /> : null}
+                </LoadRowView>
                 {item.kind === "geyser" && heatTimeOpen ? (
                   <li className="pb-2.5">
                     <GeyserHeatTime
@@ -769,7 +831,7 @@ export function SolarLoadsCard({
             ))}
             <OtherLoadsRow loads={loads} onName={onNameLoad} pending={namePending} error={nameError} />
           </ul>
-          <AiLine ai={loads.ai} onAsk={onAskAi} asking={askingAi} />
+          <AiLine ai={loads.ai} onAsk={onAskAi} asking={askingAi} canAsk={automation?.ai_configured !== false} />
         </>
       )}
     </section>

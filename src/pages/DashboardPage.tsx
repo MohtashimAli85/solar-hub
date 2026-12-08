@@ -21,7 +21,7 @@ function geyserLevels(config: AutomationConfig | undefined): number[] {
 
 const DASHBOARD_DECISIONS = 6;
 
-export function DashboardPage({ onOpenAutomation }: { onOpenAutomation: () => void }) {
+export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAutomation: () => void; onOpenSettings: () => void }) {
   const battery = useBattery();
   const inverter = useInverterSnapshot();
   const settingsHook = useInverterSettings();
@@ -82,6 +82,8 @@ export function DashboardPage({ onOpenAutomation }: { onOpenAutomation: () => vo
           />
 
           <SolarLoadsCard
+            onOpenAutomation={onOpenAutomation}
+            onOpenSettings={onOpenSettings}
             water={automation.status?.water}
             loads={automation.status?.loads}
             waterPending={automation.waterDone.isPending}
