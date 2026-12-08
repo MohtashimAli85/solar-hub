@@ -151,6 +151,8 @@ pub struct AutomationState {
     pub failed_mode_write: Arc<std::sync::Mutex<Option<(u32, std::time::Instant)>>>,
     pub ai_providers: Arc<AtomicUsize>,
     pub ai_providers_known: Arc<AtomicBool>,
+    pub cloud_filled_at: Arc<std::sync::Mutex<Option<NaiveDateTime>>>,
+    pub catching_up: Arc<AtomicBool>,
 }
 
 impl AutomationState {
@@ -189,6 +191,19 @@ impl AutomationState {
             failed_mode_write: Arc::new(std::sync::Mutex::new(None)),
             ai_providers: Arc::new(AtomicUsize::new(0)),
             ai_providers_known: Arc::new(AtomicBool::new(false)),
+            cloud_filled_at: Arc::new(std::sync::Mutex::new(None)),
+            catching_up: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn cloud_filled(&self) -> Option<NaiveDateTime> {
+        *self.cloud_filled_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn mark_cloud_filled(&self, at: NaiveDateTime) {
+        *self.cloud_filled_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(at);
+        if self.catching_up.load(Ordering::SeqCst) {
+            self.wake.notify_one();
         }
     }
 
