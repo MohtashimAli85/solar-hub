@@ -105,7 +105,7 @@ function meterCheck(summary: EnergySummary): MeterCheck | null {
 
 export function UnitsCard({ sn }: { sn?: string }) {
   const canEdit = useCanEdit();
-  const { summary, saveReading, saveStandby, switchMeter, assignRange, removeAssignment, saveReadings, removeReading, saveBillUnits, saveMeters } =
+  const { summary, saveReading, saveStandby, saveMeterAlert, switchMeter, assignRange, removeAssignment, saveReadings, removeReading, saveBillUnits, saveMeters } =
     useEnergyUnits(sn);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editor, setEditor] = useState<Editor>(null);
@@ -247,6 +247,17 @@ export function UnitsCard({ sn }: { sn?: string }) {
                       pending={saveMeters.isPending}
                       error={saveMeters.error ? String(saveMeters.error) : null}
                       onSave={(next) => saveMeters.mutateAsync(next)}
+                    />
+                  </SettingRow>
+                ) : null}
+                {canEdit ? (
+                  <SettingRow label="Meter alert" hint={multi ? "Get told to switch meters" : "Get told near the limit"}>
+                    <MeterAlertField
+                      units={summary.meter_alert_units}
+                      multi={multi}
+                      pending={saveMeterAlert.isPending}
+                      error={saveMeterAlert.error ? String(saveMeterAlert.error) : null}
+                      onSave={(units) => saveMeterAlert.mutate(units)}
                     />
                   </SettingRow>
                 ) : null}
@@ -682,6 +693,74 @@ function StandbyField({
 }
 
 const MAX_METERS = 4;
+
+function MeterAlertField({
+  units,
+  multi,
+  pending,
+  error,
+  onSave,
+}: {
+  units: number | null;
+  multi: boolean;
+  pending: boolean;
+  error: string | null;
+  onSave: (units: number | null) => void;
+}) {
+  const text = (value: number | null) => (value == null ? "" : String(value));
+  const [draft, setDraft] = useState(text(units));
+  const [shown, setShown] = useState(units);
+  if (units !== shown) {
+    setShown(units);
+    setDraft(text(units));
+  }
+  const save = () => {
+    if (draft.trim() === "") {
+      if (units != null) onSave(null);
+      return;
+    }
+    const value = Math.round(Number(draft));
+    if (!Number.isFinite(value) || value < 1) {
+      setDraft(text(units));
+      return;
+    }
+    if (value !== units) onSave(value);
+  };
+  return (
+    <div className="space-y-1">
+      <label className="inline-flex items-center gap-2">
+        At
+        <input
+          type="number"
+          inputMode="numeric"
+          aria-label="Meter alert units"
+          placeholder="Off"
+          min={1}
+          max={5000}
+          step={1}
+          value={draft}
+          disabled={pending}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={save}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") save();
+          }}
+          className={cn(FIELD, "w-20 pointer-coarse:w-24")}
+        />
+        units this bill
+      </label>
+      <p className="leading-snug">
+        {units == null
+          ? "Off. Enter units to get a notification."
+          : multi
+            ? "Notifies once when the meter in use passes this, and names the meter to switch to."
+            : "Notifies once when the meter passes this."}{" "}
+        Leave it empty for no alert.
+      </p>
+      <ErrorText error={error} />
+    </div>
+  );
+}
 
 function MeterSetup({
   meters,

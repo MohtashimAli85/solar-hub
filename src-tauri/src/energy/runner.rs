@@ -6,7 +6,7 @@ use chrono_tz::Tz;
 use tauri::{AppHandle, Manager};
 
 use super::units::{compute_day, day_window, unit_points, HISTORY_KEYS};
-use super::{bill_readings, local_now, Backfill, EnergyState};
+use super::{bill_readings, local_now, Backfill, EnergyState, EnergySummary};
 use crate::automation::config::BatterySource;
 use crate::automation::history::{cloud_samples, HistoryStore};
 use crate::automation::AutomationState;
@@ -62,7 +62,18 @@ async fn publish(state: &EnergyState, app: &AppHandle) {
             }
         }
     }
+    send_meter_alert(state, &summary, app).await;
     events::emit(app, events::ENERGY_UPDATED, summary);
+}
+
+/// The desktop's meter-limit alert. Phones pick theirs up in `phone_alerts`.
+pub(super) async fn send_meter_alert(state: &EnergyState, summary: &EnergySummary, app: &AppHandle) {
+    let Some(notifier) = app.try_state::<Notifier>() else {
+        return;
+    };
+    if let Some(alert) = state.due_meter_alert(summary).await {
+        notifier.send(Importance::Action, &alert.title, &alert.body);
+    }
 }
 
 fn friendly(error: &InverterError) -> String {

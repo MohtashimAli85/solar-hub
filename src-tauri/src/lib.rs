@@ -22,6 +22,7 @@ pub mod inverter;
 #[cfg(target_os = "android")]
 pub mod mobile;
 pub mod notifications;
+pub mod phone_alerts;
 pub mod remote;
 pub mod resume;
 pub mod scooter;
@@ -119,6 +120,7 @@ pub fn run() {
             app.manage(watchpower_energy.clone());
             app.manage(site::SiteWeather::new());
             app.manage(inverter::watchpower_history::WatchPowerHistory::new());
+            mobile::remember_app(&handle);
             battery::manager::spawn_disconnect_watcher(battery, handle);
             Ok(())
         })
@@ -175,6 +177,7 @@ pub fn run() {
             energy::commands::set_bill_reading,
             energy::commands::set_active_meter,
             energy::commands::set_standby_watts,
+            energy::commands::set_meter_alert,
             energy::commands::assign_meter_range,
             energy::commands::remove_meter_assignment,
             energy::commands::save_meter_readings,
@@ -351,6 +354,7 @@ pub fn run() {
             energy::commands::set_bill_reading,
             energy::commands::set_active_meter,
             energy::commands::set_standby_watts,
+            energy::commands::set_meter_alert,
             energy::commands::assign_meter_range,
             energy::commands::remove_meter_assignment,
             energy::commands::save_meter_readings,

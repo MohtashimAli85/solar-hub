@@ -269,7 +269,7 @@ fn evaluate(
 /// The first time a rule sees data it is primed to its current value without
 /// firing; an unlatched rule fires on the false → true edge; a latched rule
 /// only unlatches when its `clears` condition becomes true (hysteresis).
-fn step_rule(latch: &mut Option<bool>, fires: Option<bool>, clears: Option<bool>) -> bool {
+pub(crate) fn step_rule(latch: &mut Option<bool>, fires: Option<bool>, clears: Option<bool>) -> bool {
     let Some(fired) = fires else {
         return false;
     };

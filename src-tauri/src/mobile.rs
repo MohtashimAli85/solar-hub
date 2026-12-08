@@ -1,5 +1,6 @@
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
@@ -26,6 +27,13 @@ use crate::storage::{
 const MAC_PORT: u16 = 8787;
 
 static LOCAL_SERVICES_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// The running app, for the alert service, which calls in from its own thread.
+static APP: Mutex<Option<AppHandle>> = Mutex::new(None);
+
+pub fn remember_app(app: &AppHandle) {
+    *APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(app.clone());
+}
 
 fn wifi_ip() -> Option<Ipv4Addr> {
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
@@ -196,4 +204,25 @@ pub extern "system" fn Java_com_mohtashimali_solarhub_MainActivity_initBluetooth
         Ok(())
     });
     let _ = outcome;
+}
+
+/// Called by `SolarWatchService` every few minutes, off the main thread. Returns
+/// a `phone_alerts::Check` as JSON, or an empty string before the app is up.
+#[no_mangle]
+pub extern "system" fn Java_com_mohtashimali_solarhub_SolarWatchService_checkAlerts<'local>(
+    mut env: jni::EnvUnowned<'local>,
+    _service: jni::objects::JObject<'local>,
+) -> jni::objects::JString<'local> {
+    env.with_env(|env| -> jni::errors::Result<_> {
+        let app = APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let json = match app {
+            Some(app) => {
+                let check = tauri::async_runtime::block_on(crate::phone_alerts::check(&app));
+                serde_json::to_string(&check).unwrap_or_default()
+            }
+            None => String::new(),
+        };
+        env.new_string(json)
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }

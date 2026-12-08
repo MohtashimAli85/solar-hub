@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { BatterySourceForm } from "@/components/settings/BatterySourceForm";
 import { PairScreen } from "@/components/remote/PairScreen";
 import { PhoneAccessCard } from "@/components/settings/PhoneAccessCard";
+import { PhoneAlertsCard, phoneAlertsAvailable } from "@/components/settings/PhoneAlertsCard";
 import { PhoneLinkCard } from "@/components/settings/PhoneLinkCard";
 import { RemindersCard } from "@/components/settings/RemindersCard";
 import { AiAutomationBadge, AiProvidersForm } from "@/components/ai/AiProvidersForm";
@@ -159,6 +160,12 @@ export function SettingsPage() {
         </>
       )}
       {watchpowerOnly && isAndroidApp && !onItsOwn ? <PhoneLinkCard /> : null}
+      {phoneAlertsAvailable ? (
+        <section className="space-y-4">
+          <SectionTitle eyebrow="Phone" title="Alerts on this phone" />
+          <PhoneAlertsCard />
+        </section>
+      ) : null}
     </div>
   );
 }

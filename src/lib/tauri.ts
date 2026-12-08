@@ -263,6 +263,9 @@ export const removeMeterReading = (at: string, sn?: string) =>
 export const setStandbyWatts = (watts: number, sn?: string) =>
   invoke<EnergySummary>("set_standby_watts", withSn({ watts }, sn));
 
+export const setMeterAlert = (units: number | null, sn?: string) =>
+  invoke<EnergySummary>("set_meter_alert", withSn({ units }, sn));
+
 // — Phone access —
 
 export const getRemoteStatus = () => invoke<RemoteStatus>("get_remote_status");

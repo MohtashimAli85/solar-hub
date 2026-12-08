@@ -7,7 +7,7 @@ use chrono::NaiveDateTime;
 use super::tariff::BillRates;
 use super::units::{per_meter_from, BilledUnits, MeterAssignment, MeterReading, MeterSwitch, MAX_METERS};
 use super::watchpower::{event_name, WatchPowerEnergy};
-use super::{parse_reading_time, switch_time, EnergyConfig, MeterInfo, EnergyState, EnergySummary, MAX_STANDBY_W};
+use super::{parse_reading_time, switch_time, EnergyConfig, MeterInfo, EnergyState, EnergySummary, MAX_METER_ALERT_UNITS, MAX_STANDBY_W};
 use crate::events;
 
 struct Target {
@@ -82,6 +82,24 @@ pub async fn set_standby_watts(
         return Err("Enter the watts as a number.".into());
     }
     let config = EnergyConfig { standby_w: watts.clamp(0.0, MAX_STANDBY_W), ..state.config().await };
+    save(&app, &target, config).await
+}
+
+/// Units at which the meter in use raises an alert; `None` turns it off.
+#[tauri::command]
+pub async fn set_meter_alert(
+    app: AppHandle,
+    state: State<'_, EnergyState>,
+    watchpower: State<'_, WatchPowerEnergy>,
+    units: Option<f64>,
+    sn: Option<String>,
+) -> Result<EnergySummary, String> {
+    let target = target(&app, &state, &watchpower, sn).await?;
+    let state = &target.state;
+    if units.is_some_and(|units| !units.is_finite() || units < 1.0 || units > MAX_METER_ALERT_UNITS) {
+        return Err(format!("Enter units from 1 to {MAX_METER_ALERT_UNITS:.0}, or leave it empty for no alert."));
+    }
+    let config = EnergyConfig { meter_alert_units: units.map(f64::round), ..state.config().await };
     save(&app, &target, config).await
 }
 

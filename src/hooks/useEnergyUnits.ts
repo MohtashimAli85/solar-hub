@@ -13,6 +13,7 @@ import {
   setMeters,
   setBillReading,
   setStandbyWatts,
+  setMeterAlert,
 } from "@/lib/tauri";
 import type { EnergySummary, MeterInfo, MeterNumber } from "@/lib/types";
 
@@ -56,6 +57,11 @@ export function useEnergyUnits(sn?: string) {
 
   const saveStandby = useMutation({
     mutationFn: (watts: number) => setStandbyWatts(watts, sn),
+    onSuccess: store,
+  });
+
+  const saveMeterAlert = useMutation({
+    mutationFn: (units: number | null) => setMeterAlert(units, sn),
     onSuccess: store,
   });
 
@@ -115,6 +121,7 @@ export function useEnergyUnits(sn?: string) {
     isLoading: summaryQuery.isLoading,
     saveReading,
     saveStandby,
+    saveMeterAlert,
     switchMeter,
     assignRange,
     removeAssignment,

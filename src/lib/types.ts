@@ -762,6 +762,7 @@ export interface EnergySummary {
   bill_reading_time: string;
   standby_w: number;
   configured_meters: MeterInfo[];
+  meter_alert_units: number | null;
   active_meter: MeterNumber | null;
   active_since: string | null;
   assignments: MeterAssignment[];

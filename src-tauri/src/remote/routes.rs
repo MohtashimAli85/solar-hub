@@ -298,6 +298,7 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "get_energy_summary" => to_json(en::get_energy_summary(app.clone(), app.state(), app.state(), arg(args, "sn")?).await),
         "set_bill_reading" => to_json(en::set_bill_reading(app.clone(), app.state(), app.state(), arg(args, "day")?, arg(args, "time")?, arg(args, "sn")?).await),
         "set_standby_watts" => to_json(en::set_standby_watts(app.clone(), app.state(), app.state(), arg(args, "watts")?, arg(args, "sn")?).await),
+        "set_meter_alert" => to_json(en::set_meter_alert(app.clone(), app.state(), app.state(), arg(args, "units")?, arg(args, "sn")?).await),
         "assign_meter_range" => to_json(
             en::assign_meter_range(app.clone(), app.state(), app.state(), arg(args, "from")?, arg(args, "to")?, arg(args, "meter")?, arg(args, "sn")?).await,
         ),
