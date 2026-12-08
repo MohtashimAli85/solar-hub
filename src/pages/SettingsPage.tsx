@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { BatterySourceForm } from "@/components/settings/BatterySourceForm";
 import { PairScreen } from "@/components/remote/PairScreen";
 import { PhoneAccessCard } from "@/components/settings/PhoneAccessCard";
@@ -6,43 +6,18 @@ import { PhoneAlertsCard, phoneAlertsAvailable } from "@/components/settings/Pho
 import { PhoneLinkCard } from "@/components/settings/PhoneLinkCard";
 import { RemindersCard } from "@/components/settings/RemindersCard";
 import { AiAutomationBadge, AiProvidersForm } from "@/components/ai/AiProvidersForm";
+import { MeterSettingsSection } from "@/components/settings/MeterSettings";
+import { SettingsCard } from "@/components/settings/SettingsCard";
 import { LocationForm, NodePathForm, SolarOfThingsForm } from "@/components/settings/SettingsForms";
 import { WatchPowerAccountCard } from "@/components/settings/WatchPowerAccountCard";
 import { SolarAccountRemove } from "@/components/settings/SolarAccountRemove";
 import { SectionTitle } from "@/components/automation/shared";
 import { GoToAnchor } from "@/components/layout/GoToAnchor";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useComputerName } from "@/hooks/useComputerName";
 import { useLink } from "@/hooks/useLink";
 import { useSources } from "@/hooks/useSources";
 import { isAndroidApp, isDesktop } from "@/lib/transport";
-
-function SettingsCard({
-  title,
-  description,
-  children,
-  anchor,
-  onReveal,
-}: {
-  title: string;
-  description: ReactNode;
-  children: ReactNode;
-  anchor: string;
-  onReveal?: () => void;
-}) {
-  return (
-    <GoToAnchor id={anchor} onReveal={onReveal}>
-      <Card>
-        <CardHeader>
-          <CardTitle>{title}</CardTitle>
-          <CardDescription>{description}</CardDescription>
-        </CardHeader>
-        <CardContent>{children}</CardContent>
-      </Card>
-    </GoToAnchor>
-  );
-}
 
 export function SettingsPage() {
   const [showSolar, setShowSolar] = useState(false);
@@ -147,6 +122,8 @@ export function SettingsPage() {
           </SettingsCard>
         </section>
       )}
+
+      <MeterSettingsSection />
 
       {onItsOwn ? (
         <section className="space-y-4">

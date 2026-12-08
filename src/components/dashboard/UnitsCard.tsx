@@ -4,6 +4,7 @@ import { Bar, BarChart, CartesianGrid, Cell, ReferenceLine, ResponsiveContainer,
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { CHART_FONT, ChartTooltipBox, chartStep, VIZ } from "@/components/automation/shared";
 import { FormFooter } from "@/components/settings/SettingsForms";
+import { SettingsSection } from "@/components/settings/MeterSettings";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSeparator, FieldSet } from "@/components/ui/field";
@@ -13,34 +14,18 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useCanEdit } from "@/hooks/useCanEdit";
 import { useEnergyUnits } from "@/hooks/useEnergyUnits";
+import { useGoTo } from "@/hooks/useGoTo";
+import { useGoToTarget } from "@/hooks/useGoToTarget";
 import { fmtNumber, fmtTime } from "@/lib/format";
 import { METER_FILL, meterKwh, meterLabel } from "@/lib/meters";
-import type { BilledUnits, BillPeriod, DayUnits, EnergySummary, GridSplit, MeterAssignment, MeterBalance, MeterInfo, MeterNumber, MeterReading, MetersNow } from "@/lib/types";
+import type { BilledUnits, BillPeriod, DayUnits, EnergySummary, MeterAssignment, MeterBalance, MeterInfo, MeterNumber, MeterReading, MetersNow } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { dayMonth, fmtUnits, meterCheck, parseDay, unitsLabel, type MeterCheck } from "@/lib/units";
 
 const SOLAR_FILL = "var(--viz-accent)";
 const BATTERY_FILL = "var(--viz-context-strong)";
-const READING_DAYS = Array.from({ length: 28 }, (_, index) => index + 1);
 
 type Editor = "readings" | "assign" | null;
-
-function fmtUnits(kwh: number): string {
-  if (kwh >= 100) return fmtNumber(kwh, 0);
-  return fmtNumber(kwh, kwh >= 10 ? 1 : 2);
-}
-
-function unitsLabel(kwh: number): string {
-  return `${fmtUnits(kwh)} ${Math.abs(kwh - 1) < 0.005 ? "unit" : "units"}`;
-}
-
-function parseDay(date: string): Date {
-  const [year, month, day] = date.split("-").map(Number);
-  return new Date(year, month - 1, day);
-}
-
-function dayMonth(date: string): string {
-  return parseDay(date.slice(0, 10)).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-}
 
 function readingMoment(at: string): string {
   return `${dayMonth(at)}, ${fmtTime(at)}`;
@@ -51,69 +36,32 @@ function nowHHMM(): string {
   return `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
 }
 
-function ordinal(day: number): string {
-  if (day % 10 === 1 && day !== 11) return `${day}st`;
-  if (day % 10 === 2 && day !== 12) return `${day}nd`;
-  if (day % 10 === 3 && day !== 13) return `${day}rd`;
-  return `${day}th`;
-}
-
 function localInputValue(date: Date): string {
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-interface MeterCheck {
-  meters: MetersNow;
-  forecastTotal: number | null;
-  /** A meter whose reading rose although the log has next to nothing on it — usually a pro-rata (estimated) bill reading. */
-  suspect: { meter: MeterNumber; used: number } | null;
-  extraKwh: number;
-  hours: number;
-  suggestedWatts: number | null;
-}
-
-function meterCheck(summary: EnergySummary): MeterCheck | null {
-  const { meters, bill, configured_meters: configured } = summary;
-  if (!meters || !bill) return null;
-  const { projected, so_far } = bill;
-  const single = configured.length === 1;
-  const remaining = (kwh: (split: GridSplit) => number) => (projected ? Math.max(0, kwh(projected) - kwh(so_far)) * meters.factor : null);
-  const forecasts = configured.map((meter) => {
-    const rest = remaining((split) => meterKwh(split, configured, meter.id));
-    return rest == null ? null : (meters.per_meter[String(meter.id)] ?? 0) + rest;
-  });
-  const unassignedRest = single ? 0 : remaining((split) => split.unassigned_kwh);
-  const forecastTotal = forecasts.every((forecast) => forecast != null)
-    ? (forecasts as number[]).reduce((total, forecast) => total + forecast, 0) + (unassignedRest ?? 0)
-    : null;
-
-  const used = (id: number) => (meters.latest.values[String(id)] ?? 0) - (meters.start.values[String(id)] ?? 0);
-  const suspectMeter = single
-    ? undefined
-    : configured.find((meter) => (so_far.per_meter[String(meter.id)] ?? 0) < 0.05 && used(meter.id) >= so_far.unassigned_kwh + 1);
-  const suspect = suspectMeter ? { meter: suspectMeter.id, used: used(suspectMeter.id) } : null;
-
-  const hours = (Date.parse(meters.latest.at) - Date.parse(meters.start.at)) / 3_600_000;
-  const extraKwh = configured.reduce((total, meter) => total + used(meter.id), 0) - meters.counted_kwh;
-  const watts = Math.round(Math.min(100, Math.max(0, summary.standby_w + (extraKwh * 1000) / hours)));
-  const suggestedWatts =
-    suspect == null && hours >= 72 && Math.abs(meters.factor - 1) >= 0.03 && watts !== summary.standby_w ? watts : null;
-
-  return { meters, forecastTotal, suspect, extraKwh, hours, suggestedWatts };
-}
-
 export function UnitsCard({ sn }: { sn?: string }) {
   const canEdit = useCanEdit();
-  const { summary, saveReading, saveStandby, saveMeterAlert, switchMeter, assignRange, removeAssignment, saveReadings, removeReading, saveBillUnits, saveMeters } =
+  const { summary, switchMeter, assignRange, removeAssignment, saveReadings, removeReading, saveBillUnits } =
     useEnergyUnits(sn);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editor, setEditor] = useState<Editor>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
+  const goTo = useGoTo();
+
+  const openEditor = (next: Exclude<Editor, null>) => {
+    setSettingsOpen(true);
+    setEditor(next);
+    requestAnimationFrame(() => settingsRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+  };
+  const anchor = useGoToTarget<HTMLElement>("dashboard.units");
+  const readingsAnchor = useGoToTarget("dashboard.units.readings", { onReveal: () => openEditor("readings") });
+  const openMeterSettings = () => void goTo({ tab: "settings", section: "settings.meters" });
 
   if (!summary || (summary.configured && summary.updated_at == null && !summary.error)) {
     return (
-      <section className="space-y-4 rounded-xl border border-border bg-card p-4 sm:p-5" aria-busy="true">
+      <section ref={anchor} className="space-y-4 rounded-xl border border-border bg-card p-4 sm:p-5" aria-busy="true">
         <Skeleton className="h-4 w-40" />
         <Skeleton className="h-48 w-full" />
       </section>
@@ -126,23 +74,15 @@ export function UnitsCard({ sn }: { sn?: string }) {
   const multi = meters.length > 1;
   const unassigned = multi ? (summary.bill?.so_far.unassigned_kwh ?? 0) : 0;
 
-  const openEditor = (next: Exclude<Editor, null>) => {
-    setSettingsOpen(true);
-    setEditor(next);
-    requestAnimationFrame(() => settingsRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
-  };
-
   const settingsSummary = [
     latestReading ? `${multi ? "Meters" : "Meter"} checked ${dayMonth(latestReading.at)}` : `${multi ? "Meters" : "Meter"} not checked yet`,
     unassigned >= 0.005 ? `${unitsLabel(unassigned)} not on a meter` : null,
-    `read on the ${ordinal(summary.bill_reading_day)}`,
-    `inverter ${fmtNumber(summary.standby_w, 0)} W`,
   ]
     .filter(Boolean)
     .join(" · ");
 
   return (
-    <section className="overflow-hidden rounded-xl border border-border bg-card" aria-labelledby="units-title">
+    <section ref={anchor} className="overflow-hidden rounded-xl border border-border bg-card" aria-labelledby="units-title">
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 border-b px-4 sm:px-5 py-3">
         <div>
           <h2 id="units-title" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -153,6 +93,11 @@ export function UnitsCard({ sn }: { sn?: string }) {
             <StatusLine summary={summary} />
           </p>
         </div>
+        {summary.configured ? (
+          <Button type="button" variant="link" size="sm" className="h-auto p-0 text-micro" onClick={openMeterSettings}>
+            Meter settings
+          </Button>
+        ) : null}
       </div>
 
       {!summary.configured ? (
@@ -195,129 +140,66 @@ export function UnitsCard({ sn }: { sn?: string }) {
         </>
       )}
 
-      <div ref={settingsRef} className="scroll-mb-4 border-t">
-        <Accordion value={settingsOpen ? ["settings"] : []} onValueChange={(value) => setSettingsOpen(value.includes("settings"))}>
-          <AccordionItem value="settings">
-            <AccordionTrigger className="items-center px-4 sm:px-5 py-3 hover:no-underline">
-              <span className="flex flex-1 flex-wrap items-baseline gap-x-3 gap-y-0.5 pr-3">
-                <span className="text-xs font-semibold text-foreground">Meter readings &amp; settings</span>
-                <span className="text-micro font-normal tabular-nums text-muted-foreground">{settingsSummary}</span>
-              </span>
-            </AccordionTrigger>
-            <AccordionContent className="h-auto px-4 sm:px-5 pb-4">
-              <FieldGroup className="gap-6 pt-1">
-                <SettingsSection title="Meter readings" hint="Type in what the meters show so the counts match.">
-                  <MeterReadings
-                    open={editor === "readings"}
-                    onOpenChange={(open) => setEditor(open ? "readings" : null)}
-                    billStart={summary.bill?.start ?? null}
-                    opening={summary.opening_reading}
-                    latest={summary.latest_reading}
-                    meters={meters}
-                    pending={saveReadings.isPending || removeReading.isPending}
-                    error={saveReadings.error ? String(saveReadings.error) : removeReading.error ? String(removeReading.error) : null}
-                    onSave={(baseAt, base, at, values) => saveReadings.mutateAsync({ baseAt, base, at, values })}
-                    onRemove={(at) => removeReading.mutate(at)}
-                  />
-                </SettingsSection>
-                {multi ? (
-                  <>
-                    <FieldSeparator />
-                    <SettingsSection title="Past units" hint="Say which meter the grid was on." info="Tell the app which meter earlier grid units were used on, so each meter's total is right.">
-                      <AssignPast
-                        meters={meters}
-                        open={editor === "assign"}
-                        onOpenChange={(open) => setEditor(open ? "assign" : null)}
-                        billStart={summary.bill?.start ?? null}
-                        assignments={summary.assignments}
-                        unassigned={unassigned}
-                        pending={assignRange.isPending || removeAssignment.isPending}
-                        error={assignRange.error ? String(assignRange.error) : removeAssignment.error ? String(removeAssignment.error) : null}
-                        onAssign={(from, to, meter) => assignRange.mutateAsync({ from, to, meter })}
-                        onRemove={(from) => removeAssignment.mutate(from)}
-                      />
-                    </SettingsSection>
-                  </>
-                ) : null}
-                <FieldSeparator />
-                <SettingsSection title="Reading day" hint="When the meters are read each month." info="The day each month the meter is read for your bill. Units are counted from this day.">
-                  <ReadingPicker
-                    day={summary.bill_reading_day}
-                    time={summary.bill_reading_time}
-                    pending={saveReading.isPending}
-                    error={saveReading.error ? String(saveReading.error) : null}
-                    onSave={(day, time) => saveReading.mutate({ day, time })}
-                  />
-                </SettingsSection>
-                {canEdit ? (
-                  <>
-                    <FieldSeparator />
-                    <SettingsSection title="Meters" hint="How many there are, and what to call them.">
-                      <MeterSetup
-                        meters={meters}
-                        pending={saveMeters.isPending}
-                        error={saveMeters.error ? String(saveMeters.error) : null}
-                        onSave={(next) => saveMeters.mutateAsync(next)}
-                      />
-                    </SettingsSection>
-                    <FieldSeparator />
-                    <SettingsSection title="Meter alert" hint={multi ? "Get told when to switch meters." : "Get told when the meter nears its limit."}>
-                      <MeterAlertField
-                        units={summary.meter_alert_units}
-                        multi={multi}
-                        pending={saveMeterAlert.isPending}
-                        error={saveMeterAlert.error ? String(saveMeterAlert.error) : null}
-                        onSave={(units) => saveMeterAlert.mutate(units)}
-                      />
-                    </SettingsSection>
-                  </>
-                ) : null}
-                <FieldSeparator />
-                <SettingsSection title="Inverter's own draw" hint="Grid power its log doesn't show." info="Power the inverter itself takes from the grid, even with no load. Its log doesn't show it.">
-                  <div className="space-y-4">
-                    <StandbyField
-                      watts={summary.standby_w}
-                      pending={saveStandby.isPending}
-                      error={saveStandby.error ? String(saveStandby.error) : null}
-                      onSave={(watts) => saveStandby.mutate(watts)}
-                    />
-                    <CalibrationHint
-                      meters={meters}
-                      check={check}
-                      gapHours={summary.bill ? summary.bill.elapsed_hours - summary.bill.log_hours : 0}
-                      pending={saveStandby.isPending}
-                      onUse={(watts) => saveStandby.mutate(watts)}
-                      onFixReadings={() => openEditor("readings")}
-                    />
-                  </div>
-                </SettingsSection>
-                <FieldDescription className="max-w-3xl">
-                  {sn
-                    ? "Counted from the inverter's log: the house load that solar didn't cover while the grid was on, plus the inverter's own draw from the grid. Loads not wired through the inverter aren't counted."
-                    : "Counted from the inverter's 5-minute log: the house load that solar and the battery didn't cover while the grid was on, plus the inverter's own draw from the grid. Loads not wired through the inverter, and grid charging of the battery, aren't counted."}{" "}
-                  Meter readings rescale the counts to match what the meters really show.
-                </FieldDescription>
-              </FieldGroup>
-            </AccordionContent>
-          </AccordionItem>
-        </Accordion>
-      </div>
-    </section>
-  );
-}
+      {!multi && summary.configured && canEdit ? (
+        <p className="border-t px-4 py-2 text-micro text-muted-foreground sm:px-5">
+          Have a second meter?{" "}
+          <Button type="button" variant="link" size="sm" className="h-auto p-0 text-micro align-baseline" onClick={openMeterSettings}>
+            Add it in meter settings
+          </Button>
+        </p>
+      ) : null}
 
-function SettingsSection({ title, hint, info, children }: { title: string; hint: string; info?: string; children: ReactNode }) {
-  const id = useId();
-  return (
-    <section aria-labelledby={id} className="grid gap-3 @2xl/field-group:grid-cols-[14rem_minmax(0,1fr)] @2xl/field-group:gap-8">
-      <div className="space-y-0.5">
-        <h3 id={id} className="text-sm font-medium">
-          {title}
-          {info ? <> <InfoHint text={info} label={`About ${title}`} /></> : null}
-        </h3>
-        <FieldDescription>{hint}</FieldDescription>
+      <div ref={settingsRef} className="scroll-mb-4 border-t">
+        <div ref={readingsAnchor}>
+          <Accordion value={settingsOpen ? ["settings"] : []} onValueChange={(value) => setSettingsOpen(value.includes("settings"))}>
+            <AccordionItem value="settings">
+              <AccordionTrigger className="items-center px-4 sm:px-5 py-3 hover:no-underline">
+                <span className="flex flex-1 flex-wrap items-baseline gap-x-3 gap-y-0.5 pr-3">
+                  <span className="text-xs font-semibold text-foreground">{multi ? "Meter readings & past units" : "Meter readings"}</span>
+                  <span className="text-micro font-normal tabular-nums text-muted-foreground">{settingsSummary}</span>
+                </span>
+              </AccordionTrigger>
+              <AccordionContent className="h-auto px-4 sm:px-5 pb-4">
+                <FieldGroup className="gap-6 pt-1">
+                  <SettingsSection title="Meter readings" hint="Type in what the meters show so the counts match.">
+                    <MeterReadings
+                      open={editor === "readings"}
+                      onOpenChange={(open) => setEditor(open ? "readings" : null)}
+                      billStart={summary.bill?.start ?? null}
+                      opening={summary.opening_reading}
+                      latest={summary.latest_reading}
+                      meters={meters}
+                      pending={saveReadings.isPending || removeReading.isPending}
+                      error={saveReadings.error ? String(saveReadings.error) : removeReading.error ? String(removeReading.error) : null}
+                      onSave={(baseAt, base, at, values) => saveReadings.mutateAsync({ baseAt, base, at, values })}
+                      onRemove={(at) => removeReading.mutate(at)}
+                    />
+                  </SettingsSection>
+                  {multi ? (
+                    <>
+                      <FieldSeparator />
+                      <SettingsSection title="Past units" hint="Say which meter the grid was on." info="Tell the app which meter earlier grid units were used on, so each meter's total is right.">
+                        <AssignPast
+                          meters={meters}
+                          open={editor === "assign"}
+                          onOpenChange={(open) => setEditor(open ? "assign" : null)}
+                          billStart={summary.bill?.start ?? null}
+                          assignments={summary.assignments}
+                          unassigned={unassigned}
+                          pending={assignRange.isPending || removeAssignment.isPending}
+                          error={assignRange.error ? String(assignRange.error) : removeAssignment.error ? String(removeAssignment.error) : null}
+                          onAssign={(from, to, meter) => assignRange.mutateAsync({ from, to, meter })}
+                          onRemove={(from) => removeAssignment.mutate(from)}
+                        />
+                      </SettingsSection>
+                    </>
+                  ) : null}
+                </FieldGroup>
+              </AccordionContent>
+            </AccordionItem>
+          </Accordion>
+        </div>
       </div>
-      <div className="min-w-0">{children}</div>
     </section>
   );
 }
@@ -612,341 +494,6 @@ function AssignPast({
         </div>
       )}
       {open ? null : <ErrorText error={error} />}
-    </div>
-  );
-}
-
-function ReadingPicker({
-  day,
-  time,
-  pending,
-  error,
-  onSave,
-}: {
-  day: number;
-  time: string;
-  pending: boolean;
-  error: string | null;
-  onSave: (day: number, time: string) => void;
-}) {
-  const id = useId();
-  const [draftDay, setDraftDay] = useState(day);
-  const [draftTime, setDraftTime] = useState(time);
-  const [shown, setShown] = useState({ day, time });
-  if (day !== shown.day || time !== shown.time) {
-    setShown({ day, time });
-    setDraftDay(day);
-    setDraftTime(time);
-  }
-  const dirty = draftDay !== day || draftTime !== time;
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (dirty && draftTime) onSave(draftDay, draftTime);
-  };
-  return (
-    <form onSubmit={submit}>
-      <FieldGroup className="gap-4">
-        <div className="grid max-w-md grid-cols-2 gap-3">
-          <Field>
-            <FieldLabel htmlFor={`${id}-day`}>Day of the month</FieldLabel>
-            <Select value={String(draftDay)} onValueChange={(next) => next && setDraftDay(Number(next))} disabled={pending}>
-              <SelectTrigger id={`${id}-day`} className="h-9 w-full pointer-coarse:h-11">
-                <SelectValue>{ordinal(draftDay)}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {READING_DAYS.map((option) => (
-                  <SelectItem key={option} value={String(option)}>
-                    {ordinal(option)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
-          <Field>
-            <FieldLabel htmlFor={`${id}-time`}>Time</FieldLabel>
-            <Input id={`${id}-time`} type="time" value={draftTime} disabled={pending} onChange={(event) => setDraftTime(event.target.value)} />
-          </Field>
-        </div>
-        {dirty || error ? (
-          <FormFooter unrestricted busy={pending} label="Save" disabled={!dirty || !draftTime} message={null} error={error}>
-            <Button type="button" variant="ghost" disabled={pending} onClick={() => {
-                setDraftDay(day);
-                setDraftTime(time);
-              }}>
-              Cancel
-            </Button>
-          </FormFooter>
-        ) : null}
-      </FieldGroup>
-    </form>
-  );
-}
-
-function StandbyField({
-  watts,
-  pending,
-  error,
-  onSave,
-}: {
-  watts: number;
-  pending: boolean;
-  error: string | null;
-  onSave: (watts: number) => void;
-}) {
-  const id = useId();
-  const [draft, setDraft] = useState(String(watts));
-  const [shown, setShown] = useState(watts);
-  if (watts !== shown) {
-    setShown(watts);
-    setDraft(String(watts));
-  }
-  const value = Number(draft);
-  const valid = draft.trim() !== "" && Number.isFinite(value);
-  const dirty = draft !== String(watts);
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (!valid) {
-      setDraft(String(watts));
-      return;
-    }
-    if (value !== watts) onSave(value);
-  };
-  return (
-    <form onSubmit={submit}>
-      <FieldGroup className="gap-4">
-        <Field className="max-w-xs">
-          <FieldLabel htmlFor={id}>Draw in watts</FieldLabel>
-          <Input id={id} type="number" inputMode="decimal" min={0} max={100} step={1} value={draft} disabled={pending} onChange={(event) => setDraft(event.target.value)} />
-        </Field>
-        {dirty || error ? (
-          <FormFooter unrestricted busy={pending} label="Save" disabled={!dirty || !valid} message={null} error={error}>
-            <Button type="button" variant="ghost" disabled={pending} onClick={() => setDraft(String(watts))}>
-              Cancel
-            </Button>
-          </FormFooter>
-        ) : null}
-      </FieldGroup>
-    </form>
-  );
-}
-
-const MAX_METERS = 4;
-
-function MeterAlertField({
-  units,
-  multi,
-  pending,
-  error,
-  onSave,
-}: {
-  units: number | null;
-  multi: boolean;
-  pending: boolean;
-  error: string | null;
-  onSave: (units: number | null) => void;
-}) {
-  const id = useId();
-  const text = (value: number | null) => (value == null ? "" : String(value));
-  const [draft, setDraft] = useState(text(units));
-  const [shown, setShown] = useState(units);
-  if (units !== shown) {
-    setShown(units);
-    setDraft(text(units));
-  }
-  const dirty = draft !== text(units);
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (draft.trim() === "") {
-      if (units != null) onSave(null);
-      return;
-    }
-    const value = Math.round(Number(draft));
-    if (!Number.isFinite(value) || value < 1) {
-      setDraft(text(units));
-      return;
-    }
-    if (value !== units) onSave(value);
-  };
-  return (
-    <form onSubmit={submit}>
-      <FieldGroup className="gap-4">
-        <Field className="max-w-xs">
-          <FieldLabel htmlFor={id}>Alert at (units this bill)</FieldLabel>
-          <Input
-            id={id}
-            type="number"
-            inputMode="numeric"
-            placeholder="Off"
-            min={1}
-            max={5000}
-            step={1}
-            value={draft}
-            disabled={pending}
-            onChange={(event) => setDraft(event.target.value)}
-          />
-          <FieldDescription>
-            {units == null
-              ? "Off. Enter units to get a notification."
-              : multi
-                ? "Notifies once when the meter in use passes this, and names the meter to switch to."
-                : "Notifies once when the meter passes this."}{" "}
-            Leave it empty for no alert.
-          </FieldDescription>
-        </Field>
-        {dirty || error ? (
-          <FormFooter unrestricted busy={pending} label="Save" disabled={!dirty} message={null} error={error}>
-            <Button type="button" variant="ghost" disabled={pending} onClick={() => setDraft(text(units))}>
-              Cancel
-            </Button>
-          </FormFooter>
-        ) : null}
-      </FieldGroup>
-    </form>
-  );
-}
-
-function MeterSetup({
-  meters,
-  pending,
-  error,
-  onSave,
-}: {
-  meters: MeterInfo[];
-  pending: boolean;
-  error: string | null;
-  onSave: (meters: MeterInfo[]) => Promise<unknown>;
-}) {
-  const id = useId();
-  const initial = () => meters.map((meter) => meter.name ?? "");
-  const [names, setNames] = useState(initial);
-  const [shown, setShown] = useState(meters);
-  if (meters !== shown) {
-    setShown(meters);
-    setNames(initial());
-  }
-  const draft: MeterInfo[] = names.map((name, index) => ({ id: index + 1, name: name.trim() === "" ? null : name.trim() }));
-  const changed = draft.length !== meters.length || draft.some((meter, index) => meter.id !== meters[index].id || meter.name !== meters[index].name);
-  const removed = meters.filter((meter) => meter.id > draft.length);
-
-  const setCount = (count: number) => setNames(Array.from({ length: count }, (_, index) => names[index] ?? ""));
-
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (changed) void onSave(draft).catch(() => undefined);
-  };
-
-  return (
-    <form onSubmit={submit}>
-      <FieldGroup className="gap-4">
-        <Field>
-          <FieldLabel id={`${id}-count`}>How many meters</FieldLabel>
-          <ToggleGroup
-            aria-labelledby={`${id}-count`}
-            variant="outline"
-            size="lg"
-            spacing={0}
-            value={[String(names.length)]}
-            disabled={pending}
-            onValueChange={(next) => {
-              const count = Number(next[0]);
-              if (Number.isInteger(count) && count >= 1) setCount(count);
-            }}
-          >
-            {Array.from({ length: MAX_METERS }, (_, index) => index + 1).map((count) => (
-              <ToggleGroupItem key={count} value={String(count)} className="min-w-11">
-                {count}
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
-        </Field>
-        <div className="grid gap-3 @md/field-group:grid-cols-2">
-          {names.map((name, index) => (
-            <Field key={index}>
-              <FieldLabel htmlFor={`${id}-name-${index}`}>
-                <span className="size-2 shrink-0 rounded-full" style={{ background: METER_FILL[String(index + 1)] }} aria-hidden />
-                Meter {index + 1} name
-              </FieldLabel>
-              <Input
-                id={`${id}-name-${index}`}
-                type="text"
-                maxLength={24}
-                placeholder={`Meter ${index + 1}`}
-                value={name}
-                disabled={pending}
-                onChange={(event) => setNames(names.map((current, at) => (at === index ? event.target.value : current)))}
-              />
-            </Field>
-          ))}
-        </div>
-        {removed.length > 0 ? (
-          <FieldDescription>{removed.length === 1 ? `${meterLabel(meters, removed[0].id)}'s` : "Their"} past units stay in the records.</FieldDescription>
-        ) : null}
-        {changed || error ? (
-          <FormFooter busy={pending} label="Save meters" disabled={!changed} message={null} error={error}>
-            <Button type="button" variant="ghost" disabled={pending} onClick={() => setNames(initial())}>
-              Cancel
-            </Button>
-          </FormFooter>
-        ) : null}
-      </FieldGroup>
-    </form>
-  );
-}
-
-function CalibrationHint({
-  meters,
-  check,
-  gapHours,
-  pending,
-  onUse,
-  onFixReadings,
-}: {
-  meters: MeterInfo[];
-  check: MeterCheck | null;
-  gapHours: number;
-  pending: boolean;
-  onUse: (watts: number) => void;
-  onFixReadings: () => void;
-}) {
-  if (!check) {
-    return <p className="max-w-md leading-snug">Enter {meters.length > 1 ? "meter readings" : "a meter reading"} and the app will tell you whether this needs changing.</p>;
-  }
-  if (check.suspect) {
-    return (
-      <p className="flex max-w-md items-start gap-1.5 leading-snug">
-        <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
-        <span>
-          Leave this as it is for now — {meterLabel(meters, check.suspect.meter)}'s readings don't line up with the log yet.{" "}
-          <Button type="button" variant="link" size="sm" className="h-auto p-0 align-baseline" onClick={onFixReadings}>
-            Check the readings
-          </Button>
-        </span>
-      </p>
-    );
-  }
-  if (Math.abs(check.meters.factor - 1) < 0.03) {
-    return (
-      <p className="flex items-center gap-1.5">
-        <CircleCheck className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden />
-        {meters.length > 1 ? "The app matches your meters." : "The app matches your meter."}
-      </p>
-    );
-  }
-  if (check.suggestedWatts == null) {
-    return <p className="max-w-md leading-snug">The app is off from your {meters.length > 1 ? "meters" : "meter"}, but it's too early to tell why. Check again after a few more days.</p>;
-  }
-  const more = check.extraKwh > 0;
-  return (
-    <div className="max-w-md space-y-2 leading-snug">
-      <p>
-        Your {meters.length > 1 ? "meters show" : "meter shows"} <span className="font-medium text-foreground">{unitsLabel(Math.abs(check.extraKwh))}</span> {more ? "more" : "fewer"}{" "}
-        than the app counted since {dayMonth(check.meters.start.at)}. About{" "}
-        <span className="font-medium text-foreground">{check.suggestedWatts} W</span> would close the gap
-        {gapHours >= 1 ? ` — some of it may be the ${fmtNumber(gapHours, 1)} h missing from the log` : ""}.
-      </p>
-      <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => onUse(check.suggestedWatts!)}>
-        Use {check.suggestedWatts} W
-      </Button>
     </div>
   );
 }

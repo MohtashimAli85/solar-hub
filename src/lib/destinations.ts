@@ -19,6 +19,22 @@ export const DESTINATIONS: Destination[] = [
     tab: "dashboard",
   },
   {
+    id: "dashboard.units",
+    title: "Electricity units",
+    hint: "Units taken from the grid, and what the bill will be",
+    keywords: ["meter", "bill", "units", "kwh", "wapda", "grid", "reading", "electricity"],
+    tab: "dashboard",
+    section: "dashboard.units",
+  },
+  {
+    id: "dashboard.loads",
+    title: "Solar loads",
+    hint: "What to switch on with the spare sun",
+    keywords: ["geyser", "water motor", "scooter", "hotplate", "spare", "switch on", "appliances"],
+    tab: "dashboard",
+    section: "dashboard.loads",
+  },
+  {
     id: "battery",
     title: "Battery",
     hint: "How full it is, and how long it will last",
@@ -84,6 +100,14 @@ export const DESTINATIONS: Destination[] = [
     keywords: ["bluetooth", "bms", "ble", "connect battery", "voltage", "current", "scan"],
     tab: "settings",
     section: "settings.battery",
+  },
+  {
+    id: "settings.meters",
+    title: "Electricity meters",
+    hint: "How many meters, the reading day and the units alert",
+    keywords: ["meter", "bill", "units", "reading", "alert", "wapda", "second meter", "standby", "inverter draw"],
+    tab: "settings",
+    section: "settings.meters",
   },
   {
     id: "settings.ai",
