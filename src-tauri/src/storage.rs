@@ -366,26 +366,16 @@ pub fn update_household<T>(
 }
 
 fn load_household_unlocked(app: &AppHandle) -> Household {
-    let saved = app
-        .store(HOUSEHOLD_STORE)
-        .ok()
-        .and_then(|store| store.get("household"))
-        .and_then(|value| serde_json::from_value(value).ok());
-    if let Some(household) = saved {
-        return household;
-    }
+    let saved = app.store(HOUSEHOLD_STORE).ok().and_then(|store| store.get("household"));
     let automation = app.store(AUTOMATION_STORE).ok();
     let saved_config = automation.as_ref().and_then(|store| store.get("config"));
-    let existing = saved_config.is_some();
-    let config = AutomationConfig::from_saved(saved_config);
-    let appliances: Vec<crate::automation::loads::Appliance> = automation
-        .and_then(|store| store.get(APPLIANCES_KEY))
-        .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default();
-    let has_saved_ble_device = load_saved_ble_device(app).is_some_and(|device| device.is_set());
-    let household = Household::seed_with_saved_battery(config, &appliances, existing, has_saved_ble_device);
-    if let Err(error) = write_household(app, &household) {
-        tracing::warn!("could not save the first device list: {error}");
+    let saved_appliances = automation.and_then(|store| store.get(APPLIANCES_KEY));
+    let saved_ble = app.store(SETTINGS_STORE).ok().and_then(|store| store.get("saved_ble_device"));
+    let (household, first_time) = Household::from_saved(saved, saved_config, saved_appliances, saved_ble);
+    if first_time {
+        if let Err(error) = write_household(app, &household) {
+            tracing::warn!("could not save the first device list: {error}");
+        }
     }
     household
 }

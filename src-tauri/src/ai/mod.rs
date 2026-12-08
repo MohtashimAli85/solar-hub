@@ -395,6 +395,41 @@ pub fn provider_count(app: &AppHandle) -> Result<usize, String> {
     locked(|| ensure_initialised(&AppBackend(app)).map(|list| list.len()))
 }
 
+const RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(5);
+const RETRY_LONGEST: std::time::Duration = std::time::Duration::from_secs(60);
+
+pub async fn count_when_readable<F, Fut>(mut read: F, first: std::time::Duration, longest: std::time::Duration) -> usize
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<usize, String>>,
+{
+    let mut delay = first;
+    loop {
+        tokio::time::sleep(delay).await;
+        match read().await {
+            Ok(count) => return count,
+            Err(error) => tracing::warn!("could not read the AI providers yet: {error}"),
+        }
+        delay = (delay * 2).min(longest);
+    }
+}
+
+pub fn spawn_provider_retry(app: AppHandle, state: crate::automation::AutomationState) {
+    tauri::async_runtime::spawn(async move {
+        let reader = app.clone();
+        let count = count_when_readable(
+            move || {
+                let app = reader.clone();
+                async move { tokio::task::spawn_blocking(move || provider_count(&app)).await.map_err(|error| error.to_string())? }
+            },
+            RETRY_FIRST,
+            RETRY_LONGEST,
+        )
+        .await;
+        state.set_ai_providers(count).await;
+    });
+}
+
 pub fn key_for_test(app: &AppHandle, input: &AiProviderInput) -> Result<Option<String>, String> {
     locked(|| resolve_key(&AppBackend(app), input))
 }
@@ -673,5 +708,86 @@ mod tests {
         assert_eq!(back[0], stored);
         let entry: AiProviderInput = serde_json::from_value(json!({ "provider": "groq", "apiKey": "k" })).unwrap();
         assert!(entry.id.is_none() && entry.model.is_none() && entry.api_key.as_deref() == Some("k"));
+    }
+
+    struct Locked<'a> {
+        inner: &'a Memory,
+        failures: std::cell::Cell<u32>,
+    }
+
+    impl Backend for Locked<'_> {
+        fn load_list(&self) -> Result<Option<Vec<StoredProvider>>, String> {
+            self.inner.load_list()
+        }
+        fn save_list(&self, list: &[StoredProvider]) -> Result<(), String> {
+            self.inner.save_list(list)
+        }
+        fn key_get(&self, id: &str) -> Result<Option<String>, String> {
+            self.inner.key_get(id)
+        }
+        fn key_set(&self, id: &str, key: &str) -> Result<(), String> {
+            self.inner.key_set(id, key)
+        }
+        fn key_clear(&self, id: &str) -> Result<(), String> {
+            self.inner.key_clear(id)
+        }
+        fn legacy_keys(&self) -> Result<LegacyKeys, String> {
+            if self.failures.get() > 0 {
+                self.failures.set(self.failures.get() - 1);
+                return Err("In dark wake, no UI possible".into());
+            }
+            self.inner.legacy_keys()
+        }
+    }
+
+    #[test]
+    fn a_keychain_that_cannot_be_read_yet_migrates_nothing_and_the_next_read_gives_the_same_ladder() {
+        let memory = Memory::with_legacy(Some("g1"), Some("m1"), &["g2"]);
+        let backend = Locked { inner: &memory, failures: std::cell::Cell::new(2) };
+        assert!(ensure_initialised(&backend).is_err());
+        assert!(ensure_initialised(&backend).is_err());
+        assert_eq!(*memory.saves.borrow(), 0);
+        assert!(memory.list.borrow().is_none());
+        assert_eq!(ensure_initialised(&backend).unwrap().len(), 3);
+        assert_eq!(
+            env_of(&memory),
+            json!([
+                { "provider": "groq", "model": null, "apiKey": "g1", "baseUrl": null },
+                { "provider": "groq", "model": null, "apiKey": "g2", "baseUrl": null },
+                { "provider": "gemini", "model": null, "apiKey": "m1", "baseUrl": null },
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn the_count_is_read_again_until_the_keychain_answers() {
+        let attempts = std::cell::Cell::new(0);
+        let count = count_when_readable(
+            || {
+                attempts.set(attempts.get() + 1);
+                let answer = if attempts.get() < 3 { Err("locked".to_string()) } else { Ok(3) };
+                async move { answer }
+            },
+            std::time::Duration::from_millis(1),
+            std::time::Duration::from_millis(2),
+        )
+        .await;
+        assert_eq!((count, attempts.get()), (3, 3));
+    }
+
+    #[tokio::test]
+    async fn the_automation_is_not_switched_off_while_the_providers_are_unknown() {
+        use crate::automation::config::AutomationConfig;
+        use crate::automation::history::HistoryStore;
+        use crate::automation::{AutomationState, SavedDays};
+        let state = AutomationState::new(AutomationConfig::default(), HistoryStore::new(std::env::temp_dir()), SavedDays::default());
+        assert!(state.ai_configured() && state.status().await.ai_configured);
+        state.init_ai_providers(0);
+        assert!(!state.ai_configured() && !state.status().await.ai_configured);
+        state.set_ai_providers(3).await;
+        assert!(state.ai_configured() && state.status().await.ai_configured);
+        let unknown = AutomationState::new(AutomationConfig::default(), HistoryStore::new(std::env::temp_dir()), SavedDays::default());
+        unknown.set_ai_providers(0).await;
+        assert!(!unknown.ai_configured());
     }
 }

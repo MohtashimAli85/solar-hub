@@ -1,0 +1,2 @@
+timestamp,window,mode,reserve_soc,recheck_minutes,confidence,dry_run,applied,reason,model
+2026-12-01 00:32:00,night,sbg,32,30,0.93,0,0,"Reserve set to 32%, as usual",gemma

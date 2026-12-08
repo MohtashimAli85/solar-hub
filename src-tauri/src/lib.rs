@@ -220,7 +220,10 @@ pub fn run() {
                 AutomationState::new(automation_config, history, storage::load_saved_days(&handle));
             match ai::provider_count(&handle) {
                 Ok(count) => automation.init_ai_providers(count),
-                Err(error) => tracing::warn!("could not read the AI providers at startup: {error}"),
+                Err(error) => {
+                    tracing::warn!("could not read the AI providers at startup: {error}");
+                    ai::spawn_provider_retry(handle.clone(), automation.clone());
+                }
             }
             if let Ok(mut appliances) = automation.appliances.try_lock() {
                 *appliances = storage::load_appliances(&handle);

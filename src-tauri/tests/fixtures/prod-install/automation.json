@@ -1,0 +1,93 @@
+{
+  "geyser_done_on": "2026-12-05",
+  "ev_checked_on": "2026-12-08",
+  "choola_on": "2026-11-04",
+  "appliances": [
+    {
+      "minutes": 2.7,
+      "name": "check again please",
+      "watts": 1474.0
+    },
+    {
+      "minutes": 2.8,
+      "name": "Kettle",
+      "watts": 1050.0
+    }
+  ],
+  "config": {
+    "capacity_ah": 100.0,
+    "check_interval_minutes": 5,
+    "day_low_soc": 80.0,
+    "dry_run": false,
+    "enabled": true,
+    "ev_battery_kwh": 2.16,
+    "ev_ble_mac": "",
+    "ev_ble_name": "YD64071540",
+    "ev_charger_watts": 600.0,
+    "ev_check_minute": 630,
+    "ev_daily_check": true,
+    "ev_daily_use_pct": 25.0,
+    "ev_enabled": true,
+    "ev_no_charge_above_pct": 80.0,
+    "ev_power_cycle_reads": false,
+    "ev_remind_minutes": 30,
+    "geyser_auto_control": true,
+    "geyser_daily_kwh": 3.0,
+    "geyser_daily_on": true,
+    "geyser_daily_on_hour": 15,
+    "geyser_enabled": true,
+    "geyser_end_hour": 16,
+    "geyser_esp32_host": "192.168.1.100",
+    "geyser_first_below_c": 10.0,
+    "geyser_first_weekdays": [
+      4
+    ],
+    "geyser_high_watts": 1200.0,
+    "geyser_low_watts": 800.0,
+    "geyser_start_hour": 10,
+    "geyser_tank_litres": 50.0,
+    "geyser_winter_only": true,
+    "hotplate_enabled": true,
+    "hotplate_end_hour": 15,
+    "hotplate_every_days": 2,
+    "hotplate_hours": 2.5,
+    "hotplate_start_hour": 10,
+    "hotplate_watts": 1800.0,
+    "inverter_max_w": 3600.0,
+    "min_soc_percent": 20.0,
+    "night_start_hour": 21,
+    "notifications_enabled": true,
+    "oven_boost_amps": 50.0,
+    "pv_array_watts": 3000.0,
+    "smart_load_drain_amps": 25.0,
+    "smart_load_drain_minutes": 10,
+    "sunrise_buffer_hours": 1.0,
+    "water_cloudy_hour": 14,
+    "water_cloudy_soc": 80.0,
+    "water_end_hour": 15,
+    "water_full_soc": 100.0,
+    "water_motor_watts": 750.0,
+    "water_reminder_enabled": true,
+    "water_repeat_minutes": 15,
+    "water_run_minutes": 30,
+    "water_start_hour": 11
+  },
+  "hotplate_on": "2026-12-08",
+  "loads_saved": {
+    "at": "2026-12-08T14:56:13",
+    "elements": [
+      false,
+      false
+    ],
+    "geyser_delivered_wh": 3829.555555555556,
+    "geyser_heated_at": "2026-12-08T14:29:54",
+    "last": [
+      "2026-12-08T14:56:13",
+      216.0
+    ],
+    "last_hot_at": "2026-12-08T14:29:54",
+    "running": {}
+  },
+  "ev_skip_on": "2026-11-05",
+  "water_done_on": "2026-12-08"
+}

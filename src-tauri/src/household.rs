@@ -313,6 +313,24 @@ impl Household {
         household
     }
 
+    pub fn from_saved(
+        saved: Option<serde_json::Value>,
+        saved_config: Option<serde_json::Value>,
+        saved_appliances: Option<serde_json::Value>,
+        saved_ble_device: Option<serde_json::Value>,
+    ) -> (Self, bool) {
+        if let Some(household) = saved.and_then(|value| serde_json::from_value(value).ok()) {
+            return (household, false);
+        }
+        let existing = saved_config.is_some();
+        let config = AutomationConfig::from_saved(saved_config);
+        let appliances: Vec<Appliance> = saved_appliances.and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default();
+        let has_saved_ble_device = saved_ble_device
+            .and_then(|value| serde_json::from_value::<crate::storage::SavedBleDevice>(value).ok())
+            .is_some_and(|device| device.is_set());
+        (Self::seed_with_saved_battery(config, &appliances, existing, has_saved_ble_device), true)
+    }
+
     pub fn seed_with_saved_battery(mut config: AutomationConfig, appliances: &[Appliance], existing: bool, has_saved_ble_device: bool) -> Self {
         if has_saved_ble_device && config.battery_source == BatterySource::Unset {
             config.battery_source = BatterySource::Ble;

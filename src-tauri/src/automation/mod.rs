@@ -150,6 +150,7 @@ pub struct AutomationState {
     /// it, so seeing that mode next isn't the family taking over.
     pub failed_mode_write: Arc<std::sync::Mutex<Option<(u32, std::time::Instant)>>>,
     pub ai_providers: Arc<AtomicUsize>,
+    pub ai_providers_known: Arc<AtomicBool>,
 }
 
 impl AutomationState {
@@ -157,6 +158,7 @@ impl AutomationState {
         let status = AutomationStatus {
             enabled: config.enabled,
             dry_run: config.dry_run,
+            ai_configured: true,
             history_dir: history.root().display().to_string(),
             ..AutomationStatus::default()
         };
@@ -186,6 +188,7 @@ impl AutomationState {
             battery_source_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             failed_mode_write: Arc::new(std::sync::Mutex::new(None)),
             ai_providers: Arc::new(AtomicUsize::new(0)),
+            ai_providers_known: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -193,12 +196,17 @@ impl AutomationState {
         self.ai_providers.load(Ordering::SeqCst)
     }
 
+    pub fn ai_providers_known(&self) -> bool {
+        self.ai_providers_known.load(Ordering::SeqCst)
+    }
+
     pub fn ai_configured(&self) -> bool {
-        self.ai_provider_count() > 0
+        !self.ai_providers_known() || self.ai_provider_count() > 0
     }
 
     pub fn init_ai_providers(&self, count: usize) {
         self.ai_providers.store(count, Ordering::SeqCst);
+        self.ai_providers_known.store(true, Ordering::SeqCst);
         if let Ok(mut status) = self.status.try_lock() {
             status.ai_configured = count > 0;
         }
@@ -206,8 +214,9 @@ impl AutomationState {
 
     pub async fn set_ai_providers(&self, count: usize) {
         let previous = self.ai_providers.swap(count, Ordering::SeqCst);
+        let was_known = self.ai_providers_known.swap(true, Ordering::SeqCst);
         self.set_status(|status| status.ai_configured = count > 0).await;
-        if previous != count {
+        if previous != count || !was_known {
             self.wake.notify_one();
         }
     }
