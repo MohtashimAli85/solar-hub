@@ -52,7 +52,7 @@ export function OutputSourcePanel({
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-label font-semibold uppercase tracking-wide text-muted-foreground">
           {title}{" "}
-          <InfoHint text="Solar: sun, then grid. SBG: sun, then battery. Utility: grid, then battery, and the sun is not used." label="About output source" />
+          <InfoHint text="Solar: panels, then grid. SBG: panels, then battery, then grid. Utility: grid, then battery — the panels don't power the house." label="About output source" />
         </h3>
         {pending || smartLoadPending ? (
           <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -98,7 +98,7 @@ export function OutputSourcePanel({
       >
         <div>
           <p className="text-sm font-medium">
-            Smart load <InfoHint text="On cuts heavy loads and connections not on the backup line, to protect the battery. Off lets everything run." label="About smart load" />{" "}
+            Smart load{" "}
             <span className="text-xs text-muted-foreground">
               {smartLoadOn ? "on — heavy loads cut" : "off — everything runs"}
             </span>
