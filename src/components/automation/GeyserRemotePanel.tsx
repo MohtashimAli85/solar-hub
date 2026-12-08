@@ -41,9 +41,12 @@ export function GeyserRemotePanel({ disabled = false, className }: { disabled?: 
 
   if (!checking) {
     return (
-      <Button variant="outline" size="sm" onClick={() => setChecking(true)} disabled={disabled}>
-        Connect to the ESP32
-      </Button>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm text-muted-foreground">Geyser remote</span>
+        <Button variant="outline" size="sm" onClick={() => setChecking(true)} disabled={disabled}>
+          Connect
+        </Button>
+      </div>
     );
   }
   return (
