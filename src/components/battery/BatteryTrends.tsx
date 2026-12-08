@@ -1,12 +1,6 @@
-import { Suspense, lazy } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { EmptyState } from "@/components/ui/switch";
-import { Skeleton } from "@/components/ui/skeleton";
+import { TrendChart } from "@/components/battery/TrendChart";
 import type { BatteryHistoryPoint } from "@/hooks/useBatteryHistory";
-
-const TrendChart = lazy(() =>
-  import("@/components/battery/TrendChart").then((module) => ({ default: module.TrendChart })),
-);
 
 const COLORS = {
   soc: "oklch(0.81 0.117 11.638)", // --chart-1
@@ -28,8 +22,7 @@ export function BatteryTrends({ history }: BatteryTrendsProps) {
       </CardHeader>
       <CardContent>
         {collectable ? (
-          <Suspense fallback={<Skeleton className="h-28 w-full" />}>
-            <div className="grid gap-4 lg:grid-cols-3">
+                      <div className="grid gap-4 lg:grid-cols-3">
             <TrendChart
               data={history}
               dataKey="soc"
@@ -53,9 +46,8 @@ export function BatteryTrends({ history }: BatteryTrendsProps) {
               color={COLORS.current}
             />
             </div>
-          </Suspense>
-        ) : (
-          <EmptyState message="Trend data accumulates while connected — check back shortly." />
+                  ) : (
+          <p className="text-sm text-muted-foreground">Trends appear after a few minutes of readings.</p>
         )}
       </CardContent>
     </Card>
