@@ -19,3 +19,11 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Found by name from Rust (JNI) and from the web page (window.SolarHubAlerts).
+-keep class com.mohtashimali.solarhub.SolarWatchService {
+  native <methods>;
+}
+-keep class com.mohtashimali.solarhub.PhoneAlertsBridge {
+  @android.webkit.JavascriptInterface <methods>;
+}

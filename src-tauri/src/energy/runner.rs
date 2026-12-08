@@ -6,11 +6,11 @@ use chrono_tz::Tz;
 use tauri::{AppHandle, Manager};
 
 use super::units::{compute_day, day_window, unit_points, UnitPoint, HISTORY_KEYS};
-use super::{bill_readings, local_now, Backfill, EnergyState};
+use super::{bill_readings, local_now, Backfill, EnergyState, EnergySummary};
 use crate::events;
 use crate::inverter::client::SolarClient;
 use crate::inverter::InverterError;
-use crate::notifications::{Importance, Notifier};
+use crate::notifications::Notifier;
 
 const REFRESH_EVERY: Duration = Duration::from_secs(10 * 60);
 /// The login can come in a moment after start (the Keychain may ask first).
@@ -49,14 +49,24 @@ async fn publish(state: &EnergyState, app: &AppHandle) {
                     .unwrap_or_else(|| format!("Meter {meter}"));
                 let evenness = if summary.configured_meters.len() == 2 { "both meters" } else { "the meters" };
                 notifier.send(
-                    Importance::Action,
                     &format!("Switch to {label}"),
                     &format!("Move the changeover to {label} now to keep {evenness} even this bill."),
                 );
             }
         }
     }
+    send_meter_alert(state, &summary, app).await;
     events::emit(app, events::ENERGY_UPDATED, summary);
+}
+
+/// The desktop's meter-limit alert. Phones pick theirs up in `phone_alerts`.
+pub(super) async fn send_meter_alert(state: &EnergyState, summary: &EnergySummary, app: &AppHandle) {
+    let Some(notifier) = app.try_state::<Notifier>() else {
+        return;
+    };
+    if let Some(alert) = state.due_meter_alert(summary).await {
+        notifier.send(&alert.title, &alert.body);
+    }
 }
 
 fn friendly(error: &InverterError) -> String {

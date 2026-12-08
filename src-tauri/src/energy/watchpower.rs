@@ -123,6 +123,12 @@ impl WatchPowerEnergy {
         self.cloud_tried.lock().await.clear();
     }
 
+    /// The inverter's units, if it has any set up; unlike `state_for` this
+    /// never adds one.
+    pub async fn existing(&self, sn: &str) -> Option<EnergyState> {
+        self.states.lock().await.get(sn.trim()).cloned()
+    }
+
     async fn serials(&self) -> Vec<(String, EnergyState)> {
         self.states.lock().await.iter().map(|(sn, state)| (sn.clone(), state.clone())).collect()
     }
@@ -172,6 +178,7 @@ async fn refresh_all(energy: &WatchPowerEnergy, app: &AppHandle) -> bool {
 
 async fn publish(state: &EnergyState, sn: &str, app: &AppHandle) {
     let summary = state.rebuild().await;
+    super::runner::send_meter_alert(state, &summary, app).await;
     events::emit(app, &event_name(sn), summary);
 }
 
@@ -222,7 +229,7 @@ async fn day_points(
 }
 
 fn machine_tz() -> Tz {
-    crate::computer::time_zone()
+    iana_time_zone::get_timezone().ok().and_then(|name| name.parse().ok()).unwrap_or(chrono_tz::Asia::Karachi)
 }
 
 async fn refresh(

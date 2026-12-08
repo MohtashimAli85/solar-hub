@@ -45,7 +45,13 @@ fn legacy_meters() -> Vec<MeterInfo> {
     (1..=2).map(|id| MeterInfo { id, name: None }).collect()
 }
 
+/// Just under the 200 units a month that keep the protected tariff.
+fn default_meter_alert_units() -> Option<f64> {
+    Some(190.0)
+}
+
 pub const MAX_STANDBY_W: f64 = 100.0;
+pub const MAX_METER_ALERT_UNITS: f64 = 5000.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MeterInfo {
@@ -66,6 +72,9 @@ pub struct EnergyConfig {
     pub rates: BillRates,
     #[serde(default = "legacy_meters")]
     pub meters: Vec<MeterInfo>,
+    /// Alert when the meter in use passes this many units in a bill; `None` is off.
+    #[serde(default = "default_meter_alert_units")]
+    pub meter_alert_units: Option<f64>,
 }
 
 impl Default for EnergyConfig {
@@ -76,6 +85,7 @@ impl Default for EnergyConfig {
             standby_w: default_standby_w(),
             rates: BillRates::default(),
             meters: vec![MeterInfo { id: 1, name: None }],
+            meter_alert_units: default_meter_alert_units(),
         }
     }
 }
@@ -148,6 +158,80 @@ pub struct EnergySummary {
     pub backfill: Option<Backfill>,
     pub records_dir: String,
     pub configured_meters: Vec<MeterInfo>,
+    pub meter_alert_units: Option<f64>,
+}
+
+impl EnergySummary {
+    /// Units on a meter this bill, as the dashboard shows them: by the meter
+    /// readings when there are some, otherwise as counted.
+    pub fn meter_units(&self, id: u8) -> f64 {
+        if let Some(meters) = &self.meters {
+            return meters.meter(id);
+        }
+        let Some(bill) = &self.bill else {
+            return 0.0;
+        };
+        let unassigned = if self.configured_meters.len() == 1 { bill.so_far.unassigned_kwh } else { 0.0 };
+        bill.so_far.meter(id) + unassigned
+    }
+}
+
+/// "Meter 1 passed 190 units", for the meter the grid is on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeterAlert {
+    pub meter: u8,
+    pub limit: f64,
+    pub bill_start: NaiveDateTime,
+    pub title: String,
+    pub body: String,
+}
+
+fn alert_label(meters: &[MeterInfo], id: u8) -> String {
+    match meters.iter().find(|meter| meter.id == id).and_then(|meter| meter.name.clone()) {
+        Some(name) => name,
+        None if meters.len() == 1 => "Your meter".into(),
+        None => format!("Meter {id}"),
+    }
+}
+
+fn limit_alert(
+    limit: f64,
+    meters: &[MeterInfo],
+    active: Option<u8>,
+    units: impl Fn(u8) -> f64,
+    bill_start: NaiveDateTime,
+) -> Option<MeterAlert> {
+    let single = match meters {
+        [only] => Some(only.id),
+        _ => None,
+    };
+    let meter = active.or(single).filter(|id| meters.iter().any(|info| info.id == *id))?;
+    let used = units(meter);
+    if used < limit {
+        return None;
+    }
+    let label = alert_label(meters, meter);
+    let other = meters
+        .iter()
+        .filter(|info| info.id != meter)
+        .map(|info| (info.id, units(info.id)))
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    let body = match other {
+        Some((id, other_used)) if other_used < limit => format!(
+            "It's at {used:.0} units this bill. Switch to {}, which is at {other_used:.0}.",
+            alert_label(meters, id)
+        ),
+        Some(_) => format!("It's at {used:.0} units this bill, and every meter has passed {limit:.0}."),
+        None => format!("It's at {used:.0} units this bill."),
+    };
+    Some(MeterAlert { meter, limit, bill_start, title: format!("{label} passed {limit:.0} units"), body })
+}
+
+/// The alert for the meter in use once it has passed the alert units.
+pub fn meter_limit_alert(summary: &EnergySummary) -> Option<MeterAlert> {
+    let limit = summary.meter_alert_units?;
+    let bill = summary.bill.as_ref()?;
+    limit_alert(limit, &summary.configured_meters, summary.active_meter, |id| summary.meter_units(id), bill.start)
 }
 
 struct Live {
@@ -169,6 +253,7 @@ pub struct EnergyState {
     live: Arc<Mutex<Live>>,
     summary: Arc<Mutex<Option<EnergySummary>>>,
     switch_alerted: Arc<Mutex<Option<(Option<NaiveDateTime>, u8)>>>,
+    limit_alerted: Arc<Mutex<Option<(NaiveDateTime, u8, f64)>>>,
     records_dir: String,
 }
 
@@ -227,7 +312,7 @@ impl EnergyState {
             wake: Arc::new(Notify::new()),
             config: Arc::new(Mutex::new(config)),
             live: Arc::new(Mutex::new(Live {
-                tz: crate::computer::time_zone(),
+                tz: chrono_tz::Asia::Karachi,
                 configured: true,
                 today: None,
                 today_points: Vec::new(),
@@ -238,6 +323,7 @@ impl EnergyState {
             })),
             summary: Arc::new(Mutex::new(None)),
             switch_alerted: Arc::new(Mutex::new(None)),
+            limit_alerted: Arc::new(Mutex::new(None)),
             records_dir,
         }
     }
@@ -298,6 +384,19 @@ impl EnergyState {
         }
         *alerted = Some(key);
         Some(meter)
+    }
+
+    /// The meter-limit alert, once per bill, meter and limit (so a meter still
+    /// over the limit after switching back is announced again).
+    pub async fn due_meter_alert(&self, summary: &EnergySummary) -> Option<MeterAlert> {
+        let alert = meter_limit_alert(summary)?;
+        let key = (alert.bill_start, alert.meter, alert.limit);
+        let mut alerted = self.limit_alerted.lock().await;
+        if *alerted == Some(key) {
+            return None;
+        }
+        *alerted = Some(key);
+        Some(alert)
     }
 
     pub async fn summary(&self) -> Option<EnergySummary> {
@@ -481,6 +580,7 @@ impl EnergyState {
                 .iter()
                 .map(|id| config.meters.iter().find(|meter| meter.id == *id).cloned().unwrap_or(MeterInfo { id: *id, name: None }))
                 .collect(),
+            meter_alert_units: config.meter_alert_units,
         };
         *self.summary.lock().await = Some(summary.clone());
         summary
@@ -502,7 +602,14 @@ mod tests {
         let old: EnergyConfig = serde_json::from_str(r#"{"bill_reading_day": 12}"#).unwrap();
         assert_eq!(old.bill_reading_time, "11:57");
         assert_eq!(old.standby_w, 14.0);
-        let odd = EnergyConfig { bill_reading_day: 31, bill_reading_time: "noon".into(), standby_w: 0.0, rates: BillRates::default(), meters: Vec::new() };
+        let odd = EnergyConfig {
+            bill_reading_day: 31,
+            bill_reading_time: "noon".into(),
+            standby_w: 0.0,
+            rates: BillRates::default(),
+            meters: Vec::new(),
+            meter_alert_units: None,
+        };
         assert_eq!(odd.reading(), Reading { day: 28, time: NaiveTime::MIN });
     }
 
@@ -519,6 +626,45 @@ mod tests {
         assert_eq!(three.meters[1].name.as_deref(), Some("Upstairs"));
         let round: EnergyConfig = serde_json::from_str(&serde_json::to_string(&fresh).unwrap()).unwrap();
         assert_eq!(round, fresh);
+    }
+
+    #[test]
+    fn meter_alert_units_default_on_and_can_be_turned_off() {
+        let stored: EnergyConfig = serde_json::from_str(r#"{"bill_reading_day": 12}"#).unwrap();
+        assert_eq!(stored.meter_alert_units, Some(190.0));
+        let off: EnergyConfig = serde_json::from_str(r#"{"meter_alert_units": null}"#).unwrap();
+        assert_eq!(off.meter_alert_units, None);
+        let round: EnergyConfig = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert_eq!(round.meter_alert_units, None);
+    }
+
+    #[test]
+    fn the_meter_in_use_alerts_once_past_the_limit_and_names_the_emptiest_other() {
+        let meters = vec![
+            MeterInfo { id: 1, name: None },
+            MeterInfo { id: 2, name: Some("Upstairs".into()) },
+            MeterInfo { id: 3, name: None },
+        ];
+        let units = |id: u8| [195.4, 120.0, 80.0][usize::from(id) - 1];
+        let start = at(11, 57);
+        assert_eq!(limit_alert(200.0, &meters, Some(1), units, start), None);
+        assert_eq!(limit_alert(190.0, &meters, None, units, start), None);
+        let alert = limit_alert(190.0, &meters, Some(1), units, start).unwrap();
+        assert_eq!(alert.meter, 1);
+        assert_eq!(alert.title, "Meter 1 passed 190 units");
+        assert_eq!(alert.body, "It's at 195 units this bill. Switch to Meter 3, which is at 80.");
+        let full = limit_alert(50.0, &meters, Some(2), units, start).unwrap();
+        assert_eq!(full.title, "Upstairs passed 50 units");
+        assert_eq!(full.body, "It's at 120 units this bill, and every meter has passed 50.");
+        assert_eq!(limit_alert(190.0, &meters, Some(4), units, start), None);
+    }
+
+    #[test]
+    fn a_single_meter_alerts_without_being_switched_to() {
+        let meters = vec![MeterInfo { id: 1, name: None }];
+        let alert = limit_alert(190.0, &meters, None, |_| 190.0, at(11, 57)).unwrap();
+        assert_eq!(alert.title, "Your meter passed 190 units");
+        assert_eq!(alert.body, "It's at 190 units this bill.");
     }
 
     #[test]

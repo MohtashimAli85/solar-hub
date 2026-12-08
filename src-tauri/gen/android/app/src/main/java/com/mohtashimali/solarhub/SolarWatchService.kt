@@ -1,0 +1,207 @@
+package com.mohtashimali.solarhub
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.util.Log
+import android.webkit.JavascriptInterface
+import androidx.core.app.NotificationCompat
+import org.json.JSONObject
+
+/**
+ * Keeps watching the inverter while the app is closed. Every few minutes it
+ * asks the Rust side (`phone_alerts::check`) what changed and posts each event
+ * as a notification. Android requires the ongoing "Watching" notification for
+ * this to keep running.
+ */
+class SolarWatchService : Service() {
+  @Volatile private var running = false
+  private var worker: Thread? = null
+  private var wakeLock: PowerManager.WakeLock? = null
+
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    if (!isEnabled(this)) {
+      stopSelf()
+      return START_NOT_STICKY
+    }
+    createChannels(this)
+    val notification = watchingNotification("Starting")
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        startForeground(WATCHING_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+      } else {
+        startForeground(WATCHING_ID, notification)
+      }
+    } catch (error: Exception) {
+      Log.w(TAG, "couldn't start watching", error)
+      stopSelf()
+      return START_NOT_STICKY
+    }
+    startWorker()
+    // The checks need the app's Rust side, which only runs after the app has
+    // been opened, so the service isn't restarted on its own.
+    return START_NOT_STICKY
+  }
+
+  override fun onDestroy() {
+    running = false
+    worker?.interrupt()
+    worker = null
+    wakeLock?.let { if (it.isHeld) it.release() }
+    wakeLock = null
+    super.onDestroy()
+  }
+
+  private fun startWorker() {
+    if (worker?.isAlive == true) return
+    if (wakeLock == null) {
+      val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+      wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SolarHub:watch").apply {
+        setReferenceCounted(false)
+        acquire()
+      }
+    }
+    running = true
+    worker = Thread({ loop() }, "solar-watch").apply { start() }
+  }
+
+  private fun loop() {
+    while (running) {
+      val json = try {
+        checkAlerts()
+      } catch (error: Throwable) {
+        Log.w(TAG, "check failed", error)
+        ""
+      }
+      val ready = json.isNotEmpty() && handle(json)
+      try {
+        Thread.sleep(if (ready) CHECK_EVERY_MS else RETRY_MS)
+      } catch (_: InterruptedException) {
+        return
+      }
+    }
+  }
+
+  private fun handle(json: String): Boolean {
+    val check = try {
+      JSONObject(json)
+    } catch (error: Exception) {
+      Log.w(TAG, "bad check result", error)
+      return false
+    }
+    val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    manager.notify(WATCHING_ID, watchingNotification(check.optString("status", "Watching")))
+    val alerts = check.optJSONArray("alerts") ?: return true
+    for (index in 0 until alerts.length()) {
+      val alert = alerts.optJSONObject(index) ?: continue
+      val notification = NotificationCompat.Builder(this, ALERTS_CHANNEL)
+        .setSmallIcon(R.drawable.ic_stat_solar)
+        .setContentTitle(alert.optString("title"))
+        .setContentText(alert.optString("body"))
+        .setStyle(NotificationCompat.BigTextStyle().bigText(alert.optString("body")))
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .setCategory(NotificationCompat.CATEGORY_STATUS)
+        .setContentIntent(openApp(this))
+        .setAutoCancel(true)
+        .build()
+      manager.notify(alert.optString("tag"), ALERT_ID, notification)
+    }
+    return true
+  }
+
+  private fun watchingNotification(status: String): Notification =
+    NotificationCompat.Builder(this, WATCHING_CHANNEL)
+      .setSmallIcon(R.drawable.ic_stat_solar)
+      .setContentTitle("Watching your solar")
+      .setContentText(status)
+      .setPriority(NotificationCompat.PRIORITY_MIN)
+      .setOngoing(true)
+      .setSilent(true)
+      .setShowWhen(true)
+      .setWhen(System.currentTimeMillis())
+      .setContentIntent(openApp(this))
+      .build()
+
+  private external fun checkAlerts(): String
+
+  companion object {
+    private const val TAG = "SolarWatch"
+    private const val WATCHING_CHANNEL = "watching"
+    private const val ALERTS_CHANNEL = "alerts"
+    private const val WATCHING_ID = 1
+    private const val ALERT_ID = 2
+    private const val CHECK_EVERY_MS = 2 * 60 * 1000L
+    private const val RETRY_MS = 15 * 1000L
+    private const val PREFS = "solar_watch"
+    private const val ENABLED = "enabled"
+
+    fun isEnabled(context: Context): Boolean =
+      context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(ENABLED, true)
+
+    fun setEnabled(context: Context, on: Boolean) {
+      context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(ENABLED, on).apply()
+      if (on) start(context) else context.stopService(Intent(context, SolarWatchService::class.java))
+    }
+
+    /** Only call while the app is in the foreground; Android blocks it otherwise. */
+    fun start(context: Context) {
+      if (!isEnabled(context)) return
+      val intent = Intent(context, SolarWatchService::class.java)
+      try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          context.startForegroundService(intent)
+        } else {
+          context.startService(intent)
+        }
+      } catch (error: Exception) {
+        Log.w(TAG, "couldn't start the watch service", error)
+      }
+    }
+
+    private fun createChannels(context: Context) {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      manager.createNotificationChannel(
+        NotificationChannel(WATCHING_CHANNEL, "Watching your solar", NotificationManager.IMPORTANCE_MIN).apply {
+          description = "The ongoing notification while Solar Hub watches the inverter"
+          setShowBadge(false)
+        },
+      )
+      manager.createNotificationChannel(
+        NotificationChannel(ALERTS_CHANNEL, "Solar alerts", NotificationManager.IMPORTANCE_HIGH).apply {
+          description = "Solar starting or stopping, grid changes, battery and inverter problems"
+        },
+      )
+    }
+
+    private fun openApp(context: Context): PendingIntent {
+      val intent = Intent(context, MainActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+      return PendingIntent.getActivity(
+        context,
+        0,
+        intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+    }
+  }
+}
+
+/** Lets the Settings page turn the alerts on and off (`window.SolarHubAlerts`). */
+class PhoneAlertsBridge(private val context: Context) {
+  @JavascriptInterface
+  fun isOn(): Boolean = SolarWatchService.isEnabled(context)
+
+  @JavascriptInterface
+  fun setOn(on: Boolean) = SolarWatchService.setEnabled(context, on)
+}

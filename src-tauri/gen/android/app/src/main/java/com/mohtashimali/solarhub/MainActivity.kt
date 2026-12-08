@@ -4,21 +4,36 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 
 class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
-    requestBluetoothAccess()
+    requestAccess()
     initBluetooth()
   }
 
-  private fun requestBluetoothAccess() {
-    val needed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-      arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+  override fun onResume() {
+    super.onResume()
+    SolarWatchService.start(this)
+  }
+
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    webView.addJavascriptInterface(PhoneAlertsBridge(applicationContext), "SolarHubAlerts")
+  }
+
+  private fun requestAccess() {
+    val needed = mutableListOf<String>()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      needed += listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
     } else {
-      arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+      needed += Manifest.permission.ACCESS_FINE_LOCATION
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      needed += Manifest.permission.POST_NOTIFICATIONS
     }
     val missing = needed.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
     if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 1)
