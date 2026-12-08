@@ -394,7 +394,7 @@ function MeterSettings({ sn }: { sn?: string }) {
 
   return (
     <FieldGroup className="gap-6">
-      <SettingsSection title="Reading day" hint="When the meters are read each month." info="The day each month the meter is read for your bill. Units are counted from this day.">
+      <SettingsSection title="Reading day" hint="When the meters are read each month.">
         <ReadingPicker
           day={summary.bill_reading_day}
           time={summary.bill_reading_time}

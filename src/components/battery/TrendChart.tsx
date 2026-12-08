@@ -1,4 +1,3 @@
-import { InfoHint } from "@/components/shared/InfoHint";
 import { Area, AreaChart, ResponsiveContainer, XAxis, YAxis } from "recharts";
 import { CHART_FONT } from "@/components/automation/shared";
 import type { BatteryHistoryPoint } from "@/hooks/useBatteryHistory";
@@ -7,13 +6,12 @@ interface TrendChartProps {
   data: BatteryHistoryPoint[];
   dataKey: "soc" | "voltage" | "current";
   label: string;
-  hint?: string;
   unit: string;
   color: string;
   domain?: [number | "auto", number | "auto"];
 }
 
-export function TrendChart({ data, dataKey, label, hint, unit, color, domain }: TrendChartProps) {
+export function TrendChart({ data, dataKey, label, unit, color, domain }: TrendChartProps) {
   const gradientId = `trend-${dataKey}`;
   const formatted = data.map((point) => ({
     ...point,
@@ -25,7 +23,6 @@ export function TrendChart({ data, dataKey, label, hint, unit, color, domain }: 
       <div className="flex items-baseline justify-between text-sm">
         <span className="font-medium">
           {label}
-          {hint ? <> <InfoHint text={hint} label={`About ${label}`} /></> : null}
         </span>
         {formatted.length > 0 ? (
           <span className="tabular-nums text-muted-foreground">
