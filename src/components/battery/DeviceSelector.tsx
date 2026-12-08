@@ -60,6 +60,7 @@ export function DeviceSelector({
         ) : null}
       </div>
 
+      {devices.length === 0 && (connected || savedDeviceId || connection?.reconnecting) ? null : (
       <div className="grid min-h-0 flex-1 gap-1.5 overflow-y-auto rounded-md border border-border p-2">
         {devices.length === 0 ? (
           <p className="px-2 py-1 text-sm text-muted-foreground">
@@ -100,6 +101,7 @@ export function DeviceSelector({
           })
         )}
       </div>
+      )}
     </div>
   );
 }
