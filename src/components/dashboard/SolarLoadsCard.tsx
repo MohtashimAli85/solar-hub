@@ -415,12 +415,12 @@ function LoadRowView({ item, menu, children }: { item: LoadItem; menu: ReactNode
           inert={!open}
         >
           <div className="min-h-0 overflow-hidden">
-            <div className="space-y-2.5 pt-2.5 @lg:pl-[calc(10rem+1rem)]">
+            <div className="space-y-2.5 pt-2.5 @3xl:pl-[calc(15rem+2rem)]">
               {item.meter ? <MeterBar meter={item.meter} /> : null}
               {item.lights ? <ElementLights {...item.lights} /> : null}
               {children}
               {item.decidedBy ? (
-                <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   <Sparkles className="size-3" aria-hidden />
                   {item.decidedBy}
                 </p>
