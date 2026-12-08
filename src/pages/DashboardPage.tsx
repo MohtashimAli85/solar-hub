@@ -72,7 +72,7 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
       </div>
 
       {onItsOwn ? null : (
-        <div className="grid gap-4 xl:grid-cols-2 xl:[&>:only-child]:col-span-2">
+        <div className="grid gap-4 xl:grid-cols-2 xl:items-start xl:[&>:only-child]:col-span-2">
           <SunCurveCard
             forecast={automation.insights?.weather?.today_pv}
             measured={automation.insights?.weather?.today_measured}

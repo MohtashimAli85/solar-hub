@@ -351,7 +351,7 @@ function useRowOpen(kind: string): [boolean, () => void] {
   return [open, toggle];
 }
 
-const ROW_GRID = "grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-1.5 sm:grid-cols-[10rem_5rem_minmax(0,1fr)_12rem]";
+const ROW_GRID = "grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-1.5 @lg:grid-cols-[10rem_5rem_minmax(0,1fr)_auto_auto] @lg:items-start @lg:gap-x-4";
 
 function LoadRowView({ item, menu, children }: { item: LoadItem; menu: ReactNode; children?: ReactNode }) {
   const Icon = item.icon;
@@ -361,7 +361,7 @@ function LoadRowView({ item, menu, children }: { item: LoadItem; menu: ReactNode
   return (
     <li className="py-2.5">
       <div className={cn(ROW_GRID, expandable && "cursor-pointer")} onClick={expandable ? toggle : undefined}>
-        <div className="flex min-w-0 items-center gap-2 sm:min-h-8">
+        <div className="flex min-w-0 items-center gap-2 @lg:min-h-8">
           <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
           <span className="text-sm font-semibold">{item.name}</span>
           {expandable ? (
@@ -379,20 +379,31 @@ function LoadRowView({ item, menu, children }: { item: LoadItem; menu: ReactNode
             </button>
           ) : null}
         </div>
-        <Badge variant={item.badge.variant} className="justify-center justify-self-end sm:w-20 sm:justify-self-start">
+        <Badge variant={item.badge.variant} className="justify-center justify-self-end @lg:mt-1.5 @lg:w-20 @lg:justify-self-start">
           {item.badge.label}
         </Badge>
-        <div className="col-span-2 min-w-0 space-y-1 sm:col-span-1 sm:min-h-8">
-          <p className="break-words text-sm">{item.line}</p>
-          {item.status ? <p className="break-words text-xs text-muted-foreground">{item.status}</p> : null}
+        <div className="justify-self-end @lg:col-start-5 @lg:row-start-1" onClick={(event) => event.stopPropagation()}>
+          {menu}
         </div>
-        <div className="col-span-2 flex items-center justify-end gap-1.5 sm:col-span-1" onClick={(event) => event.stopPropagation()}>
+        <div className="col-span-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 @lg:contents">
+          <div className="min-w-0 flex-1 basis-40 space-y-1 @lg:col-span-5 @lg:row-start-2 @3xl:col-span-1 @3xl:col-start-3 @3xl:row-start-1 @3xl:min-h-8">
+            <p className="break-words text-sm">{item.line}</p>
+            {item.status ? <p className="break-words text-xs text-muted-foreground">{item.status}</p> : null}
+          </div>
           {item.primary && Action ? (
-            <Button size="sm" variant="outline" className="sm:flex-1" onClick={item.primary.run} disabled={item.primary.busy}>
+            <Button
+              size="sm"
+              variant="outline"
+              className="ml-auto @lg:col-start-4 @lg:row-start-1"
+              onClick={(event) => {
+                event.stopPropagation();
+                item.primary?.run();
+              }}
+              disabled={item.primary.busy}
+            >
               <Action className={item.primary.busy ? "animate-spin motion-reduce:animate-none" : undefined} /> {item.primary.label}
             </Button>
           ) : null}
-          {menu}
         </div>
       </div>
       {expandable ? (
@@ -404,7 +415,7 @@ function LoadRowView({ item, menu, children }: { item: LoadItem; menu: ReactNode
           inert={!open}
         >
           <div className="min-h-0 overflow-hidden">
-            <div className="space-y-2.5 pt-2.5 sm:pl-[calc(10rem+1rem)]">
+            <div className="space-y-2.5 pt-2.5 @lg:pl-[calc(10rem+1rem)]">
               {item.meter ? <MeterBar meter={item.meter} /> : null}
               {item.lights ? <ElementLights {...item.lights} /> : null}
               {children}
@@ -567,11 +578,11 @@ function OtherLoadsRow({
   return (
     <li className="py-2.5">
       <div className={ROW_GRID}>
-        <div className="flex min-w-0 items-center gap-2 sm:min-h-8">
+        <div className="flex min-w-0 items-center gap-2 @lg:min-h-8">
           <Plug className="size-4 shrink-0 text-muted-foreground" aria-hidden />
           <span className="text-sm font-semibold">Something else</span>
         </div>
-        <div className="col-span-2 min-w-0 space-y-1.5 sm:col-span-3 sm:col-start-2">
+        <div className="col-span-3 min-w-0 space-y-1.5 @lg:col-span-4 @lg:col-start-2">
           <p className="break-words text-sm">{line}</p>
           <p className="text-xs text-muted-foreground">
             {error ?? "Tell the app what's on. It measures the size from the jump and knows it next time."}
@@ -583,7 +594,7 @@ function OtherLoadsRow({
               placeholder={guess ? `${guess}?` : "What is it? e.g. kettle"}
               aria-label="What is the load that's on now?"
               maxLength={40}
-              className="sm:w-48"
+              className="@lg:w-48"
             />
             <Button type="submit" size="sm" variant="outline" disabled={pending || !(name || guess).trim()}>
               <Check /> Save
@@ -800,7 +811,7 @@ export function SolarLoadsCard({
         </p>
       ) : (
         <>
-          <ul className="divide-y divide-border border-y border-border">
+          <ul className="@container divide-y divide-border border-y border-border">
             {items.map((item) => (
               <Fragment key={item.kind}>
                 <LoadRowView
