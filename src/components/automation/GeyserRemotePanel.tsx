@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { getGeyserRemote, pressGeyserButton, toggleGeyserElement } from "@/lib/tauri";
 import type { GeyserButton } from "@/lib/types";
 
@@ -19,7 +20,7 @@ const TEMP_BUTTONS: { name: GeyserButton; label: string }[] = [
 const REMOTE_KEY = ["geyser", "remote"] as const;
 const STATUS_KEY = ["automation", "status"] as const;
 
-export function GeyserRemotePanel({ disabled = false }: { disabled?: boolean }) {
+export function GeyserRemotePanel({ disabled = false, className }: { disabled?: boolean; className?: string }) {
   const queryClient = useQueryClient();
   const [checking, setChecking] = useState(false);
   const remote = useQuery({
@@ -45,7 +46,7 @@ export function GeyserRemotePanel({ disabled = false }: { disabled?: boolean }) 
     );
   }
   return (
-    <div className="space-y-3 rounded-lg border border-border p-3">
+    <div className={cn("space-y-3 rounded-lg border border-border p-3", className)}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-medium">
           {remote.isLoading

@@ -751,8 +751,8 @@ export function SolarLoadsCard({
                   }
                 />
                 {item.kind === "geyser" && canSwitch ? (
-                  <li className="pb-2.5">
-                    <GeyserRemotePanel />
+                  <li className="py-2.5">
+                    <GeyserRemotePanel className="space-y-2 p-2.5" />
                   </li>
                 ) : null}
                 {item.kind === "geyser" && heatTimeOpen ? (
