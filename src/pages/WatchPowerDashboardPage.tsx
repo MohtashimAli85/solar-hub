@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { BillCard } from "@/components/dashboard/BillCard";
 import { spareNowText } from "@/components/dashboard/spareSun";
+import { WatchPowerLoadsCard } from "@/components/dashboard/WatchPowerLoadsCard";
 import { SunCurveCard } from "@/components/dashboard/SunCurveCard";
 import { UnitsCard } from "@/components/dashboard/UnitsCard";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -305,6 +306,7 @@ function PanelSizeForm({ sn, current, onDone }: { sn: string; current: number | 
               id="panel-watts"
               type="number"
               inputMode="numeric"
+              autoComplete="off"
               min={1}
               max={100000}
               placeholder="5500"
@@ -430,16 +432,15 @@ function SunLoadsSkeleton() {
   );
 }
 
-function SunLoadsCard({ sn, onOpenDevices }: { sn: string; onOpenDevices: () => void }) {
-  const query = useWatchpowerSunLoads(sn);
-  const data = query.data;
-  if (!data) return query.isLoading ? <SunLoadsSkeleton /> : null;
-  const now = data.sun_hours[0];
-  if (!now) return null;
+function AppliancesOnSunCard({ sn }: { sn: string }) {
+  const data = useWatchpowerSunLoads(sn).data;
+  const now = data?.sun_hours[0];
+  if (!data || !now) return null;
 
   const appliances = data.appliances.flatMap((device) =>
     device.enabled && device.spec.kind === "appliance" ? [{ name: device.name, watts: device.spec.watts }] : [],
   );
+  if (appliances.length === 0) return null;
   const spare = (hour: (typeof data.sun_hours)[number]) => Math.max(0, hour.sun_w - hour.house_w - hour.loads_w);
   const free = spare(now);
   const headline = spareNowText(
@@ -450,40 +451,31 @@ function SunLoadsCard({ sn, onOpenDevices }: { sn: string; onOpenDevices: () => 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>What can run on the sun</CardTitle>
+        <CardTitle>Other appliances on the sun</CardTitle>
         <CardDescription>
           {headline} · from the forecast, minus what the house usually takes
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
-        {appliances.length === 0 ? (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-muted-foreground">Add your appliances to see which ones fit the spare sun.</p>
-            <Button variant="outline" size="sm" onClick={onOpenDevices}>
-              Add appliances
-            </Button>
-          </div>
-        ) : (
-          <ul className="divide-y divide-border">
-            {appliances
-              .sort((a, b) => b.watts - a.watts)
-              .map(({ name, watts }) => {
-                const fits = watts <= free;
-                const until = data.sun_hours.find((hour) => spare(hour) < watts);
-                return (
-                  <li key={name} className="flex items-center justify-between gap-3 py-2 text-sm">
-                    <span className="min-w-0">
-                      <span className="font-medium">{name}</span>{" "}
-                      <span className="tabular-nums text-muted-foreground">{fmtNumber(watts, 0)} W</span>
-                    </span>
-                    <span className="shrink-0 text-muted-foreground">
-                      {fits ? (until ? `fits until about ${hourClock(until.at)}` : "fits until sunset") : "not enough sun now"}
-                    </span>
-                  </li>
-                );
-              })}
-          </ul>
-        )}
+        <ul className="divide-y divide-border">
+          {appliances
+            .sort((a, b) => b.watts - a.watts)
+            .map(({ name, watts }) => {
+              const fits = watts <= free;
+              const until = data.sun_hours.find((hour) => spare(hour) < watts);
+              return (
+                <li key={name} className="flex items-center justify-between gap-3 py-2 text-sm">
+                  <span className="min-w-0">
+                    <span className="font-medium">{name}</span>{" "}
+                    <span className="tabular-nums text-muted-foreground">{fmtNumber(watts, 0)} W</span>
+                  </span>
+                  <span className="shrink-0 text-muted-foreground">
+                    {fits ? (until ? `fits until about ${hourClock(until.at)}` : "fits until sunset") : "not enough sun now"}
+                  </span>
+                </li>
+              );
+            })}
+        </ul>
       </CardContent>
     </Card>
   );
@@ -572,7 +564,8 @@ export function WatchPowerDashboardPage({
         <>
           <LiveCard reading={reading} />
           <SunSection sn={sn} onOpenSettings={onOpenSettings} />
-          <SunLoadsCard sn={sn} onOpenDevices={onOpenDevices} />
+          <WatchPowerLoadsCard sn={sn} onOpenDevices={onOpenDevices} />
+          <AppliancesOnSunCard sn={sn} />
           <div className="grid items-start gap-4 lg:grid-cols-2">
             <ModeCard reading={reading} />
             <EnergyCard reading={reading} />

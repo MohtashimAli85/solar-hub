@@ -32,7 +32,7 @@ import { spareNowText, type LoadLine } from "./spareSun";
 
 type BadgeVariant = "secondary" | "info" | "success" | "warning";
 
-interface BadgeSpec {
+export interface BadgeSpec {
   label: string;
   variant: BadgeVariant;
 }
@@ -178,7 +178,7 @@ interface Primary {
   busy?: boolean;
 }
 
-interface LoadItem {
+export interface LoadItem {
   kind: LoadKind;
   icon: LucideIcon;
   name: string;
@@ -357,7 +357,7 @@ function useRowOpen(kind: string): [boolean, () => void] {
 
 const ROW_GRID = "grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-1.5 @lg:grid-cols-[10rem_5rem_minmax(0,1fr)_auto_auto] @lg:items-start @lg:gap-x-4";
 
-function LoadRowView({ item, menu, children, below }: { item: LoadItem; menu: ReactNode; children?: ReactNode; below?: ReactNode }) {
+export function LoadRowView({ item, menu, children, below }: { item: LoadItem; menu: ReactNode; children?: ReactNode; below?: ReactNode }) {
   const Icon = item.icon;
   const Action = item.primary?.icon;
   const expandable = Boolean(item.meter || item.lights || item.decidedBy || children);

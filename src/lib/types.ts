@@ -890,9 +890,29 @@ export interface ApplianceList {
   devices: HouseholdDevice[];
 }
 
+export interface WatchLoad {
+  kind: LoadKind;
+  watts: number;
+  minutes: number;
+  enabled: boolean;
+}
+
+export type WatchLoadPhase = "ready" | "waiting" | "done" | "skipped" | "no_sun";
+
+export type WatchLoadMark = "done" | "skipped";
+
+export interface WatchLoadAdvice extends WatchLoad {
+  phase: WatchLoadPhase;
+  spare_w: number | null;
+  from: LocalDateTime | null;
+  until: LocalDateTime | null;
+  note: string;
+}
+
 export interface WatchPowerSunLoads {
   sun_hours: SunHour[];
   appliances: HouseholdDevice[];
+  loads: WatchLoadAdvice[];
 }
 
 export interface SolarOutlook {

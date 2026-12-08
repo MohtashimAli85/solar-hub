@@ -41,6 +41,9 @@ import type {
   SolarOutlook,
   WatchPowerAccount,
   WatchPowerSunLoads,
+  WatchLoad,
+  WatchLoadMark,
+  LoadKind,
   WatchPowerDevice,
   WatchPowerReading,
 } from "./types";
@@ -137,6 +140,15 @@ export const getWatchpowerOutlook = (sn: string, refresh = false) =>
   invoke<SolarOutlook>("get_watchpower_outlook", { sn, refresh });
 
 export const getWatchpowerSunLoads = (sn: string) => invoke<WatchPowerSunLoads>("get_watchpower_sun_loads", { sn });
+
+export const getWatchpowerLoads = (sn: string) => invoke<WatchLoad[]>("get_watchpower_loads", { sn });
+
+export const saveWatchpowerLoad = (sn: string, load: WatchLoad) => invoke<WatchLoad[]>("save_watchpower_load", { sn, load });
+
+export const removeWatchpowerLoad = (sn: string, kind: LoadKind) => invoke<WatchLoad[]>("remove_watchpower_load", { sn, kind });
+
+export const markWatchpowerLoad = (sn: string, kind: LoadKind, mark: WatchLoadMark | null) =>
+  invoke<void>("mark_watchpower_load", { sn, kind, mark });
 
 export const getWatchpowerAppliances = () => invoke<ApplianceList>("get_watchpower_appliances");
 
