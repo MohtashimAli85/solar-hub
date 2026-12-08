@@ -4,6 +4,7 @@ import { PairScreen } from "@/components/remote/PairScreen";
 import { PhoneAccessCard } from "@/components/settings/PhoneAccessCard";
 import { PhoneAlertsCard, phoneAlertsAvailable } from "@/components/settings/PhoneAlertsCard";
 import { PhoneLinkCard } from "@/components/settings/PhoneLinkCard";
+import { SetupChecklist } from "@/components/settings/SetupChecklist";
 import { TourCard } from "@/components/settings/TourCard";
 import { RemindersCard } from "@/components/settings/RemindersCard";
 import { AiAutomationBadge, AiProvidersForm } from "@/components/ai/AiProvidersForm";
@@ -84,6 +85,8 @@ export function SettingsPage() {
           {watchpowerOnly ? "Your inverter login and location." : "Inverter logins, location, AI providers and phone access."}
         </p>
       </div>
+
+      <SetupChecklist />
 
       <section className="space-y-4">
         <SectionTitle eyebrow="Inverter" title="Where Solar Hub reads your system" />

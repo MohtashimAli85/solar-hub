@@ -1,8 +1,6 @@
 import { DecisionTimeline } from "@/components/automation/DecisionTimeline";
 import { AutomationSummaryCard } from "@/components/dashboard/AutomationSummaryCard";
 import { CommandHero } from "@/components/dashboard/CommandHero";
-import { NeedsYouCard } from "@/components/dashboard/NeedsYouCard";
-import { SetupChecklist } from "@/components/dashboard/SetupChecklist";
 import { BillCard } from "@/components/dashboard/BillCard";
 import { UnitsCard } from "@/components/dashboard/UnitsCard";
 import { SolarLoadsCard } from "@/components/dashboard/SolarLoadsCard";
@@ -41,16 +39,6 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
         <h1 className="text-xl font-bold tracking-tight sm:text-2xl">Dashboard</h1>
         <p className="text-sm text-muted-foreground">Where your power is coming from and going, and what the automation is doing.</p>
       </div>
-
-      <NeedsYouCard
-        automation={automation}
-        battery={battery}
-        inverterLoading={inverter.isLoading}
-        inverterOnline={inverter.snapshot != null}
-        onItsOwn={onItsOwn}
-      />
-
-      <SetupChecklist automation={automation} batterySource={battery.setup?.source ?? null} onItsOwn={onItsOwn} />
 
       <CommandHero
         feed={battery}

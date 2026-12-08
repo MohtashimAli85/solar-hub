@@ -19,7 +19,6 @@ export const TOUR_STEPS: TourStep[] = [
     selector: '[data-tour="search"]',
     text: () => (narrow() ? "Find any setting here. Tap the magnifier." : `Find any setting here. Press ${SEARCH_KEYS}.`),
   },
-  { id: "needs", selector: '[data-tour="needs"]', text: () => "Anything waiting for you shows here." },
   { id: "loads", selector: '[data-tour="loads"]', text: () => "Switch the geyser and other loads here." },
   { id: "info", selector: '[data-tour="info"]', text: () => "Tap ⓘ to see what a word means." },
   {
@@ -64,7 +63,7 @@ export function findTourElement(selector: string): HTMLElement | null {
 }
 
 export function tourReady(): boolean {
-  if (!findTourElement('[data-tour="needs"]')) return false;
+  if (!findTourElement('[data-tour="top"]')) return false;
   return !document.querySelector("[data-tour][aria-busy='true']");
 }
 

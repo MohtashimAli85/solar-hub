@@ -6,13 +6,14 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { useAppSettings } from "@/hooks/useAppSettings";
 import { useAutomation } from "@/hooks/useAutomation";
+import { useBattery } from "@/hooks/useBattery";
 import { useCanEdit } from "@/hooks/useCanEdit";
 import { useEnergyUnits } from "@/hooks/useEnergyUnits";
 import { useGoTo } from "@/hooks/useGoTo";
+import { useLink } from "@/hooks/useLink";
 import { useSetupChecklistHidden } from "@/hooks/useSetupChecklistHidden";
 import { useSources } from "@/hooks/useSources";
 import { isDesktop } from "@/lib/transport";
-import type { BatterySource } from "@/lib/types";
 
 interface Step {
   key: string;
@@ -23,29 +24,16 @@ interface Step {
   optional?: boolean;
 }
 
-export function SetupChecklist({
-  automation,
-  batterySource,
-  onItsOwn,
-}: {
-  automation: ReturnType<typeof useAutomation>;
-  batterySource: BatterySource | null;
-  onItsOwn: boolean;
-}) {
+export function SetupChecklist() {
   const canEdit = useCanEdit();
   if (!canEdit) return null;
-  return <Checklist automation={automation} batterySource={batterySource} onItsOwn={onItsOwn} />;
+  return <Checklist />;
 }
 
-function Checklist({
-  automation,
-  batterySource,
-  onItsOwn,
-}: {
-  automation: ReturnType<typeof useAutomation>;
-  batterySource: BatterySource | null;
-  onItsOwn: boolean;
-}) {
+function Checklist() {
+  const onItsOwn = useLink().mode === "local";
+  const automation = useAutomation({ enabled: !onItsOwn });
+  const batterySource = useBattery().setup?.source ?? null;
   const goTo = useGoTo();
   const { hidden, hide } = useSetupChecklistHidden();
   const sources = useSources();
