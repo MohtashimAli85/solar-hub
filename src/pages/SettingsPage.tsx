@@ -8,8 +8,8 @@ import { SetupChecklist } from "@/components/settings/SetupChecklist";
 import { TourCard } from "@/components/settings/TourCard";
 import { RemindersCard } from "@/components/settings/RemindersCard";
 import { AiAutomationBadge, AiProvidersForm } from "@/components/ai/AiProvidersForm";
-import { MeterSettingsSection } from "@/components/settings/MeterSettings";
-import { SettingsCard } from "@/components/settings/SettingsCard";
+import { ThisInverterSection, useHomeInverterName } from "@/components/settings/InverterSettings";
+import { SettingsCard, SettingsGroup } from "@/components/settings/SettingsCard";
 import { LocationForm, NodePathForm, SolarOfThingsForm } from "@/components/settings/SettingsForms";
 import { WatchPowerAccountCard } from "@/components/settings/WatchPowerAccountCard";
 import { SolarAccountRemove } from "@/components/settings/SolarAccountRemove";
@@ -26,6 +26,7 @@ export function SettingsPage() {
   const [pairing, setPairing] = useState(false);
   const onItsOwn = useLink().mode === "local";
   const computer = useComputerName();
+  const homeName = useHomeInverterName();
   const sources = useSources();
   const solarSource = sources.data?.find((source) => source.kind === "solar_of_things");
   const watchpowerSource = sources.data?.find((source) => source.kind === "watchpower");
@@ -78,118 +79,128 @@ export function SettingsPage() {
   );
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-10">
       <div>
         <h1 className="text-xl font-bold tracking-tight sm:text-2xl">Settings</h1>
         <p className="text-sm text-muted-foreground sm:text-base">
-          {watchpowerOnly ? "Your inverter login and location." : "Inverter logins, location, AI providers and phone access."}
+          Settings for the inverter you picked, then for the whole app.
         </p>
       </div>
 
       <SetupChecklist />
 
-      <section className="space-y-4">
-        <SectionTitle eyebrow="Inverter" title="Where Solar Hub reads your system" />
-        {watchpowerOnly ? (
-          <>
-            <GoToAnchor id="settings.watchpower">
-              <WatchPowerAccountCard />
-            </GoToAnchor>
-            {solarCard}
-          </>
-        ) : (
-          <>
-            {solarCard}
-            <GoToAnchor id="settings.watchpower">
-              <WatchPowerAccountCard />
-            </GoToAnchor>
-          </>
-        )}
-      </section>
+      <ThisInverterSection />
 
-      <section className="space-y-4">
-        <SectionTitle eyebrow="Site" title="Where the panels are" />
-        <SettingsCard
-          anchor="settings.location"
-          title="Location"
-          description="Used for sunrise, sunset and the weather forecast behind the sun curve."
-        >
-          <LocationForm showTimeZone={!watchpowerOnly} />
-        </SettingsCard>
-      </section>
-
-      {solarSource?.configured === false ? null : (
+      <SettingsGroup
+        eyebrow="All inverters"
+        title="Whole app"
+        description="Logins, location, AI, reminders and phone access. These stay the same whichever inverter you pick."
+      >
         <section className="space-y-4">
-          <SectionTitle eyebrow="Battery" title="Where the battery data comes from" />
-          <SettingsCard anchor="settings.battery" title="Battery" description="Where Solar Hub gets the battery's charge, voltage and current.">
-            <BatterySourceForm />
+          <SectionTitle eyebrow="Logins" title="Where Solar Hub reads your systems" />
+          {watchpowerOnly ? (
+            <>
+              <GoToAnchor id="settings.watchpower">
+                <WatchPowerAccountCard />
+              </GoToAnchor>
+              {solarCard}
+            </>
+          ) : (
+            <>
+              {solarCard}
+              <GoToAnchor id="settings.watchpower">
+                <WatchPowerAccountCard />
+              </GoToAnchor>
+            </>
+          )}
+        </section>
+
+        <section className="space-y-4">
+          <SectionTitle eyebrow="Site" title="Where the panels are" />
+          <SettingsCard
+            anchor="settings.location"
+            title="Location"
+            description="Used for sunrise, sunset and the weather forecast behind the sun curve."
+          >
+            <LocationForm showTimeZone={!watchpowerOnly} />
           </SettingsCard>
         </section>
-      )}
 
-      <MeterSettingsSection />
-
-      {onItsOwn ? (
-        <section className="space-y-4">
-          <SectionTitle eyebrow="App" title="Your computer" />
-          {computerCard}
-          <TourCard />
-        </section>
-      ) : null}
-
-      {watchpowerOnly || onItsOwn ? null : (
-        <>
+        {solarSource?.configured === false ? null : (
           <section className="space-y-4">
-            <SectionTitle eyebrow="Automation" title="What the automation plans with" />
+            <SectionTitle eyebrow="Battery" title="Where the battery data comes from" />
             <SettingsCard
-              anchor="settings.ai"
-              title="AI providers"
-              description="The automation asks an AI to check its plans. Keys are kept in the computer's password store."
+              anchor="settings.battery"
+              title={`Battery for ${homeName}`}
+              description={`Where Solar Hub gets the battery's charge, voltage and current. It belongs to ${homeName}, not to WatchPower inverters.`}
             >
-              <div className="space-y-5">
-                <AiAutomationBadge />
-                <AiProvidersForm />
-              </div>
+              <BatterySourceForm />
             </SettingsCard>
-            {isDesktop ? (
-              <SettingsCard anchor="settings.node" title="Node.js" description="The AI runs on Node.js.">
-                <NodePathForm />
-              </SettingsCard>
-            ) : null}
           </section>
+        )}
 
+        {onItsOwn ? (
           <section className="space-y-4">
-            <SectionTitle eyebrow="App" title="Reminders and phone" />
-            <GoToAnchor id="settings.reminders">
-              <RemindersCard />
-            </GoToAnchor>
+            <SectionTitle eyebrow="App" title="Your computer" />
+            {computerCard}
             <TourCard />
-            {isDesktop ? (
-              <GoToAnchor id="settings.phone-access">
-                <PhoneAccessCard />
-              </GoToAnchor>
-            ) : null}
-            {isAndroidApp ? (
-              <GoToAnchor id="settings.computer">
-                <PhoneLinkCard />
-              </GoToAnchor>
-            ) : null}
           </section>
-        </>
-      )}
-      {watchpowerOnly && isAndroidApp && !onItsOwn ? (
-        <GoToAnchor id="settings.computer">
-          <PhoneLinkCard />
-        </GoToAnchor>
-      ) : null}
-      {phoneAlertsAvailable ? (
-        <section className="space-y-4">
-          <SectionTitle eyebrow="Phone" title="Alerts on this phone" />
-          <GoToAnchor id="settings.phone-alerts">
-            <PhoneAlertsCard />
+        ) : null}
+
+        {watchpowerOnly || onItsOwn ? null : (
+          <>
+            <section className="space-y-4">
+              <SectionTitle eyebrow="Automation" title={`What the automation of ${homeName} plans with`} />
+              <SettingsCard
+                anchor="settings.ai"
+                title="AI providers"
+                description={`The automation of ${homeName} asks an AI to check its plans. WatchPower inverters don't use it. Keys are kept in the computer's password store.`}
+              >
+                <div className="space-y-5">
+                  <AiAutomationBadge />
+                  <AiProvidersForm />
+                </div>
+              </SettingsCard>
+              {isDesktop ? (
+                <SettingsCard anchor="settings.node" title="Node.js" description="The AI runs on Node.js.">
+                  <NodePathForm />
+                </SettingsCard>
+              ) : null}
+            </section>
+
+            <section className="space-y-4">
+              <SectionTitle eyebrow="App" title="Reminders and phone" />
+              <GoToAnchor id="settings.reminders">
+                <RemindersCard />
+              </GoToAnchor>
+              <TourCard />
+              {isDesktop ? (
+                <GoToAnchor id="settings.phone-access">
+                  <PhoneAccessCard />
+                </GoToAnchor>
+              ) : null}
+              {isAndroidApp ? (
+                <GoToAnchor id="settings.computer">
+                  <PhoneLinkCard />
+                </GoToAnchor>
+              ) : null}
+            </section>
+          </>
+        )}
+        {watchpowerOnly && isAndroidApp && !onItsOwn ? (
+          <GoToAnchor id="settings.computer">
+            <PhoneLinkCard />
           </GoToAnchor>
-        </section>
-      ) : null}
+        ) : null}
+        {phoneAlertsAvailable ? (
+          <section className="space-y-4">
+            <SectionTitle eyebrow="Phone" title="Alerts on this phone" />
+            <GoToAnchor id="settings.phone-alerts">
+              <PhoneAlertsCard />
+            </GoToAnchor>
+          </section>
+        ) : null}
+      </SettingsGroup>
     </div>
   );
 }

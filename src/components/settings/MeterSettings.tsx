@@ -1,6 +1,5 @@
 import { CircleCheck, TriangleAlert } from "lucide-react";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
-import { SectionTitle } from "@/components/automation/shared";
 import { SettingsCard } from "@/components/settings/SettingsCard";
 import { FormFooter } from "@/components/settings/SettingsForms";
 import { InfoHint } from "@/components/shared/InfoHint";
@@ -455,23 +454,20 @@ function MeterSettings({ sn }: { sn?: string }) {
   );
 }
 
-export function MeterSettingsSection() {
+export function MeterSettingsCard() {
   const active = useActiveDevice();
   const canEdit = useCanEdit();
   const focusCount = () => {
     if (canEdit) document.getElementById(METER_COUNT_ID)?.focus({ preventScroll: true });
   };
   return (
-    <section className="space-y-4">
-      <SectionTitle eyebrow="Bill" title="How your units are counted" />
-      <SettingsCard
-        anchor="settings.meters"
-        onReveal={focusCount}
-        title="Electricity meters"
-        description="How many meters you have, the day they are read, and when to be warned."
-      >
-        <MeterSettings sn={active.source === "watchpower" ? active.id : undefined} />
-      </SettingsCard>
-    </section>
+    <SettingsCard
+      anchor="settings.meters"
+      onReveal={focusCount}
+      title="Electricity meters"
+      description="How many meters you have, the day they are read, and when to be warned."
+    >
+      <MeterSettings sn={active.source === "watchpower" ? active.id : undefined} />
+    </SettingsCard>
   );
 }

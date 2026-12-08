@@ -65,7 +65,7 @@ export const DESTINATIONS: Destination[] = [
   {
     id: "settings",
     title: "Settings",
-    hint: "Logins, location, AI and phone",
+    hint: "This inverter's meters and panels, then logins, location, AI and phone",
     keywords: ["preferences", "options", "setup", "account"],
     tab: "settings",
   },
@@ -80,7 +80,7 @@ export const DESTINATIONS: Destination[] = [
   {
     id: "settings.watchpower",
     title: "WatchPower login",
-    hint: "The login for a WatchPower inverter",
+    hint: "The login for your WatchPower inverters",
     keywords: ["account", "password", "sign in", "username", "cloud", "inverter login"],
     tab: "settings",
     section: "settings.watchpower",
@@ -94,9 +94,17 @@ export const DESTINATIONS: Destination[] = [
     section: "settings.location",
   },
   {
+    id: "settings.panel-size",
+    title: "Panel size",
+    hint: "The selected inverter's total solar panel size",
+    keywords: ["panels", "solar size", "watts", "pv", "array", "sun"],
+    tab: "settings",
+    section: "settings.panel-size",
+  },
+  {
     id: "settings.battery",
     title: "Battery source",
-    hint: "Where the battery's numbers come from",
+    hint: "Where the Solar of Things inverter's battery numbers come from",
     keywords: ["bluetooth", "bms", "ble", "connect battery", "voltage", "current", "scan"],
     tab: "settings",
     section: "settings.battery",
@@ -104,7 +112,7 @@ export const DESTINATIONS: Destination[] = [
   {
     id: "settings.meters",
     title: "Electricity meters",
-    hint: "How many meters, the reading day and the units alert",
+    hint: "For the selected inverter: how many meters, the reading day and the units alert",
     keywords: ["meter", "bill", "units", "reading", "alert", "wapda", "second meter", "standby", "inverter draw"],
     tab: "settings",
     section: "settings.meters",
@@ -112,7 +120,7 @@ export const DESTINATIONS: Destination[] = [
   {
     id: "settings.ai",
     title: "AI providers",
-    hint: "The AI the automation asks to check its plans",
+    hint: "The AI the Solar of Things automation asks to check its plans",
     keywords: ["key", "openai", "claude", "gemini", "model", "api", "assistant", "smart"],
     tab: "settings",
     section: "settings.ai",
