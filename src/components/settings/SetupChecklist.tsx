@@ -118,7 +118,7 @@ function Checklist() {
       </CardHeader>
       <CardContent className="space-y-3">
         <Progress value={(finished / required.length) * 100} aria-label="Setup progress" />
-        <ul className="divide-y divide-border border-y border-border">
+        <ul className="divide-y divide-border border-t border-border">
           {steps.map((step) => (
             <li key={step.key} className="flex items-center justify-between gap-3 py-2.5">
               <p className={`flex min-w-0 items-start gap-2.5 text-sm ${step.done ? "text-muted-foreground" : "font-medium"}`}>
@@ -133,14 +133,16 @@ function Checklist() {
                   {step.optional ? <span className="text-muted-foreground"> (optional)</span> : null}
                 </span>
               </p>
-              <Button
-                size="sm"
-                variant={step.done ? "ghost" : "outline"}
-                className="shrink-0"
-                onClick={() => void goTo({ tab: step.tab, section: step.section })}
-              >
-                Go
-              </Button>
+              {step.done ? null : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="shrink-0"
+                  onClick={() => void goTo({ tab: step.tab, section: step.section })}
+                >
+                  Go
+                </Button>
+              )}
             </li>
           ))}
         </ul>
