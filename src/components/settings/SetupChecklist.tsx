@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { useAppSettings } from "@/hooks/useAppSettings";
+import { useActiveDevice } from "@/hooks/useActiveDevice";
 import { useAutomation } from "@/hooks/useAutomation";
 import { useBattery } from "@/hooks/useBattery";
 import { useCanEdit } from "@/hooks/useCanEdit";
@@ -12,7 +13,7 @@ import { useEnergyUnits } from "@/hooks/useEnergyUnits";
 import { useGoTo } from "@/hooks/useGoTo";
 import { useLink } from "@/hooks/useLink";
 import { useSetupChecklistHidden } from "@/hooks/useSetupChecklistHidden";
-import { useSources } from "@/hooks/useSources";
+import { useSources, useWatchpowerOutlook } from "@/hooks/useSources";
 import { isDesktop } from "@/lib/transport";
 
 interface Step {
@@ -26,15 +27,50 @@ interface Step {
 
 export function SetupChecklist() {
   const canEdit = useCanEdit();
+  const active = useActiveDevice();
   if (!canEdit) return null;
+  if (active.source === "watchpower") return <WatchpowerChecklist key={active.id} sn={active.id} />;
   return <Checklist />;
+}
+
+function WatchpowerChecklist({ sn }: { sn: string }) {
+  const { hidden, hide } = useSetupChecklistHidden(sn);
+  const appSettings = useAppSettings().settings.data;
+  const energy = useEnergyUnits(sn).summary;
+  const outlook = useWatchpowerOutlook(sn).data;
+  if (hidden || !appSettings || !energy || !outlook) return null;
+
+  const steps: Step[] = [
+    {
+      key: "panels",
+      label: "Enter the size of the solar panels",
+      done: outlook.panel_watts != null,
+      tab: "settings",
+      section: "settings.panel-size",
+    },
+    {
+      key: "location",
+      label: "Set where the panels are",
+      done: appSettings.latitude != null && appSettings.longitude != null,
+      tab: "settings",
+      section: "settings.location",
+    },
+    {
+      key: "meters",
+      label: "Enter your meter readings",
+      done: energy.readings.length > 0,
+      tab: "settings",
+      section: "settings.meters",
+    },
+  ];
+
+  return <ChecklistCard steps={steps} onHide={hide} />;
 }
 
 function Checklist() {
   const onItsOwn = useLink().mode === "local";
   const automation = useAutomation({ enabled: !onItsOwn });
   const batterySource = useBattery().setup?.source ?? null;
-  const goTo = useGoTo();
   const { hidden, hide } = useSetupChecklistHidden();
   const sources = useSources();
   const appSettings = useAppSettings().settings.data;
@@ -99,6 +135,11 @@ function Checklist() {
     });
   }
 
+  return <ChecklistCard steps={steps} onHide={hide} />;
+}
+
+function ChecklistCard({ steps, onHide }: { steps: Step[]; onHide: () => void }) {
+  const goTo = useGoTo();
   const required = steps.filter((step) => !step.optional);
   const finished = required.filter((step) => step.done).length;
   if (finished === required.length) return null;
@@ -112,7 +153,7 @@ function Checklist() {
             {finished} of {required.length} done
           </Badge>
         </div>
-        <Button size="sm" variant="ghost" onClick={hide}>
+        <Button size="sm" variant="ghost" onClick={onHide}>
           Hide
         </Button>
       </CardHeader>
