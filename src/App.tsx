@@ -20,6 +20,9 @@ import { useSwipeNavigation } from "@/hooks/useSwipeNavigation";
 import { useTabHistory } from "@/hooks/useTabHistory";
 import { useWheelPull } from "@/hooks/useWheelPull";
 import { useSources } from "@/hooks/useSources";
+import { AppTour } from "@/components/layout/AppTour";
+import { goTo } from "@/lib/goto";
+import { replayTour } from "@/lib/tour";
 import { SearchPalette, type SearchView } from "@/components/layout/SearchPalette";
 import { PullIndicator } from "@/components/layout/PullIndicator";
 import { SwipeIndicator } from "@/components/layout/SwipeIndicator";
@@ -238,7 +241,9 @@ function Shell({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }
         theme={theme}
         onToggleTheme={toggleTheme}
         onRefresh={() => void refreshNow()}
+        onTour={() => void replayTour(goTo)}
       />
+      <AppTour enabled={gesturesOn && !needsSetup && !watchpower} onDashboard={page === "dashboard"} />
     </div>
   );
 }

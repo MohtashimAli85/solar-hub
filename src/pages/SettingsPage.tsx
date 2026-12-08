@@ -4,6 +4,7 @@ import { PairScreen } from "@/components/remote/PairScreen";
 import { PhoneAccessCard } from "@/components/settings/PhoneAccessCard";
 import { PhoneAlertsCard, phoneAlertsAvailable } from "@/components/settings/PhoneAlertsCard";
 import { PhoneLinkCard } from "@/components/settings/PhoneLinkCard";
+import { TourCard } from "@/components/settings/TourCard";
 import { RemindersCard } from "@/components/settings/RemindersCard";
 import { AiAutomationBadge, AiProvidersForm } from "@/components/ai/AiProvidersForm";
 import { MeterSettingsSection } from "@/components/settings/MeterSettings";
@@ -129,6 +130,7 @@ export function SettingsPage() {
         <section className="space-y-4">
           <SectionTitle eyebrow="App" title="Your computer" />
           {computerCard}
+          <TourCard />
         </section>
       ) : null}
 
@@ -158,6 +160,7 @@ export function SettingsPage() {
             <GoToAnchor id="settings.reminders">
               <RemindersCard />
             </GoToAnchor>
+            <TourCard />
             {isDesktop ? (
               <GoToAnchor id="settings.phone-access">
                 <PhoneAccessCard />

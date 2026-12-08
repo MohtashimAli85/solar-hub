@@ -1,4 +1,4 @@
-import { Keyboard, Moon, RefreshCw, Sun } from "lucide-react";
+import { Keyboard, Moon, RefreshCw, Route, Sun } from "lucide-react";
 import { useMemo } from "react";
 import { TABS, type Tab } from "@/components/layout/AppNav";
 import { Button } from "@/components/ui/button";
@@ -21,6 +21,7 @@ interface SearchPaletteProps {
   theme: Theme;
   onToggleTheme: () => void;
   onRefresh: () => void;
+  onTour: () => void;
 }
 
 function fits(destination: Destination, tabs: { id: Tab }[]) {
@@ -30,7 +31,7 @@ function fits(destination: Destination, tabs: { id: Tab }[]) {
   return true;
 }
 
-export function SearchPalette({ open, onOpenChange, view, onViewChange, tabs, theme, onToggleTheme, onRefresh }: SearchPaletteProps) {
+export function SearchPalette({ open, onOpenChange, view, onViewChange, tabs, theme, onToggleTheme, onRefresh, onTour }: SearchPaletteProps) {
   const destinations = useMemo(() => DESTINATIONS.filter((destination) => fits(destination, tabs)), [tabs]);
   const pages = destinations.filter(({ section }) => !section);
   const sections = destinations.filter(({ section }) => section);
@@ -102,6 +103,10 @@ export function SearchPalette({ open, onOpenChange, view, onViewChange, tabs, th
                 <CommandItem value="action-refresh" keywords={["Refresh everything", "reload", "update", "latest"]} onSelect={() => run(onRefresh)} className="gap-3 text-sm">
                   <RefreshCw />
                   Refresh everything
+                </CommandItem>
+                <CommandItem value="action-tour" keywords={["Show the tour", "help", "guide", "intro", "welcome", "where things are"]} onSelect={() => run(onTour)} className="gap-3 text-sm">
+                  <Route />
+                  Show the tour
                 </CommandItem>
                 <CommandItem
                   value="action-theme"
