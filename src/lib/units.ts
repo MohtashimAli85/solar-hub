@@ -1,6 +1,6 @@
 import { fmtNumber } from "@/lib/format";
 import { meterKwh } from "@/lib/meters";
-import type { EnergySummary, GridSplit, MeterNumber, MetersNow } from "@/lib/types";
+import type { BillPeriod, EnergySummary, GridSplit, MeterNumber, MetersNow } from "@/lib/types";
 
 export function fmtUnits(kwh: number): string {
   if (kwh >= 100) return fmtNumber(kwh, 0);
@@ -65,4 +65,20 @@ export function meterCheck(summary: EnergySummary): MeterCheck | null {
     suspect == null && hours >= 72 && Math.abs(meters.factor - 1) >= 0.03 && watts !== summary.standby_w ? watts : null;
 
   return { meters, forecastTotal, suspect, extraKwh, hours, suggestedWatts };
+}
+
+export interface LateStart {
+  empty: boolean;
+  preHours: number;
+}
+
+export function lateStart(period: BillPeriod, firstDataDate: string | null): LateStart | null {
+  if (!firstDataDate) return null;
+  const first = parseDay(firstDataDate);
+  const start = new Date(period.start);
+  const end = new Date(period.end);
+  if (first <= parseDay(period.start.slice(0, 10))) return null;
+  const covered = new Date(first.getFullYear(), first.getMonth(), first.getDate() + 1);
+  const until = Math.min(covered.getTime(), end.getTime());
+  return { empty: first >= parseDay(period.end.slice(0, 10)), preHours: Math.max(0, (until - start.getTime()) / 3_600_000) };
 }

@@ -20,7 +20,7 @@ import { fmtNumber, fmtTime } from "@/lib/format";
 import { METER_FILL, meterKwh, meterLabel } from "@/lib/meters";
 import type { BilledUnits, BillPeriod, DayUnits, EnergySummary, MeterAssignment, MeterBalance, MeterInfo, MeterNumber, MeterReading, MetersNow } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { dayMonth, fmtUnits, meterCheck, parseDay, unitsLabel, type MeterCheck } from "@/lib/units";
+import { dayMonth, fmtUnits, lateStart, meterCheck, parseDay, unitsLabel, type MeterCheck } from "@/lib/units";
 
 const SOLAR_FILL = "var(--viz-accent)";
 const BATTERY_FILL = "var(--viz-context-strong)";
@@ -284,6 +284,7 @@ function MeterReadings({
         <Field key={meter.id}>
           <FieldLabel htmlFor={`${id}-${group}-${meter.id}`}>{meterLabel(meters, meter.id)}</FieldLabel>
           <Input
+            autoComplete="off"
             id={`${id}-${group}-${meter.id}`}
             type="number"
             inputMode="decimal"
@@ -308,6 +309,7 @@ function MeterReadings({
                 <Field>
                   <FieldLabel htmlFor={`${id}-base-at`}>Date and time above the photo</FieldLabel>
                   <Input
+                    autoComplete="off"
                     id={`${id}-base-at`}
                     type="datetime-local"
                     value={draft.baseAt}
@@ -323,6 +325,7 @@ function MeterReadings({
                 <Field>
                   <FieldLabel htmlFor={`${id}-latest-at`}>{multi ? "When you read the meters" : "When you read the meter"}</FieldLabel>
                   <Input
+                    autoComplete="off"
                     id={`${id}-latest-at`}
                     type="datetime-local"
                     value={draft.at}
@@ -452,11 +455,11 @@ function AssignPast({
             <div className="grid gap-3 @xl/field-group:grid-cols-3">
               <Field>
                 <FieldLabel htmlFor={`${id}-from`}>From</FieldLabel>
-                <Input id={`${id}-from`} type="datetime-local" value={from} max={to || undefined} onChange={(event) => setFrom(event.target.value)} />
+                <Input autoComplete="off" id={`${id}-from`} type="datetime-local" value={from} max={to || undefined} onChange={(event) => setFrom(event.target.value)} />
               </Field>
               <Field>
                 <FieldLabel htmlFor={`${id}-to`}>To</FieldLabel>
-                <Input id={`${id}-to`} type="datetime-local" value={to} min={from || undefined} onChange={(event) => setTo(event.target.value)} />
+                <Input autoComplete="off" id={`${id}-to`} type="datetime-local" value={to} min={from || undefined} onChange={(event) => setTo(event.target.value)} />
               </Field>
               <Field>
                 <FieldLabel htmlFor={`${id}-meter`}>The grid was on</FieldLabel>
@@ -703,7 +706,7 @@ function MeterSwitcher({
           <FieldGroup className="gap-3">
             <Field className="max-w-xs">
               <FieldLabel htmlFor={`${id}-switched`}>Switched to {meterLabel(meters, target)} at</FieldLabel>
-              <Input id={`${id}-switched`} type="time" value={time} max={openedAt} onChange={(event) => setTime(event.target.value)} />
+              <Input autoComplete="off" id={`${id}-switched`} type="time" value={time} max={openedAt} onChange={(event) => setTime(event.target.value)} />
             </Field>
             <FormFooter unrestricted busy={pending} label="Save" message={null} error={error}>
               <Button type="button" variant="ghost" onClick={() => setTarget(null)}>
@@ -927,7 +930,7 @@ function BillsColumn({
       ) : (
         <p className="text-sm text-muted-foreground">Set the reading day below to start counting this bill.</p>
       )}
-      {summary.previous_bill ? <LastBill meters={summary.configured_meters} period={summary.previous_bill} billed={summary.previous_billed} {...billUnits} /> : null}
+      {summary.previous_bill ? <LastBill meters={summary.configured_meters} period={summary.previous_bill} firstDataDate={summary.first_data_date} billed={summary.previous_billed} {...billUnits} /> : null}
     </div>
   );
 }
@@ -1059,6 +1062,7 @@ function MetersVsLog({ period, configured, meters }: { period: BillPeriod; confi
 function LastBill({
   meters,
   period,
+  firstDataDate,
   billed: bill,
   pending,
   error,
@@ -1066,19 +1070,22 @@ function LastBill({
 }: {
   meters: MeterInfo[];
   period: BillPeriod;
+  firstDataDate: string | null;
   billed: BilledUnits | null;
   pending: boolean;
   error: string | null;
   onSave: (values: Record<number, number>) => Promise<unknown>;
 }) {
   const id = useId();
+  const late = lateStart(period, firstDataDate);
   const billed = bill ? Object.fromEntries(meters.map((meter) => [meter.id, bill.values[String(meter.id)] ?? 0])) : null;
   const counted = period.so_far.grid_kwh;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Record<number, string>>({});
   const values = meters.map((meter) => ((draft[meter.id] ?? "").trim() === "" ? NaN : Number(draft[meter.id])));
   const ready = values.every((value) => Number.isFinite(value) && value >= 0);
-  const missing = period.days_total - period.days_with_data;
+  const missing = late ? 0 : period.days_total - period.days_with_data;
+  const noData = late?.empty && !bill;
 
   const begin = () => {
     setDraft(Object.fromEntries(meters.map((meter) => [meter.id, billed ? String(billed[meter.id]) : ""])));
@@ -1103,7 +1110,11 @@ function LastBill({
     <div className="border-t pt-4">
       <SectionHeading title="Last bill" period={period} />
       <p className="mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-1 tabular-nums">
-        <span className="text-base font-semibold">{unitsLabel(total)}</span>
+        {noData ? (
+          <span className="text-sm text-muted-foreground">No data · this inverter was added on {dayMonth(firstDataDate ?? period.start)}</span>
+        ) : (
+          <span className="text-base font-semibold">{unitsLabel(total)}</span>
+        )}
         {billed && meters.length > 1 ? (
           <span className="text-xs text-muted-foreground">
             {meters.map((meter) => `${meterLabel(meters, meter.id)} ${fmtUnits(billed[meter.id])}`).join(" · ")}
@@ -1120,6 +1131,7 @@ function LastBill({
                   <Field key={meter.id}>
                     <FieldLabel htmlFor={`${id}-${meter.id}`}>{meterLabel(meters, meter.id)}</FieldLabel>
                     <Input
+                      autoComplete="off"
                       id={`${id}-${meter.id}`}
                       type="number"
                       inputMode="decimal"
@@ -1141,7 +1153,7 @@ function LastBill({
         </form>
       ) : (
         <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs tabular-nums text-muted-foreground">
-          {billed ? (
+          {noData ? null : billed ? (
             <>
               From your bill · the app counted {fmtUnits(counted)}
               {off != null && Math.abs(off) >= 0.03 ? ` (${fmtNumber(Math.abs(off) * 100, 0)}% ${off > 0 ? "low" : "high"})` : ""}
@@ -1240,12 +1252,19 @@ function AttentionStrip({
       actions: [{ label: "Fix readings", onClick: onCheckReadings }],
     });
   }
-  const gaps = [
+  const periods = [
     { label: "this bill", period: summary.bill },
     { label: "last bill", period: summary.previous_bill },
-  ]
-    .map(({ label, period }) => ({ label, hours: period ? period.elapsed_hours - period.log_hours : 0 }))
-    .filter((gap) => gap.hours >= 1);
+  ].map(({ label, period }) => {
+    const late = period ? lateStart(period, summary.first_data_date) : null;
+    const hours = period && !late?.empty ? period.elapsed_hours - period.log_hours - (late?.preHours ?? 0) : 0;
+    return { label, hours, late };
+  });
+  const gaps = periods.filter((gap) => gap.hours >= 1);
+  const collecting = periods.find((entry) => entry.late && !entry.late.empty);
+  if (collecting && summary.first_data_date) {
+    items.push({ key: "collecting", text: `Collecting data since ${dayMonth(summary.first_data_date)}`, actions: [] });
+  }
   if (gaps.length > 0) {
     items.push({
       key: "gaps",

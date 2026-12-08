@@ -136,6 +136,7 @@ pub struct EnergySummary {
     pub today_hourly: Vec<HourUnits>,
     pub yesterday: Option<DayUnits>,
     pub recent_days: Vec<DayUnits>,
+    pub first_data_date: Option<String>,
     pub bill: Option<BillPeriod>,
     pub previous_bill: Option<BillPeriod>,
     pub balance: Option<MeterBalance>,
@@ -479,6 +480,7 @@ impl EnergyState {
         if let Some(units) = &today_units {
             days.push(units.clone());
         }
+        let first_data_date = days.iter().filter(|day| day.has_data()).map(|day| day.date).min().map(|date| date.format("%Y-%m-%d").to_string());
         let yesterday = today.pred_opt().and_then(|date| days.iter().find(|day| day.date == date).cloned());
         let recent_days = (0..RECENT_DAYS)
             .rev()
@@ -555,6 +557,7 @@ impl EnergyState {
             today_hourly,
             yesterday,
             recent_days,
+            first_data_date,
             balance,
             meters,
             readings,
