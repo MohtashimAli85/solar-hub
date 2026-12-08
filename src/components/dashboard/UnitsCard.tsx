@@ -1,5 +1,5 @@
 import { InfoHint } from "@/components/shared/InfoHint";
-import { ArrowLeftRight, CircleCheck, TriangleAlert } from "lucide-react";
+import { ArrowLeftRight, CircleCheck, Info, TriangleAlert, type LucideIcon } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Cell, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { CHART_FONT, ChartTooltipBox, chartStep, VIZ } from "@/components/automation/shared";
@@ -1201,6 +1201,7 @@ function unassignedWindow(billStart: string, assignments: MeterAssignment[]): { 
 interface AttentionItem {
   key: string;
   text: ReactNode;
+  icon?: LucideIcon;
   actions: { label: string; onClick: () => void }[];
 }
 
@@ -1263,7 +1264,7 @@ function AttentionStrip({
   const gaps = periods.filter((gap) => gap.hours >= 1);
   const collecting = periods.find((entry) => entry.late && !entry.late.empty);
   if (collecting && summary.first_data_date) {
-    items.push({ key: "collecting", text: `Collecting data since ${dayMonth(summary.first_data_date)}`, actions: [] });
+    items.push({ key: "collecting", text: `Collecting data since ${dayMonth(summary.first_data_date)}`, icon: Info, actions: [] });
   }
   if (gaps.length > 0) {
     items.push({
@@ -1279,7 +1280,11 @@ function AttentionStrip({
       <ul className="space-y-1.5" aria-label="Needs attention">
         {items.map((item) => (
           <li key={item.key} className="flex items-start gap-2">
-            <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
+            {item.icon ? (
+              <item.icon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+            ) : (
+              <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
+            )}
             <span>
               {item.text}
               {item.actions.map((action) => (
