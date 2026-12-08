@@ -140,7 +140,7 @@ function SunPlaceholder({ message }: { message: string | null }) {
         {message ? <p className="text-sm">{message}</p> : <Skeleton className="h-5 w-2/3" />}
         <div className="h-4">{message ? null : <Skeleton className="h-3 w-1/3" />}</div>
       </div>
-      <div className="min-h-44 flex-1">{message ? null : <Skeleton className="h-full min-h-44 w-full" />}</div>
+      <div className="h-44 shrink-0">{message ? null : <Skeleton className="h-full w-full" />}</div>
       <div className="h-4" />
     </>
   );
@@ -240,7 +240,7 @@ export function SunCurveCard({
           </p>
         ) : null}
       </div>
-      <div className="min-h-44 flex-1" role="img" aria-label={`Expected solar output today against the real output so far. ${summary}.`}>
+      <div className="h-44 shrink-0" role="img" aria-label={`Expected solar output today against the real output so far. ${summary}.`}>
         <ResponsiveContainer width="100%" height="100%" minHeight={176}>
           <ComposedChart data={rows} margin={{ top: 8, right: 0, bottom: 0, left: 0 }}>
             <CartesianGrid vertical={false} stroke={VIZ.grid} />
