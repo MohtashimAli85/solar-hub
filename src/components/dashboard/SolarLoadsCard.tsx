@@ -1,7 +1,7 @@
 import { Fragment, useState, type FormEvent, type ReactNode } from "react";
 import { GeyserHeatTime } from "./GeyserHeatTime";
 import { GeyserRemotePanel } from "@/components/automation/GeyserRemotePanel";
-import { clock, modelLabel } from "@/components/automation/shared";
+import { clock, modelLabel, Skeleton } from "@/components/automation/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -514,6 +514,7 @@ function loadLines(loads: LoadsStatus, water: WaterStatus, config: AutomationCon
 }
 
 interface SolarLoadsCardProps {
+  failed?: boolean;
   water: WaterStatus | undefined;
   loads: LoadsStatus | undefined;
   waterPending: boolean;
@@ -635,10 +636,28 @@ export function SolarLoadsCard({
   nameError,
   onOpenAutomation,
   onOpenSettings,
+  failed = false,
 }: SolarLoadsCardProps) {
   const [heatTimeOpen, setHeatTimeOpen] = useState(false);
   if (!water || !loads) {
-    return <section className="min-h-32 animate-pulse rounded-xl border border-border bg-card motion-reduce:animate-none" />;
+    return (
+      <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
+        <h3 className="inline-flex items-center gap-2 text-label font-semibold uppercase tracking-wide text-muted-foreground">
+          <Sun className="size-4" aria-hidden /> Solar loads
+        </h3>
+        {failed ? (
+          <p className="text-sm text-muted-foreground">Couldn't load the loads. It will retry on its own.</p>
+        ) : (
+          <div className="divide-y divide-border border-y border-border">
+            {[0, 1, 2, 3, 4].map((row) => (
+              <div key={row} className="py-2.5">
+                <Skeleton className="h-14 w-full" />
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    );
   }
   const lines = loadLines(loads, water, config, geyserLevels);
   const header = [

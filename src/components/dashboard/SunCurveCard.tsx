@@ -1,7 +1,8 @@
 import { Area, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { RefreshCw, SunMedium } from "lucide-react";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { CHART_FONT, ChartTooltipBox, chartStep, clock, toMs, VIZ } from "@/components/automation/shared";
+import { CHART_FONT, ChartTooltipBox, chartStep, clock, Skeleton, toMs, VIZ } from "@/components/automation/shared";
 import { fmtNumber } from "@/lib/format";
 import type { MeasuredPv, PvPoint } from "@/lib/types";
 
@@ -100,6 +101,51 @@ function LegendLine({ color, dashed, label }: { color: string; dashed?: boolean;
   );
 }
 
+function SunShell({
+  fetchedAt,
+  refreshing,
+  disabled,
+  onRefresh,
+  children,
+}: {
+  fetchedAt?: string | null;
+  refreshing: boolean;
+  disabled?: boolean;
+  onRefresh: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <h3 className="inline-flex items-center gap-2 text-label font-semibold uppercase tracking-wide text-muted-foreground">
+          <SunMedium className="size-4" aria-hidden /> Sun today
+        </h3>
+        <span className="inline-flex items-center gap-2 text-xs tabular-nums text-muted-foreground">
+          {fetchedAt ? `Forecast from ${clock(fetchedAt)}` : null}
+          <Button variant="ghost" size="sm" onClick={onRefresh} disabled={refreshing || disabled}>
+            <RefreshCw className={refreshing ? "animate-spin motion-reduce:animate-none" : undefined} />
+            {refreshing ? "Updating…" : "Update"}
+          </Button>
+        </span>
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function SunPlaceholder({ message }: { message: string | null }) {
+  return (
+    <>
+      <div className="space-y-0.5">
+        {message ? <p className="text-sm">{message}</p> : <Skeleton className="h-5 w-2/3" />}
+        <div className="h-4">{message ? null : <Skeleton className="h-3 w-1/3" />}</div>
+      </div>
+      <div className="min-h-44 flex-1">{message ? null : <Skeleton className="h-full min-h-44 w-full" />}</div>
+      <div className="h-4" />
+    </>
+  );
+}
+
 /** Today's expected panel output against what the panels really gave, so the family can see when the sun is good for loads. */
 export function SunCurveCard({
   forecast,
@@ -107,6 +153,8 @@ export function SunCurveCard({
   fetchedAt,
   refreshing,
   onRefresh,
+  loading = false,
+  failed = false,
   now = Date.now(),
 }: {
   forecast: PvPoint[] | undefined;
@@ -114,11 +162,24 @@ export function SunCurveCard({
   fetchedAt: string | null | undefined;
   refreshing: boolean;
   onRefresh: () => void;
+  loading?: boolean;
+  failed?: boolean;
   now?: number;
 }) {
   const all: Watts[] = parse(forecast).map((point) => ({ at: point.ms, watts: Math.max(0, point.watts) }));
   const lit = all.map((point, index) => (point.watts > 0 ? index : -1)).filter((index) => index >= 0);
-  if (lit.length === 0) return null;
+  if (lit.length === 0) {
+    const message = loading
+      ? null
+      : failed
+        ? "Couldn't load the sun forecast. Tap Update to try again."
+        : "No sunshine in today's forecast yet. Tap Update to fetch it.";
+    return (
+      <SunShell fetchedAt={fetchedAt} refreshing={refreshing} disabled={loading} onRefresh={onRefresh}>
+        <SunPlaceholder message={message} />
+      </SunShell>
+    );
+  }
   const sunny = all.slice(Math.max(0, lit[0] - 1), Math.min(all.length, lit[lit.length - 1] + 2));
   const start = sunny[0].at;
   const end = sunny[sunny.length - 1].at;
@@ -168,19 +229,7 @@ export function SunCurveCard({
   const showNow = nowWatts != null || (now >= start && now <= end);
 
   return (
-    <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <h3 className="inline-flex items-center gap-2 text-label font-semibold uppercase tracking-wide text-muted-foreground">
-          <SunMedium className="size-4" aria-hidden /> Sun today
-        </h3>
-        <span className="inline-flex items-center gap-2 text-xs tabular-nums text-muted-foreground">
-          {fetchedAt ? `Forecast from ${clock(fetchedAt)}` : null}
-          <Button variant="ghost" size="sm" onClick={onRefresh} disabled={refreshing}>
-            <RefreshCw className={refreshing ? "animate-spin motion-reduce:animate-none" : undefined} />
-            {refreshing ? "Updating…" : "Update"}
-          </Button>
-        </span>
-      </div>
+    <SunShell fetchedAt={fetchedAt} refreshing={refreshing} onRefresh={onRefresh}>
       <div className="space-y-0.5">
         <p className="text-sm tabular-nums">{summary}</p>
         {nowWatts != null ? (
@@ -331,6 +380,6 @@ export function SunCurveCard({
         {hasGrid ? <LegendArea color={FROM_GRID} label="House from grid" /> : null}
         <span>Real drops when the battery is full: the panels are held back.</span>
       </div>
-    </section>
+    </SunShell>
   );
 }

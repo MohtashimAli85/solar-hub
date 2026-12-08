@@ -1,4 +1,4 @@
-import { automationPhaseLabel, clock, PHASE_VARIANTS, relativeUntil } from "@/components/automation/shared";
+import { automationPhaseLabel, clock, PHASE_VARIANTS, relativeUntil, Skeleton } from "@/components/automation/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { AutomationStatus } from "@/lib/types";
@@ -15,9 +15,24 @@ function planLine(status: AutomationStatus): string | null {
   return null;
 }
 
-export function AutomationSummaryCard({ status, onOpen }: { status: AutomationStatus | undefined; onOpen: () => void }) {
+export function AutomationSummaryCard({ status, failed = false, onOpen }: { status: AutomationStatus | undefined; failed?: boolean; onOpen: () => void }) {
   if (!status) {
-    return <section className="h-full min-h-40 animate-pulse rounded-xl border border-border bg-card motion-reduce:animate-none" />;
+    return (
+      <section className="flex h-full min-h-40 flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
+        <h3 className="inline-flex items-center gap-2 text-label font-semibold uppercase tracking-wide text-muted-foreground">
+          <BrainCircuit className="size-4" aria-hidden /> Automation
+        </h3>
+        {failed ? (
+          <p className="text-sm text-muted-foreground">Couldn't load the automation status. It will retry on its own.</p>
+        ) : (
+          <div className="space-y-2">
+            <Skeleton className="h-6 w-2/3" />
+            <Skeleton className="h-4 w-full" />
+            <Skeleton className="h-4 w-3/4" />
+          </div>
+        )}
+      </section>
+    );
   }
   const next = relativeUntil(status.next_check_at);
   const plan = planLine(status);

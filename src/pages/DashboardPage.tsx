@@ -66,18 +66,20 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
         </div>
         {onItsOwn ? null : (
           <div className="lg:col-span-2">
-            <AutomationSummaryCard status={automation.status} onOpen={onOpenAutomation} />
+            <AutomationSummaryCard status={automation.status} failed={automation.statusFailed} onOpen={onOpenAutomation} />
           </div>
         )}
       </div>
 
       {onItsOwn ? null : (
-        <div className="grid gap-4 xl:grid-cols-2 xl:items-start xl:[&>:only-child]:col-span-2">
+        <div className="grid gap-4 xl:grid-cols-2 xl:items-start">
           <SunCurveCard
             forecast={automation.insights?.weather?.today_pv}
             measured={automation.insights?.weather?.today_measured}
             fetchedAt={automation.insights?.weather?.fetched_at}
             refreshing={automation.refreshingForecast}
+            loading={automation.insightsLoading}
+            failed={automation.insightsFailed}
             onRefresh={() => automation.forecastRefresh.mutate()}
           />
 
@@ -107,6 +109,7 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
             onEdit={(edit) => automation.loadEdit.mutate(edit)}
             onHotplateDone={() => automation.hotplateFinish.mutate()}
             onHotplateSkip={() => automation.hotplateSkip.mutate()}
+            failed={automation.statusFailed}
             onNameLoad={(name) => automation.loadName.mutate(name)}
             namePending={automation.loadName.isPending}
             nameError={automation.loadName.error ? String(automation.loadName.error) : null}

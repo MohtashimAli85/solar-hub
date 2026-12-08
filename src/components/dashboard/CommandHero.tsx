@@ -98,7 +98,11 @@ function BatteryColumn({ feed, loading, now }: { feed: BatteryFeed; loading: boo
   return (
     <Column label="Battery">
       {loading ? (
-        <Skeleton className="mt-2 h-12 w-32" />
+        <>
+          <Skeleton className="mt-2 h-12 w-32" />
+          <Skeleton className="mt-2 h-4 w-40" />
+          <Skeleton className="mt-1.5 h-5 w-24" />
+        </>
       ) : soc == null || !reading ? (
         <p className="mt-1 text-sm text-muted-foreground">
           {fromInverter ? "Waiting for the inverter's battery reading." : "Connect the battery (BMS) on the Battery page."}
@@ -164,7 +168,11 @@ function RateColumn({
   if (loading) {
     return (
       <Column label="Charge / discharge">
-        <Skeleton className="mt-2 h-12 w-40" />
+        <>
+          <Skeleton className="mt-2 h-12 w-40" />
+          <Skeleton className="mt-2 h-4 w-40" />
+          <Skeleton className="mt-1.5 h-5 w-24" />
+        </>
       </Column>
     );
   }
@@ -201,7 +209,11 @@ function SolarColumn({ inverter, loading, fields }: { inverter: InverterSnapshot
   return (
     <Column label="Solar">
       {loading ? (
-        <Skeleton className="mt-2 h-12 w-32" />
+        <>
+          <Skeleton className="mt-2 h-12 w-32" />
+          <Skeleton className="mt-2 h-4 w-40" />
+          <Skeleton className="mt-1.5 h-5 w-24" />
+        </>
       ) : !inverter ? (
         <p className="mt-1 text-sm text-muted-foreground">Add Solar credentials in Settings.</p>
       ) : (
@@ -225,7 +237,11 @@ function HouseColumn({ inverter, loading, fields }: { inverter: InverterSnapshot
   return (
     <Column label="House">
       {loading ? (
-        <Skeleton className="mt-2 h-12 w-32" />
+        <>
+          <Skeleton className="mt-2 h-12 w-32" />
+          <Skeleton className="mt-2 h-4 w-40" />
+          <Skeleton className="mt-1.5 h-5 w-24" />
+        </>
       ) : !inverter ? (
         <p className="mt-1 text-sm text-muted-foreground">No inverter readings yet.</p>
       ) : (
