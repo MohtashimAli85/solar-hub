@@ -1,5 +1,5 @@
 import { InfoHint } from "@/components/shared/InfoHint";
-import { automationPhaseLabel, clock, gridChargeLine, GRID_CHARGE_LABELS, GRID_CHARGE_VARIANTS, PHASE_HINTS, PHASE_VARIANTS, relativeUntil } from "@/components/automation/shared";
+import { automationPhaseLabel, clock, gridChargeLine, PHASE_HINTS, PHASE_VARIANTS, relativeUntil } from "@/components/automation/shared";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,10 +17,32 @@ function planLine(status: AutomationStatus): string | null {
   return null;
 }
 
-export function AutomationSummaryCard({ status, failed = false, onOpen }: { status: AutomationStatus | undefined; failed?: boolean; onOpen: () => void }) {
+export interface GridChargerInfo {
+  appDecides: boolean;
+  limit: number;
+}
+
+function gridLineText(status: AutomationStatus, gridCharger: GridChargerInfo | null): string | null {
+  const app = status.enabled ? gridChargeLine(status) : null;
+  if (app) return app;
+  if (!gridCharger) return null;
+  return gridCharger.appDecides ? `Grid charging: on, stops at ${gridCharger.limit}%` : "Grid charging: on by hand, won't stop by itself";
+}
+
+export function AutomationSummaryCard({
+  status,
+  gridCharger = null,
+  failed = false,
+  onOpen,
+}: {
+  status: AutomationStatus | undefined;
+  gridCharger?: GridChargerInfo | null;
+  failed?: boolean;
+  onOpen: () => void;
+}) {
   if (!status) {
     return (
-      <section className="flex min-h-40 flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
+      <section className="flex h-full min-h-40 flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
         <h3 className="inline-flex items-center gap-2 text-label font-semibold uppercase tracking-wide text-muted-foreground">
           <BrainCircuit className="size-4" aria-hidden /> Automation
         </h3>
@@ -38,7 +60,7 @@ export function AutomationSummaryCard({ status, failed = false, onOpen }: { stat
   }
   const next = relativeUntil(status.next_check_at);
   const plan = planLine(status);
-  const gridLine = status.enabled ? gridChargeLine(status) : null;
+  const gridLine = gridLineText(status, gridCharger);
   const pausedAt = status.last_event ? clock(status.last_event.timestamp) : null;
   const text = !status.enabled
     ? "Off. Turn it on to let the agent plan tonight's battery use."
@@ -51,7 +73,7 @@ export function AutomationSummaryCard({ status, failed = false, onOpen }: { stat
         : status.ai_reason ?? "Waiting for the first check…";
 
   return (
-    <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
+    <section className="flex h-full flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
       <div className="flex items-center justify-between gap-2">
         <h3 className="inline-flex items-center gap-2 text-label font-semibold uppercase tracking-wide text-muted-foreground">
           <BrainCircuit className="size-4" aria-hidden /> Automation
@@ -69,13 +91,8 @@ export function AutomationSummaryCard({ status, failed = false, onOpen }: { stat
       </div>
       {plan && status.enabled ? <p className="text-lg font-semibold leading-tight tabular-nums">{plan}</p> : null}
       <p className="line-clamp-3 text-sm leading-snug text-muted-foreground">{text}</p>
-      {gridLine ? (
-        <div className="flex flex-wrap items-start gap-2">
-          <Badge variant={GRID_CHARGE_VARIANTS[status.grid_charge.state]}>{GRID_CHARGE_LABELS[status.grid_charge.state]}</Badge>
-          <p className="min-w-0 flex-1 basis-40 text-sm leading-snug">{gridLine}</p>
-        </div>
-      ) : null}
-      <div className="flex items-center justify-between gap-2 pt-1">
+      {gridLine ? <p className="text-sm leading-snug">{gridLine}</p> : null}
+      <div className="mt-auto flex items-center justify-between gap-2 pt-1">
         <span className="text-xs tabular-nums text-muted-foreground">{status.enabled && next ? `Next check ${next}` : ""}</span>
         <Button variant="ghost" size="sm" onClick={onOpen}>
           Open <ArrowRight />

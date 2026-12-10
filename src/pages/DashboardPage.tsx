@@ -29,6 +29,11 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
   const automation = useAutomation({ withInsights: true, decisionLimit: DASHBOARD_DECISIONS, enabled: !onItsOwn });
 
   const settings = settingsHook.settings ?? inverter.snapshot?.settings ?? null;
+  const gridCharger = settings?.charger_source_priority_value === 1;
+  const appDecides = automation.config?.grid_charge_enabled ?? false;
+  const gridLimit = automation.config?.grid_charge_max_soc ?? 50;
+  const batteryAmps = battery.reading?.current_a ?? null;
+  const chargeAmps = gridCharger && batteryAmps != null && batteryAmps > 0 ? batteryAmps : null;
   const batteryLoading =
     battery.isLoading ||
     (battery.reading?.soc == null && (battery.source === "inverter" ? inverter.isLoading : battery.reading?.freshness === "connecting"));
@@ -50,14 +55,16 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
             ? { fullBy: automation.status.loads.full_by, sunsetSoc: automation.status.loads.projected_sunset_soc }
             : null
         }
-        gridChargeLimit={automation.config?.grid_charge_enabled && settings?.charger_source_priority_value === 1 ? automation.config.grid_charge_max_soc : null}
+        gridCharger={gridCharger}
+        gridChargeLimit={appDecides && gridCharger ? gridLimit : null}
         batteryLoading={batteryLoading}
         inverterLoading={inverter.isLoading}
       />
 
-      <div className="grid items-start gap-4 lg:grid-cols-5">
-        <div className={onItsOwn ? "space-y-4 lg:col-span-5" : "space-y-4 lg:col-span-3"}>
+      <div className="grid gap-4 lg:grid-cols-5">
+        <div className={onItsOwn ? "lg:col-span-5" : "lg:col-span-3"}>
           <OutputSourcePanel
+            className="h-full"
             settings={settings}
             pending={settingsHook.setPriority.isPending}
             smartLoadPending={settingsHook.setSmartLoad.isPending}
@@ -68,6 +75,7 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
             gridCharge={{
               config: automation.config,
               status: automation.status,
+              chargeAmps,
               chargerPending: settingsHook.setCharger.isPending,
               autoPending: automation.saveConfig.isPending,
               onSetCharger: (value) => settingsHook.setCharger.mutate(value),
@@ -80,7 +88,7 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
         </div>
         {onItsOwn ? null : (
           <div className="lg:col-span-2">
-            <AutomationSummaryCard status={automation.status} failed={automation.statusFailed} onOpen={onOpenAutomation} />
+            <AutomationSummaryCard status={automation.status} gridCharger={gridCharger ? { appDecides, limit: gridLimit } : null} failed={automation.statusFailed} onOpen={onOpenAutomation} />
           </div>
         )}
       </div>

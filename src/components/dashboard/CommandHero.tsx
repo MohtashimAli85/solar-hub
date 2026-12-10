@@ -15,6 +15,7 @@ interface CommandHeroProps {
   inverterUpdatedAt: number | null;
   sunset: string | null;
   outlook: SunOutlook | null;
+  gridCharger?: boolean;
   gridChargeLimit?: number | null;
   batteryLoading: boolean;
   inverterLoading: boolean;
@@ -35,7 +36,7 @@ function ageText(updatedAt: number | null, now: number): string | null {
   return `updated ${fmtDuration(seconds / 60)} ago`;
 }
 
-export function CommandHero({ feed, inverter, inverterUpdatedAt, sunset, outlook, gridChargeLimit = null, batteryLoading, inverterLoading }: CommandHeroProps) {
+export function CommandHero({ feed, inverter, inverterUpdatedAt, sunset, outlook, gridCharger = false, gridChargeLimit = null, batteryLoading, inverterLoading }: CommandHeroProps) {
   const now = useNow(10_000);
   const fields = inverter?.fields ?? {};
   const source = feed.source;
@@ -59,7 +60,7 @@ export function CommandHero({ feed, inverter, inverterUpdatedAt, sunset, outlook
 
       <div className={cn("grid grid-cols-1 sm:grid-cols-2 sm:divide-x", COLUMN_CLASS[columns])}>
         {hasBattery ? <BatteryColumn feed={feed} loading={batteryLoading} now={now} /> : null}
-        {showRate ? <RateColumn reading={feed.reading} loading={batteryLoading} now={now} sunset={sunset} outlook={outlook} gridChargeLimit={gridChargeLimit} pvWatts={pvWatts} /> : null}
+        {showRate ? <RateColumn reading={feed.reading} loading={batteryLoading} now={now} sunset={sunset} outlook={outlook} gridCharger={gridCharger} gridChargeLimit={gridChargeLimit} pvWatts={pvWatts} /> : null}
         <SolarColumn inverter={inverter} loading={inverterLoading} fields={fields} />
         <HouseColumn inverter={inverter} loading={inverterLoading} fields={fields} />
       </div>
@@ -164,6 +165,7 @@ function RateColumn({
   now,
   sunset,
   outlook,
+  gridCharger,
   gridChargeLimit,
   pvWatts,
 }: {
@@ -172,6 +174,7 @@ function RateColumn({
   now: number;
   sunset: string | null;
   outlook: SunOutlook | null;
+  gridCharger: boolean;
   gridChargeLimit: number | null;
   pvWatts: number | null;
 }) {
@@ -204,11 +207,15 @@ function RateColumn({
     if (missing > 0 && input.current > 0) {
       eta = { headline: `${gridChargeLimit}% in ~${fmtDuration((missing / input.current) * 60)}`, detail: "grid charging stops there" };
     }
+  } else if (eta && gridCharger && state === "charging" && (pvWatts ?? 0) < GRID_ONLY_PV_WATTS) {
+    eta = { headline: eta.headline, detail: "grid charging won't stop by itself" };
   }
   const moving = state === "charging" || state === "discharging";
   const power = wattsParts(watts);
   const amps = `${fmtNumber(Math.abs(current), 1)} A`;
-  const flow = state === "charging" ? `${amps} into the battery` : state === "discharging" ? `${amps} from the battery` : "no flow";
+  const sunCharging = (pvWatts ?? 0) >= GRID_ONLY_PV_WATTS;
+  const origin = sunCharging ? (gridCharger ? "the sun and grid" : "the sun") : gridCharger ? "the grid" : null;
+  const flow = state === "charging" ? (origin ? `${amps} from ${origin}` : `${amps} into the battery`) : state === "discharging" ? `${amps} from the battery` : "no flow";
 
   return (
     <Column label={state === "charging" ? "Charging" : state === "discharging" ? "Discharging" : "Charge / discharge"}>
