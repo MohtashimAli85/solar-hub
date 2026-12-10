@@ -8,7 +8,7 @@
     "day": "node --env-file=.env day.js",
     "loads": "node --env-file=.env loads.js",
     "sun": "node --env-file=.env sun.js",
-    "test": "node --test providers.test.js night.test.js"
+    "test": "node --test providers.test.js night.test.js lib.test.js"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.108",

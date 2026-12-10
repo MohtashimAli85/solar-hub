@@ -1,6 +1,7 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { generateText, jsonSchema, Output } from "ai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createDeepSeek } from "@ai-sdk/deepseek";
@@ -198,6 +199,11 @@ export async function runAgent({ schema, buildPrompt, strongOnly }) {
   process.exit(0);
 }
 
-export function isMainModule(url) {
-  return url === `file://${process.argv[1]}`;
+export function isMainModule(url, entry = process.argv[1]) {
+  if (!entry) return false;
+  try {
+    return realpathSync(fileURLToPath(url)) === realpathSync(resolve(entry));
+  } catch {
+    return false;
+  }
 }
