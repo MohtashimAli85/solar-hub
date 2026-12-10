@@ -2,8 +2,8 @@ use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    load_options, Appliance, CheckState, Change, Detector, ElementsBelief, EvCheck, EvDecision, EvSoc, GeyserCheck, GeyserIntent,
-    HotplateRun, LoadKind, LoadsMemory, HOTPLATE_CONFIRM_MINUTES, HOTPLATE_MAX_W, HOTPLATE_MIN_W, MAX_GAP_MINUTES, SAVED_LOADS_FRESH_MINUTES,
+    load_options, Appliance, BurstSlot, CheckState, Change, Detector, ElementsBelief, EvCheck, EvDecision, EvSoc, GeyserCheck, GeyserIntent,
+    HotplateRun, Hold, LoadKind, LoadsMemory, HOTPLATE_CONFIRM_MINUTES, HOTPLATE_MAX_W, HOTPLATE_MIN_W, MAX_GAP_MINUTES, SAVED_LOADS_FRESH_MINUTES,
 };
 use crate::automation::config::AutomationConfig;
 use crate::automation::history::Sample;
@@ -28,6 +28,12 @@ struct SavedGeyser {
     no_draw: u32,
     on_now: bool,
     reheated_at: Option<NaiveDateTime>,
+    #[serde(default)]
+    bursts: [BurstSlot; 3],
+    #[serde(default)]
+    burst_run: Option<usize>,
+    #[serde(default)]
+    burst_day: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -76,6 +82,8 @@ pub struct SavedDay {
     ev: SavedEv,
     #[serde(default)]
     hotplate: SavedHotplate,
+    #[serde(default)]
+    holds: Vec<Hold>,
 }
 
 impl SavedDay {
@@ -131,6 +139,9 @@ impl LoadsMemory {
                 no_draw: geyser.no_draw,
                 on_now: geyser.on_now,
                 reheated_at: geyser.reheated_at,
+                bursts: geyser.bursts,
+                burst_run: geyser.burst_run,
+                burst_day: geyser.burst_day,
             },
             ev: SavedEv {
                 soc: self.ev.soc.clone(),
@@ -150,6 +161,7 @@ impl LoadsMemory {
                 quiet_since: self.hotplate.quiet_since,
                 weak_notified: self.hotplate.weak_notified,
             },
+            holds: self.holds.clone(),
         })
     }
 
@@ -178,6 +190,7 @@ impl LoadsMemory {
             };
         }
         self.restore_geyser(saved.geyser, now);
+        self.holds = saved.holds.into_iter().filter(|hold| hold.since <= now).collect();
         self.ev.soc = saved.ev.soc;
         self.ev.last_reading_at = saved.ev.last_reading_at;
         self.ev.last_passive_soc = saved.ev.last_passive_soc;
@@ -220,6 +233,9 @@ impl LoadsMemory {
         geyser.no_draw = saved.no_draw;
         geyser.on_now = saved.on_now;
         geyser.reheated_at = saved.reheated_at;
+        geyser.bursts = saved.bursts;
+        geyser.burst_run = saved.burst_run;
+        geyser.burst_day = saved.burst_day;
         geyser.check = saved.check;
         geyser.pending = None;
         let in_flight = saved

@@ -1433,7 +1433,7 @@ struct ManualPress {
     added: Vec<Button>,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 struct BurstSlot {
     heated_s: f64,
     closed: bool,
@@ -1441,7 +1441,7 @@ struct BurstSlot {
 
 /// An element the family switched on by hand: it heats for one burst, then the
 /// app switches it off, whatever else the plan says.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Hold {
     button: Button,
     since: NaiveDateTime,
@@ -2271,18 +2271,18 @@ fn burst_hours_text() -> String {
     }
 }
 
-fn open_burst(slots: &[BurstSlot; 3], now: NaiveDateTime, sunset: NaiveDateTime) -> Option<usize> {
+fn open_burst(slots: &[BurstSlot; 3], now: NaiveDateTime) -> Option<usize> {
     (0..slots.len()).find(|&index| {
         let start = burst_start(now.date(), index);
-        !slots[index].closed && now >= start && now < start + Duration::minutes(BURST_WINDOW_MINUTES) && start < sunset
+        !slots[index].closed && now >= start && now < start + Duration::minutes(BURST_WINDOW_MINUTES)
     })
 }
 
-fn next_burst(slots: &[BurstSlot; 3], now: NaiveDateTime, sunset: NaiveDateTime) -> Option<NaiveDateTime> {
+fn next_burst(slots: &[BurstSlot; 3], now: NaiveDateTime) -> Option<NaiveDateTime> {
     (0..slots.len())
         .filter(|&index| !slots[index].closed)
         .map(|index| burst_start(now.date(), index))
-        .filter(|start| *start > now && *start < sunset)
+        .filter(|start| *start > now)
         .min()
 }
 
@@ -2303,7 +2303,6 @@ struct Rainy<'a> {
     slots: &'a [BurstSlot; 3],
     run: Option<usize>,
     now: NaiveDateTime,
-    sunset: NaiveDateTime,
     grid_on: bool,
     sun_w: Option<f64>,
 }
@@ -2334,7 +2333,7 @@ fn rainy_verdict(rule: &Rainy, config: &AutomationConfig) -> (Verdict, Option<us
         };
         return (off, None);
     }
-    if let Some(index) = open_burst(rule.slots, rule.now, rule.sunset) {
+    if let Some(index) = open_burst(rule.slots, rule.now) {
         let slot = &rule.slots[index];
         let done = heated_minutes(slot);
         let until = burst_start(rule.now.date(), index) + Duration::minutes(BURST_WINDOW_MINUTES);
@@ -2349,7 +2348,7 @@ fn rainy_verdict(rule: &Rainy, config: &AutomationConfig) -> (Verdict, Option<us
         };
         return (verdict(LoadPhase::Ready, note, Some(low)), Some(index));
     }
-    match next_burst(rule.slots, rule.now, rule.sunset) {
+    match next_burst(rule.slots, rule.now) {
         Some(next) => {
             let lead = if (rule.now.hour(), rule.now.minute()) < CLOUDY_FIRST_ASK {
                 format!("Cloudy so far (sun about {:.0} W, needs {low:.0} W). If it stays cloudy: ", rule.sun_w.unwrap_or_default())
@@ -3103,8 +3102,9 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         && memory.geyser_heated_at.is_none();
     let low_level = config.geyser_low_watts.min(config.geyser_high_watts);
     let sun_up = sun_avg_w.is_some_and(|watts| watts >= low_level);
+    let burst_run = memory.geyser.burst_run;
     for (index, slot) in memory.geyser.bursts.iter_mut().enumerate() {
-        if now >= burst_start(today, index) + Duration::minutes(BURST_WINDOW_MINUTES) {
+        if now >= burst_start(today, index) + Duration::minutes(BURST_WINDOW_MINUTES) && burst_run != Some(index) {
             slot.closed = true;
         }
     }
@@ -3584,8 +3584,19 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         },
         _ => geyser_verdict,
     };
-    let burst_goes_on = rainy_plan || (burst_owned_run && geyser_season && !geyser_skipped && !geyser_done && memory.geyser_heated_at.is_none() && !input.no_battery);
-    let next_burst_at = next_burst(&memory.geyser.bursts, now, sunset).filter(|_| rainy_plan);
+    let late_burst = memory.geyser.burst_day
+        && (!input.daytime || now >= sunset)
+        && !sun_up
+        && config.geyser_enabled
+        && geyser_season
+        && !geyser_skipped
+        && !geyser_done
+        && memory.geyser_heated_at.is_none()
+        && !input.no_battery
+        && !memory.geyser.on_now
+        && open_burst(&memory.geyser.bursts, now).is_some();
+    let burst_goes_on = rainy_plan || late_burst || (burst_owned_run && geyser_season && !geyser_skipped && !geyser_done && memory.geyser_heated_at.is_none() && !input.no_battery);
+    let next_burst_at = next_burst(&memory.geyser.bursts, now).filter(|_| rainy_plan);
     let hold_call = hold_verdict(&memory.holds, geyser_running.as_ref(), input.soc, grid_ok, now, next_burst_at, config);
     let burst_call = if hold_call.is_some() {
         None
@@ -3593,7 +3604,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         let note = "Rainy-day heating is cancelled for today: switching the geyser off.".to_string();
         Some((Verdict { phase: LoadPhase::Stop, note, watts: None, slot: None }, None))
     } else if burst_goes_on && (burst_owned_run || geyser_running.is_none()) {
-        let rule = Rainy { slots: &memory.geyser.bursts, run: memory.geyser.burst_run.filter(|_| burst_owned_run), now, sunset, grid_on: grid_ok, sun_w: sun_avg_w };
+        let rule = Rainy { slots: &memory.geyser.bursts, run: memory.geyser.burst_run.filter(|_| burst_owned_run), now, grid_on: grid_ok, sun_w: sun_avg_w };
         Some(rainy_verdict(&rule, config))
     } else {
         None
@@ -7811,6 +7822,7 @@ mod tests {
         battery_w: Option<f64>,
         skip: bool,
         done: bool,
+        sunset: Option<NaiveDateTime>,
         presses: Vec<(NaiveDateTime, GeyserIntent, Vec<Button>)>,
     }
 
@@ -7826,6 +7838,7 @@ mod tests {
                 battery_w: None,
                 skip: false,
                 done: false,
+                sunset: None,
                 presses: Vec::new(),
             }
         }
@@ -7838,6 +7851,10 @@ mod tests {
             let mut input = day_at(now, self.soc, 150.0, self.load(now), self.sky, self.config);
             input.grid_on = Some(self.grid);
             input.battery_w = self.battery_w;
+            if let Some(sunset) = self.sunset {
+                input.sunset = sunset;
+                input.daytime = now < sunset;
+            }
             input.geyser_request = request;
             if self.skip {
                 input.geyser_skip_on = Some(now.date());
@@ -8207,5 +8224,125 @@ mod tests {
         }
         let off = heard_off.expect("switched off after the burst");
         assert!(off >= at(11, 26), "not early: {off}");
+    }
+
+    fn restart(home: &mut Home, saved_at: NaiveDateTime, back_at: NaiveDateTime) {
+        let day = serde_json::to_string(&home.memory.saved_day(saved_at).unwrap()).unwrap();
+        let mut memory = running_app();
+        memory.restore(home.memory.saved(saved_at), back_at);
+        assert!(memory.restore_day(serde_json::from_str(&day).unwrap(), back_at));
+        home.memory = memory;
+    }
+
+    fn next_note(home: &mut Home, now: NaiveDateTime) -> String {
+        home.tick(now, None).status.geyser.row.note.unwrap_or_default()
+    }
+
+    #[test]
+    fn a_restart_keeps_the_burst_a_manual_run_replaced() {
+        let mut home = Home::rainy();
+        home.run((13, 0), (14, 2));
+        press_800(&mut home, at(14, 4));
+        home.run((14, 6), (14, 50));
+        assert!(next_note(&mut home, at(14, 52)).ends_with("Next: 5:00 PM."));
+        restart(&mut home, at(14, 52), at(14, 58));
+        let note = next_note(&mut home, at(14, 58));
+        assert!(note.ends_with("Next: 5:00 PM."), "{note}");
+    }
+
+    #[test]
+    fn a_replaced_burst_stays_replaced_after_a_long_gap_on_the_same_day() {
+        let mut home = Home::rainy();
+        home.run((13, 0), (14, 2));
+        press_800(&mut home, at(14, 4));
+        home.run((14, 6), (14, 50));
+        restart(&mut home, at(14, 52), at(16, 30));
+        assert!(home.memory.geyser.bursts[1].closed);
+        assert_eq!(next_burst(&home.memory.geyser.bursts, at(16, 30)), Some(at(17, 0)));
+    }
+
+    #[test]
+    fn a_restart_mid_burst_keeps_the_heated_minutes_and_ends_at_30() {
+        let mut home = Home::rainy();
+        home.run((9, 0), (12, 20));
+        assert!(home.on.0);
+        let before = heated_minutes(&home.memory.geyser.bursts[0]);
+        assert!(before >= 15, "{before}");
+        restart(&mut home, at(12, 20), at(12, 22));
+        assert_eq!(heated_minutes(&home.memory.geyser.bursts[0]), before);
+        assert_eq!(home.memory.geyser.burst_run, Some(0));
+        let started = home.on_presses()[0];
+        home.run((12, 22), (13, 10));
+        let stopped = *home.off_presses().last().unwrap();
+        let total = minutes_between(started, stopped);
+        assert!((28..=36).contains(&total), "{total}");
+        assert_eq!(home.on_presses().len(), 1, "no second start: {:?}", home.presses);
+    }
+
+    #[test]
+    fn a_hold_keeps_its_off_at_time_across_a_restart() {
+        let mut home = Home::rainy();
+        home.run((10, 0), (10, 58));
+        press_800(&mut home, at(11, 0));
+        home.run((11, 2), (11, 14));
+        let held = home.memory.holds.clone();
+        assert_eq!(held.len(), 1);
+        restart(&mut home, at(11, 14), at(11, 16));
+        assert_eq!(home.memory.holds, held);
+        home.run((11, 16), (11, 50));
+        let off = home.off_presses().last().copied().expect("switched off after the burst");
+        assert!(off >= at(11, 26) && off < at(11, 36), "{off}");
+    }
+
+    #[test]
+    fn a_saved_day_without_the_burst_fields_still_loads() {
+        let mut home = Home::rainy();
+        home.memory.new_day(at(12, 0).date());
+        let mut value = serde_json::to_value(home.memory.saved_day(at(12, 0)).unwrap()).unwrap();
+        value.as_object_mut().unwrap().remove("holds");
+        let geyser = value.get_mut("geyser").unwrap().as_object_mut().unwrap();
+        for key in ["bursts", "burst_run", "burst_day"] {
+            geyser.remove(key);
+        }
+        let saved: SavedDay = serde_json::from_value(value).unwrap();
+        let mut memory = running_app();
+        assert!(memory.restore_day(saved, at(12, 5)));
+        assert!(memory.holds.is_empty());
+        assert!(memory.geyser.bursts.iter().all(|slot| !slot.closed && slot.heated_s == 0.0));
+    }
+
+    #[test]
+    fn the_next_day_starts_with_every_burst_open() {
+        let mut home = Home::rainy();
+        home.run((13, 0), (14, 2));
+        press_800(&mut home, at(14, 4));
+        home.run((14, 6), (14, 50));
+        let day = serde_json::to_string(&home.memory.saved_day(at(14, 52)).unwrap()).unwrap();
+        let tomorrow = at(9, 0) + Duration::days(1);
+        let mut memory = running_app();
+        memory.restore_day(serde_json::from_str(&day).unwrap(), tomorrow);
+        memory.new_day(tomorrow.date());
+        assert!(memory.geyser.bursts.iter().all(|slot| !slot.closed && slot.heated_s == 0.0));
+        assert!(memory.holds.is_empty() && memory.geyser.burst_run.is_none() && !memory.geyser.burst_day);
+    }
+
+    #[test]
+    fn a_burst_starts_after_sunset_when_the_grid_returns_inside_its_window() {
+        let mut home = Home::rainy();
+        home.sunset = Some(at(17, 1));
+        home.run((9, 0), (16, 0));
+        assert!(!home.memory.geyser.bursts[2].closed);
+        home.grid = false;
+        home.run((16, 2), (17, 4));
+        assert_eq!(home.on_presses().len(), 2, "noon and 3 PM only: {:?}", home.presses);
+        assert!(next_note(&mut home, at(17, 4)).contains("load-shedding"));
+        home.grid = true;
+        home.run((17, 6), (17, 50));
+        let on = home.on_presses();
+        assert_eq!(on.len(), 3, "{:?}", home.presses);
+        assert!(on[2] >= at(17, 6) && on[2] < at(17, 10), "{}", on[2]);
+        let off = *home.off_presses().last().unwrap();
+        assert!(off > on[2] && (28..=36).contains(&minutes_between(on[2], off)), "{off}");
+        assert!(!home.on.0);
     }
 }
