@@ -8,7 +8,7 @@ import type { AutomationConfig, AutomationInsights, AutomationStatus } from "@/l
 import { cn } from "@/lib/utils";
 import { FlaskConical, RefreshCw, Settings } from "lucide-react";
 import { BudgetBar } from "./BudgetBar";
-import { automationPhaseLabel, clock, modelLabel, PHASE_HINTS, PHASE_VARIANTS, relativeUntil } from "./shared";
+import { automationPhaseLabel, clock, gridChargeLine, GRID_CHARGE_LABELS, GRID_CHARGE_VARIANTS, modelLabel, PHASE_HINTS, PHASE_VARIANTS, relativeUntil } from "./shared";
 import { Skeleton } from "@/components/ui/skeleton";
 
 interface AutomationHeroProps {
@@ -57,6 +57,7 @@ export function AutomationHero({
   const blocked = status.phase === "blocked";
   const nextCheck = relativeUntil(status.next_check_at, now);
   const soc = insights?.simulated_soc ?? insights?.soc ?? null;
+  const gridLine = status.enabled && !blocked ? gridChargeLine(status) : null;
   const day = insights?.window === "day" ? insights.day : null;
   const headline = blocked
     ? status.blocked_reason ?? "Automation needs setup."
@@ -164,6 +165,12 @@ export function AutomationHero({
               .filter(Boolean)
               .join(" · ")}
           </p>
+          {gridLine ? (
+            <div className="flex flex-wrap items-start gap-2">
+              <Badge variant={GRID_CHARGE_VARIANTS[status.grid_charge.state]}>{GRID_CHARGE_LABELS[status.grid_charge.state]}</Badge>
+              <p className="min-w-0 flex-1 basis-48 text-sm">{gridLine}</p>
+            </div>
+          ) : null}
           {blocked ? (
             <Button size="sm" variant="outline" onClick={onOpenSettings}>
               <Settings /> Open Settings

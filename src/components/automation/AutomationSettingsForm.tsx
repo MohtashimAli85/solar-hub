@@ -7,7 +7,25 @@ import { isDesktop } from "@/lib/transport";
 import type { AutomationConfig } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { ChevronDown } from "lucide-react";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useInverterSettings } from "@/hooks/useInverterSettings";
 import { hourLabel, SectionTitle } from "./shared";
+
+function ChargerSourceRow() {
+  const { settings, isLoading } = useInverterSettings();
+  if (isLoading) return <Skeleton className="h-5 w-3/4" />;
+  if (!settings) return <p className="text-micro text-muted-foreground">Charger source: not read yet.</p>;
+  const value = settings.charger_source_priority_value;
+  const effect =
+    value === 0 ? " · the grid is not charging the battery" : value === 1 ? " · 1 means the grid is charging the battery" : "";
+  return (
+    <p className="text-micro text-muted-foreground">
+      Charger source: <span className="text-foreground">{settings.charger_source_priority}</span>
+      {value != null ? ` (${value})` : ""}
+      {effect}
+    </p>
+  );
+}
 
 type NumericKey =
   | "check_interval_minutes"
@@ -16,8 +34,16 @@ type NumericKey =
   | "sunrise_buffer_hours"
   | "oven_boost_amps"
   | "smart_load_drain_amps"
-  | "smart_load_drain_minutes";
-type TuningKey = NumericKey | "night_start_hour" | "notifications_enabled";
+  | "smart_load_drain_minutes"
+  | "grid_charge_max_soc";
+type TuningKey =
+  | NumericKey
+  | "night_start_hour"
+  | "notifications_enabled"
+  | "grid_charge_enabled"
+  | "avoid_grid_charge_peak"
+  | "peak_start_hour"
+  | "peak_end_hour";
 type Tuning = Pick<AutomationConfig, TuningKey>;
 
 const RANGES: Record<NumericKey, { min: number; max: number }> = {
@@ -28,9 +54,11 @@ const RANGES: Record<NumericKey, { min: number; max: number }> = {
   oven_boost_amps: { min: 0, max: 300 },
   smart_load_drain_amps: { min: 0, max: 300 },
   smart_load_drain_minutes: { min: 1, max: 60 },
+  grid_charge_max_soc: { min: 20, max: 95 },
 };
 
 const NIGHT_START_HOURS = [17, 18, 19, 20, 21, 22, 23];
+const ALL_HOURS = Array.from({ length: 24 }, (_, hour) => hour);
 
 function fieldError(key: NumericKey, value: number): string | null {
   const range = RANGES[key];
@@ -48,8 +76,13 @@ function pickTuning(config: AutomationConfig): Tuning {
     oven_boost_amps: config.oven_boost_amps,
     smart_load_drain_amps: config.smart_load_drain_amps,
     smart_load_drain_minutes: config.smart_load_drain_minutes,
+    grid_charge_max_soc: config.grid_charge_max_soc ?? 50,
     night_start_hour: config.night_start_hour,
     notifications_enabled: config.notifications_enabled,
+    grid_charge_enabled: config.grid_charge_enabled ?? false,
+    avoid_grid_charge_peak: config.avoid_grid_charge_peak ?? true,
+    peak_start_hour: config.peak_start_hour ?? 18,
+    peak_end_hour: config.peak_end_hour ?? 22,
   };
 }
 
@@ -199,6 +232,62 @@ export function AutomationSettingsForm({ config, saving, testing, onSave, onTest
               error={errors.check_interval_minutes}
               onChange={(value) => set("check_interval_minutes", value)}
             />
+          </div>
+
+          <div className="space-y-3 rounded-lg border border-border px-3 py-2.5">
+            <SectionTitle title="Charging from the grid" />
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <Label htmlFor="grid-charge">Charge the battery from the grid</Label>
+                <p className="text-micro text-muted-foreground">
+                  The sun is always the main source. The grid charges only when the battery is too low to ride out the longest recent evening or night outage and the sun can't fix it in time.
+                </p>
+              </div>
+              <Switch id="grid-charge" checked={form.grid_charge_enabled} onCheckedChange={(value) => set("grid_charge_enabled", value)} />
+            </div>
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <Label htmlFor="avoid-peak">Avoid grid charging in peak hours</Label>
+                <p className="text-micro text-muted-foreground">
+                  6–10 PM is LESCO's usual winter peak, but it is unverified. Check your bill and edit the window. Inside it the
+                  battery is still charged when it is within 5 points of the floor.
+                </p>
+              </div>
+              <Switch id="avoid-peak" checked={form.avoid_grid_charge_peak} onCheckedChange={(value) => set("avoid_grid_charge_peak", value)} />
+            </div>
+            {form.avoid_grid_charge_peak ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="peak-start">Peak starts</Label>
+                  <Select id="peak-start" value={form.peak_start_hour} onChange={(event) => set("peak_start_hour", Number(event.target.value))}>
+                    {ALL_HOURS.map((hour) => (
+                      <option key={hour} value={hour}>
+                        {hourLabel(hour)}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="peak-end">Peak ends</Label>
+                  <Select id="peak-end" value={form.peak_end_hour} onChange={(event) => set("peak_end_hour", Number(event.target.value))}>
+                    {ALL_HOURS.map((hour) => (
+                      <option key={hour} value={hour}>
+                        {hourLabel(hour)}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              </div>
+            ) : null}
+            <NumberField
+              id="grid-charge-max"
+              label="Charge only up to (%)"
+              help="The grid never charges the battery above this. The sun does the rest."
+              value={form.grid_charge_max_soc}
+              error={errors.grid_charge_max_soc}
+              onChange={(value) => set("grid_charge_max_soc", value)}
+            />
+            <ChargerSourceRow />
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border px-3 py-2.5">

@@ -93,7 +93,7 @@ function attemptTimeout(isLast, deadline, timeoutMs = ATTEMPT_TIMEOUT_MS) {
 
 // Strict JSON schema output, as Groq and the OpenAI family require it, needs
 // every object, nested ones too, to forbid extra keys.
-function strict(schema) {
+export function strict(schema) {
   if (Array.isArray(schema)) return schema.map(strict);
   if (schema === null || typeof schema !== "object") return schema;
   const out = Object.fromEntries(Object.entries(schema).map(([key, value]) => [key, strict(value)]));

@@ -275,6 +275,7 @@ mod tests {
                 .map(|(hour, w)| HourWeather { at: at(*hour, 0), temp_c: None, cloud_pct: None, radiation_w_m2: Some(*w) })
                 .collect(),
             daily: Vec::new(),
+            ..Forecast::default()
         }
     }
 

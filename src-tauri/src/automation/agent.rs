@@ -191,6 +191,10 @@ pub struct WeatherBrief {
     pub tonight_min_temp_c: Option<f64>,
     pub recent_nights_min_temp_c: Option<f64>,
     pub expected_pv_kwh_next_day: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forecast_confidence: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forecast_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -251,6 +255,37 @@ pub struct NightInput {
     /// reserve means waiting leaves battery unused.
     pub sunrise_soc_if_waiting: Option<f64>,
     pub recent_nights: Vec<NightOutcomeRow>,
+    pub grid_charge: Option<GridChargeBrief>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GridChargeBrief {
+    pub enabled: bool,
+    pub allowed: bool,
+    pub blocked_reason: Option<String>,
+    pub charging_now: bool,
+    pub grid_on: Option<bool>,
+    pub required_soc: f64,
+    pub outage_reserve_soc: Option<f64>,
+    pub refill_reserve_soc: f64,
+    pub shortfall_pct: f64,
+    pub rate_pct_per_hour: f64,
+    pub rate_measured: bool,
+    pub hours_left: f64,
+    pub reachable_soc: f64,
+    pub max_target_soc: f64,
+    pub sun_can_fix: Option<bool>,
+    pub peak_window: Option<String>,
+    pub in_peak_now: bool,
+    pub peak_ends_at: Option<String>,
+    pub failed_tonight: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct GridChargeAnswer {
+    pub on: bool,
+    #[serde(default)]
+    pub target_soc: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -260,6 +295,8 @@ pub struct NightPlan {
     pub recheck_minutes: f64,
     pub confidence: f64,
     pub reason: String,
+    #[serde(default)]
+    pub grid_charge: Option<GridChargeAnswer>,
     #[serde(default)]
     pub model: Option<String>,
 }

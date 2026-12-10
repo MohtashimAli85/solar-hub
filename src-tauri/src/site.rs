@@ -221,7 +221,7 @@ mod tests {
             sunrise: Some(day().and_hms_opt(7, 10, 0).unwrap()),
             sunset: Some(day().and_hms_opt(17, 20, 0).unwrap()),
         }];
-        Forecast { hourly, daily }
+        Forecast { hourly, daily, ..Forecast::default() }
     }
 
     fn now() -> NaiveDateTime {

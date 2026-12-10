@@ -79,6 +79,7 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
           <SunCurveCard
             forecast={automation.insights?.weather?.today_pv}
             measured={automation.insights?.weather?.today_measured}
+            check={automation.insights?.weather?.forecast_check}
             fetchedAt={automation.insights?.weather?.fetched_at}
             refreshing={automation.refreshingForecast}
             loading={automation.insightsLoading}

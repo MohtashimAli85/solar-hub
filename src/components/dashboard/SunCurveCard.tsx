@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { CHART_FONT, ChartTooltipBox, clock, toMs, VIZ } from "@/components/automation/shared";
 import { Skeleton } from "@/components/ui/skeleton";
 import { fmtNumber } from "@/lib/format";
-import type { MeasuredPv, PvPoint } from "@/lib/types";
+import type { ForecastCheck, MeasuredPv, PvPoint } from "@/lib/types";
 
 const USEFUL_W = 100;
 const HOUR_MS = 3_600_000;
@@ -19,6 +19,7 @@ interface Row {
   at: number;
   before?: number;
   ahead?: number;
+  model?: number;
   real?: number;
   house?: number;
   fromGrid?: [number, number];
@@ -152,6 +153,7 @@ function SunPlaceholder({ message }: { message: string | null }) {
 export function SunCurveCard({
   forecast,
   measured,
+  check,
   fetchedAt,
   refreshing,
   onRefresh,
@@ -161,6 +163,7 @@ export function SunCurveCard({
 }: {
   forecast: PvPoint[] | undefined;
   measured: MeasuredPv[] | undefined;
+  check?: ForecastCheck | null;
   fetchedAt: string | null | undefined;
   refreshing: boolean;
   onRefresh: () => void;
@@ -188,10 +191,16 @@ export function SunCurveCard({
   const real = parse(measured).filter((point) => point.ms >= start && point.ms <= end);
   const hasHouse = real.some((point) => point.house_w != null);
   const hasGrid = real.some((point) => (point.grid_w ?? 0) > 0);
+  const model = parse(check?.raw_today_pv)
+    .filter((point) => point.ms >= Math.max(start, now) && point.ms <= end)
+    .map((point) => ({ at: point.ms, watts: Math.max(0, point.watts) }));
+  const hasModel = model.length > 0;
 
-  const peak = sunny.reduce((best, point) => (point.watts > best.watts ? point : best), sunny[0]);
-  const { from, to } = crossings(sunny, USEFUL_W);
   const nowWatts = wattsAt(sunny, now);
+  const ahead = sunny.filter((point) => point.at > now);
+  const scope = hasModel && ahead.length > 1 ? ahead : sunny;
+  const peak = scope.reduce((best, point) => (point.watts > best.watts ? point : best), scope[0]);
+  const { from, to } = crossings(scope, USEFUL_W);
   const lastReal = real.length > 0 && now - real[real.length - 1].ms < 30 * 60_000 ? real[real.length - 1] : null;
 
   const rows: Row[] = [
@@ -211,10 +220,11 @@ export function SunCurveCard({
       heldBack: point.held_back,
     })),
   ];
-  if (nowWatts != null) rows.push({ at: now, before: nowWatts, ahead: nowWatts, now: true });
+  if (hasModel) rows.push(...model.map((point) => ({ at: point.at, model: point.watts })));
+  if (nowWatts != null) rows.push({ at: now, before: nowWatts, ahead: nowWatts, model: hasModel ? nowWatts : undefined, now: true });
   rows.sort((a, b) => a.at - b.at);
 
-  const highest = Math.max(peak.watts, USEFUL_W * 2, ...real.map((point) => Math.max(point.watts, point.house_w ?? 0)));
+  const highest = Math.max(peak.watts, USEFUL_W * 2, ...model.map((point) => point.watts), ...real.map((point) => Math.max(point.watts, point.house_w ?? 0)));
   const step = Y_STEPS.find((candidate) => Math.ceil((highest * 1.04) / candidate) <= 4) ?? 5000;
   const top = Math.ceil((highest * 1.04) / step) * step;
   const yTicks = Array.from({ length: Math.round(top / step) + 1 }, (_, index) => index * step);
@@ -226,14 +236,17 @@ export function SunCurveCard({
   const window =
     from != null && to != null
       ? `${USEFUL_W} W or more from ${clock(roundTime(from))} to ${clock(roundTime(to))}`
-      : `The panels won't reach ${USEFUL_W} W today`;
-  const summary = `${window} · peak about ${kwText(peak.watts)} around ${clock(peak.at)}`;
+      : scope !== sunny && scope[0].watts >= USEFUL_W && to != null
+        ? `${USEFUL_W} W or more until ${clock(roundTime(to))}`
+        : `The panels won't reach ${USEFUL_W} W ${scope !== sunny ? "for the rest of today" : "today"}`;
+  const summary = `${scope !== sunny ? "Rest of today: " : ""}${window} · peak about ${kwText(peak.watts)} around ${clock(peak.at)}`;
   const showNow = nowWatts != null || (now >= start && now <= end);
 
   return (
     <SunShell fetchedAt={fetchedAt} refreshing={refreshing} onRefresh={onRefresh}>
       <div className="space-y-0.5">
         <p className="text-sm tabular-nums">{summary}</p>
+        {check?.today_note ? <p className="text-xs text-muted-foreground">{check.today_note}</p> : null}
         {nowWatts != null ? (
           <p className="text-xs tabular-nums text-muted-foreground">
             Now: forecast {kwText(nowWatts)}
@@ -301,6 +314,11 @@ export function SunCurveCard({
                           Forecast <span className="text-foreground">{kwText(expected)}</span>
                         </p>
                       ) : null}
+                      {hasModel && label >= now && wattsAt(model, label) != null ? (
+                        <p className="text-muted-foreground">
+                          Model before scaling <span className="text-foreground">{kwText(wattsAt(model, label) ?? 0)}</span>
+                        </p>
+                      ) : null}
                       {nearest ? (
                         <p className="text-muted-foreground">
                           Panels <span className="text-foreground">{kwText(nearest.watts)}</span>
@@ -325,6 +343,18 @@ export function SunCurveCard({
                   type="linear"
                   stroke="none"
                   fill={FROM_GRID}
+                  activeDot={false}
+                  connectNulls
+                  isAnimationActive={false}
+                />
+              ) : null}
+              {hasModel ? (
+                <Line
+                  dataKey="model"
+                  type="monotone"
+                  stroke={VIZ.context}
+                  strokeWidth={1.5}
+                  dot={false}
                   activeDot={false}
                   connectNulls
                   isAnimationActive={false}
@@ -378,7 +408,8 @@ export function SunCurveCard({
         </div>
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-micro text-muted-foreground">
-        <LegendLine color={VIZ.accent} label="Forecast" />
+        <LegendLine color={VIZ.accent} label={hasModel ? "Forecast, scaled to today" : "Forecast"} />
+        {hasModel ? <LegendLine color={VIZ.context} label="Model before scaling" /> : null}
         <LegendLine color={REAL} label="Real panels" />
         {hasHouse ? <LegendLine color={HOUSE} label="House used" /> : null}
         {hasGrid ? <LegendArea color={FROM_GRID} label="House from grid" /> : null}

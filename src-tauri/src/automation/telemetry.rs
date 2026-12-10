@@ -13,6 +13,7 @@ const MIN_REFERENCE_RADIATION: f64 = 50.0;
 const MAX_RADIATION_RATIO: f64 = 2.5;
 pub const FULL_SOC: f64 = 99.5;
 
+#[derive(Clone)]
 pub struct EngineReading {
     pub soc: Option<f64>,
     pub discharge_a: f64,
@@ -29,6 +30,10 @@ pub struct EngineReading {
     pub smart_load: Option<bool>,
     /// The inverter's max total charge current setting.
     pub max_charge_a: Option<f64>,
+    /// The inverter's charger source setting: 0 Solar, 1 Utility Or Solar, 2 Solar only.
+    pub charger_priority: Option<u32>,
+    /// The inverter's max grid charge current setting.
+    pub utility_charge_a: Option<f64>,
     pub source: &'static str,
     pub nominal_v: f64,
     pub estimates_draw: bool,
@@ -75,6 +80,12 @@ impl EngineReading {
             .as_ref()
             .and_then(|s| s.max_total_charge_current)
             .filter(|amps| *amps > 0.0);
+        let charger_priority = snapshot.settings.as_ref().and_then(|s| s.charger_source_priority_value);
+        let utility_charge_a = snapshot
+            .settings
+            .as_ref()
+            .and_then(|s| s.max_utility_charge_current)
+            .filter(|amps| *amps > 0.0);
         let pv_w = snapshot.pv_watts();
         let load_w = snapshot.load_watts();
         let live = reading.is_live();
@@ -99,6 +110,8 @@ impl EngineReading {
                 mode,
                 smart_load,
                 max_charge_a,
+                charger_priority,
+                utility_charge_a,
                 source: "inverter",
                 nominal_v: config.battery_nominal_v,
                 estimates_draw: false,
@@ -124,6 +137,8 @@ impl EngineReading {
             mode,
             smart_load,
             max_charge_a,
+            charger_priority,
+            utility_charge_a,
             source,
             nominal_v: config.battery_nominal_v,
             estimates_draw: false,
@@ -157,6 +172,8 @@ impl EngineReading {
             mode: last_mode,
             smart_load: None,
             max_charge_a: None,
+            charger_priority: None,
+            utility_charge_a: None,
             source: "bms_only",
             nominal_v: config.battery_nominal_v,
             estimates_draw: false,

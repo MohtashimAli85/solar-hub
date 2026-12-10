@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { fmtDuration } from "@/lib/format";
-import type { AutomationPhase, SmartLoadInsight } from "@/lib/types";
+import type { AutomationPhase, GridChargeState, GridChargeStatus, SmartLoadInsight } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const PHASE_LABELS: Record<AutomationPhase, string> = {
@@ -50,6 +50,30 @@ export function modelLabel(id: string | null | undefined): string | null {
     .filter((part) => part !== "preview")
     .map((part) => (/^\d/.test(part) ? part : part.charAt(0).toUpperCase() + part.slice(1)))
     .join(" ");
+}
+
+export const GRID_CHARGE_LABELS: Record<GridChargeState, string> = {
+  off: "Off",
+  charging: "Charging",
+  waiting_for_grid: "Waiting for grid",
+  paused_peak: "Paused · peak hours",
+  not_seen: "Not seen",
+  failed: "Failed",
+};
+
+export const GRID_CHARGE_VARIANTS: Record<GridChargeState, "secondary" | "info" | "success" | "warning" | "destructive"> = {
+  off: "secondary",
+  charging: "success",
+  waiting_for_grid: "warning",
+  paused_peak: "warning",
+  not_seen: "destructive",
+  failed: "destructive",
+};
+
+export function gridChargeLine(status: { grid_charge?: GridChargeStatus | null }): string | null {
+  const grid = status.grid_charge;
+  if (!grid || grid.state === "off" || !grid.text) return null;
+  return grid.simulated ? `Dry run: ${grid.text}` : grid.text;
 }
 
 export function automationPhaseLabel(phase: AutomationPhase): string {

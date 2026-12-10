@@ -1,5 +1,5 @@
 import { InfoHint } from "@/components/shared/InfoHint";
-import { automationPhaseLabel, clock, PHASE_HINTS, PHASE_VARIANTS, relativeUntil } from "@/components/automation/shared";
+import { automationPhaseLabel, clock, gridChargeLine, GRID_CHARGE_LABELS, GRID_CHARGE_VARIANTS, PHASE_HINTS, PHASE_VARIANTS, relativeUntil } from "@/components/automation/shared";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -38,6 +38,7 @@ export function AutomationSummaryCard({ status, failed = false, onOpen }: { stat
   }
   const next = relativeUntil(status.next_check_at);
   const plan = planLine(status);
+  const gridLine = status.enabled ? gridChargeLine(status) : null;
   const pausedAt = status.last_event ? clock(status.last_event.timestamp) : null;
   const text = !status.enabled
     ? "Off. Turn it on to let the agent plan tonight's battery use."
@@ -68,6 +69,12 @@ export function AutomationSummaryCard({ status, failed = false, onOpen }: { stat
       </div>
       {plan && status.enabled ? <p className="text-lg font-semibold leading-tight tabular-nums">{plan}</p> : null}
       <p className="line-clamp-3 text-sm leading-snug text-muted-foreground">{text}</p>
+      {gridLine ? (
+        <div className="flex flex-wrap items-start gap-2">
+          <Badge variant={GRID_CHARGE_VARIANTS[status.grid_charge.state]}>{GRID_CHARGE_LABELS[status.grid_charge.state]}</Badge>
+          <p className="min-w-0 flex-1 basis-40 text-sm leading-snug">{gridLine}</p>
+        </div>
+      ) : null}
       <div className="mt-auto flex items-center justify-between gap-2 pt-1">
         <span className="text-xs tabular-nums text-muted-foreground">{status.enabled && next ? `Next check ${next}` : ""}</span>
         <Button variant="ghost" size="sm" onClick={onOpen}>

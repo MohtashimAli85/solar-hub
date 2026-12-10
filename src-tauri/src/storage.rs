@@ -433,6 +433,7 @@ pub fn save_saved_loads(app: &AppHandle, saved: &crate::automation::loads::Saved
 
 const SAVED_DAY_KEY: &str = "day_state";
 const SAVED_MODES_KEY: &str = "modes_saved";
+const GRID_CHARGE_KEY: &str = "grid_charge";
 
 pub fn load_saved_day(app: &AppHandle) -> Option<crate::automation::loads::SavedDay> {
     app.store(AUTOMATION_STORE)
@@ -461,6 +462,21 @@ pub fn save_saved_modes(app: &AppHandle, saved: &crate::automation::runner::Save
         .store(AUTOMATION_STORE)
         .map_err(|error| error.to_string())?;
     store.set(SAVED_MODES_KEY, json!(saved));
+    store.save().map_err(|error| error.to_string())
+}
+
+pub fn load_grid_charge(app: &AppHandle) -> Option<crate::automation::runner::SavedGridCharge> {
+    app.store(AUTOMATION_STORE)
+        .ok()
+        .and_then(|store| store.get(GRID_CHARGE_KEY))
+        .and_then(|value| serde_json::from_value(value).ok())
+}
+
+pub fn save_grid_charge(app: &AppHandle, saved: &crate::automation::runner::SavedGridCharge) -> Result<(), String> {
+    let store = app
+        .store(AUTOMATION_STORE)
+        .map_err(|error| error.to_string())?;
+    store.set(GRID_CHARGE_KEY, json!(saved));
     store.save().map_err(|error| error.to_string())
 }
 

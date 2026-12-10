@@ -4924,7 +4924,7 @@ mod tests {
             })
             .collect();
         let today = DayWeather { date: at(0, 0).date(), radiation_kwh_m2: None, sunshine_h: None, rain_prob_pct: None, temp_min_c: Some(24.0), sunrise: None, sunset: None };
-        Forecast { hourly, daily: vec![today] }
+        Forecast { hourly, daily: vec![today], ..Forecast::default() }
     }
 
     fn input<'a>(now: NaiveDateTime, soc: f64, pv: f64, load: f64, forecast: Option<&'a Forecast>, config: &'a AutomationConfig) -> LoadsInput<'a> {

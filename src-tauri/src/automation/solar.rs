@@ -19,8 +19,8 @@ const SLOT_PERCENTILE: f64 = 0.6;
 const MIN_RADIATION: f64 = 5.0;
 const LIVE_WINDOW_MINUTES: i64 = 30;
 const LIVE_MIN_EXPECTED_W: f64 = 300.0;
-const BRIGHT_FADE_MINUTES: f64 = 150.0;
-const DARK_FADE_MINUTES: f64 = 360.0;
+pub(crate) const BRIGHT_FADE_MINUTES: f64 = 150.0;
+pub(crate) const DARK_FADE_MINUTES: f64 = 360.0;
 const LIVE_RANGE: (f64, f64) = (0.15, 1.5);
 const SURELY_NOT_FULL_SOC: f64 = 90.0;
 const STEP_MINUTES: i64 = 15;
@@ -72,6 +72,17 @@ fn free_running(sample: &Sample) -> bool {
         Some(soc) => soc < HELD_BACK_SOC,
         None => sample.battery_v.is_some_and(|volts| volts < NOT_FULL_VOLTS),
     }
+}
+
+pub(crate) fn charge_cap(samples: &[Sample]) -> f64 {
+    samples.iter().filter_map(|s| s.battery_a).fold(0.0, f64::max)
+}
+
+/// The panels were not held back at this reading: the battery wasn't full
+/// and wasn't charging at the inverter's limit.
+pub(crate) fn runs_free(sample: &Sample, cap: f64) -> bool {
+    let capped = cap >= CHARGE_CAP_MIN_A && sample.battery_a.is_some_and(|amps| amps >= cap * CHARGE_CAP_SHARE);
+    free_running(sample) && !capped
 }
 
 fn slot_of(at: NaiveDateTime) -> usize {
@@ -231,7 +242,7 @@ mod tests {
                 hourly.push(HourWeather { at: at(day, hour, 0), temp_c: None, cloud_pct: None, radiation_w_m2: Some(radiation) });
             }
         }
-        Forecast { hourly, daily: Vec::new() }
+        Forecast { hourly, daily: Vec::new(), ..Forecast::default() }
     }
 
     fn sample(at: NaiveDateTime, pv: f64, soc: f64) -> Sample {
@@ -384,7 +395,7 @@ mod tests {
                 });
             }
         }
-        Forecast { hourly, daily: Vec::new() }
+        Forecast { hourly, daily: Vec::new(), ..Forecast::default() }
     }
 
     fn cloud_week() -> Vec<Sample> {

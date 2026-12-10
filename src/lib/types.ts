@@ -167,6 +167,11 @@ export interface AutomationConfig {
   ev_check_minute: number;
   ev_no_charge_above_pct: number;
   ev_remind_minutes: number;
+  grid_charge_enabled: boolean;
+  grid_charge_max_soc: number;
+  avoid_grid_charge_peak: boolean;
+  peak_start_hour: number;
+  peak_end_hour: number;
 }
 
 export type WaterPhase = "off" | "waiting" | "ready" | "done" | "missed";
@@ -375,6 +380,20 @@ export type AutomationPhase =
   | "paused"
   | "blocked";
 
+export type GridChargeState = "off" | "charging" | "waiting_for_grid" | "paused_peak" | "not_seen" | "failed";
+
+export interface GridChargeStatus {
+  state: GridChargeState;
+  target_soc: number | null;
+  since: LocalDateTime | null;
+  until: LocalDateTime | null;
+  rate_pct_per_hour: number | null;
+  reason: string | null;
+  text: string | null;
+  charger_priority: number | null;
+  simulated: boolean;
+}
+
 export interface AutomationStatus {
   ready?: boolean;
   enabled: boolean;
@@ -397,6 +416,7 @@ export interface AutomationStatus {
   history_dir: string;
   water: WaterStatus;
   loads: LoadsStatus;
+  grid_charge: GridChargeStatus;
 }
 
 /** Local wall-clock time without a zone, e.g. "2026-09-26T21:05:00". */
@@ -454,6 +474,15 @@ export interface MeasuredPv {
   grid_w?: number;
 }
 
+export interface ForecastCheck {
+  today_note: string | null;
+  today_factor_pct: number | null;
+  raw_today_pv: PvPoint[];
+  next_day_scale_pct: number | null;
+  confidence: "normal" | "reduced" | "low";
+  reason: string | null;
+}
+
 export interface WeatherSummary {
   next_day: DayOutlook | null;
   recent_avg_radiation_kwh_m2: number | null;
@@ -464,6 +493,7 @@ export interface WeatherSummary {
   hours_until_sunset: HourOutlook[];
   today_pv: PvPoint[];
   today_measured: MeasuredPv[];
+  forecast_check?: ForecastCheck | null;
   fetched_at: LocalDateTime | null;
 }
 

@@ -1,4 +1,4 @@
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_NOMINAL_V: f64 = 25.6;
@@ -120,6 +120,13 @@ pub struct AutomationConfig {
     /// Above this % no charge is needed, unless tomorrow can't charge it.
     pub ev_no_charge_above_pct: f64,
     pub ev_remind_minutes: u32,
+    /// Lets the app switch the inverter to charge the battery from the grid
+    /// when the night or a dark day would leave it short. Off until opted in.
+    pub grid_charge_enabled: bool,
+    pub avoid_grid_charge_peak: bool,
+    pub grid_charge_max_soc: f64,
+    pub peak_start_hour: u32,
+    pub peak_end_hour: u32,
 }
 
 impl AutomationConfig {
@@ -209,6 +216,11 @@ impl Default for AutomationConfig {
             ev_check_minute: 630,
             ev_no_charge_above_pct: 80.0,
             ev_remind_minutes: 30,
+            grid_charge_enabled: false,
+            avoid_grid_charge_peak: true,
+            grid_charge_max_soc: 50.0,
+            peak_start_hour: 18,
+            peak_end_hour: 22,
         }
     }
 }
@@ -261,6 +273,33 @@ impl AutomationConfig {
         self.ev_check_minute = self.ev_check_minute.clamp(360, 960);
         self.ev_no_charge_above_pct = self.ev_no_charge_above_pct.clamp(0.0, 100.0);
         self.ev_remind_minutes = self.ev_remind_minutes.clamp(5, 120);
+        self.grid_charge_max_soc = if self.grid_charge_max_soc.is_finite() { self.grid_charge_max_soc } else { 50.0 }
+            .clamp(20.0, 95.0)
+            .max(self.min_soc_percent + 5.0)
+            .min(95.0);
+        self.peak_start_hour = self.peak_start_hour.min(23);
+        self.peak_end_hour = self.peak_end_hour.min(23);
+    }
+
+    pub fn in_peak(&self, time: NaiveTime) -> bool {
+        if !self.avoid_grid_charge_peak || self.peak_start_hour == self.peak_end_hour {
+            return false;
+        }
+        let hour = time.hour();
+        if self.peak_start_hour < self.peak_end_hour {
+            hour >= self.peak_start_hour && hour < self.peak_end_hour
+        } else {
+            hour >= self.peak_start_hour || hour < self.peak_end_hour
+        }
+    }
+
+    pub fn peak_ends_at(&self, now: NaiveDateTime) -> Option<NaiveDateTime> {
+        if !self.in_peak(now.time()) {
+            return None;
+        }
+        let end_time = NaiveTime::from_hms_opt(self.peak_end_hour, 0, 0)?;
+        let today_end = now.date().and_time(end_time);
+        Some(if today_end > now { today_end } else { today_end + Duration::days(1) })
     }
 }
 
@@ -404,5 +443,78 @@ mod tests {
         };
         config.clamp_for_ui();
         assert_eq!(config.night_start_hour, 17);
+    }
+
+    fn at(hour: u32, minute: u32) -> NaiveTime {
+        NaiveTime::from_hms_opt(hour, minute, 0).unwrap()
+    }
+
+    #[test]
+    fn a_saved_file_without_grid_charging_leaves_it_off_with_the_default_peak_window() {
+        let saved = serde_json::json!({ "enabled": true, "dry_run": false });
+        let config = AutomationConfig::from_saved(Some(saved));
+        assert!(!config.grid_charge_enabled);
+        assert!(config.avoid_grid_charge_peak);
+        assert_eq!((config.peak_start_hour, config.peak_end_hour), (18, 22));
+        assert!(!AutomationConfig::from_saved(None).grid_charge_enabled);
+        assert!(!AutomationConfig::default().grid_charge_enabled);
+    }
+
+    #[test]
+    fn clamp_bounds_the_peak_hours() {
+        let mut config = AutomationConfig { peak_start_hour: 40, peak_end_hour: 99, ..AutomationConfig::default() };
+        config.clamp_for_ui();
+        assert_eq!((config.peak_start_hour, config.peak_end_hour), (23, 23));
+    }
+
+    #[test]
+    fn the_peak_window_holds_its_start_and_excludes_its_end() {
+        let config = AutomationConfig::default();
+        assert!(!config.in_peak(at(17, 59)));
+        assert!(config.in_peak(at(18, 0)));
+        assert!(config.in_peak(at(21, 59)));
+        assert!(!config.in_peak(at(22, 0)));
+    }
+
+    #[test]
+    fn a_peak_window_can_wrap_past_midnight() {
+        let config = AutomationConfig { peak_start_hour: 22, peak_end_hour: 2, ..AutomationConfig::default() };
+        assert!(config.in_peak(at(23, 0)));
+        assert!(config.in_peak(at(1, 30)));
+        assert!(!config.in_peak(at(2, 0)));
+        assert!(!config.in_peak(at(12, 0)));
+        let day = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        assert_eq!(config.peak_ends_at(day.and_time(at(23, 0))), Some(day.succ_opt().unwrap().and_time(at(2, 0))));
+        assert_eq!(config.peak_ends_at(day.and_time(at(1, 0))), Some(day.and_time(at(2, 0))));
+    }
+
+    #[test]
+    fn equal_hours_or_switching_it_off_means_no_peak_window() {
+        let same = AutomationConfig { peak_start_hour: 18, peak_end_hour: 18, ..AutomationConfig::default() };
+        assert!(!same.in_peak(at(18, 0)));
+        let off = AutomationConfig { avoid_grid_charge_peak: false, ..AutomationConfig::default() };
+        assert!(!off.in_peak(at(19, 0)));
+        let day = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        assert_eq!(off.peak_ends_at(day.and_time(at(19, 0))), None);
+        assert_eq!(AutomationConfig::default().peak_ends_at(day.and_time(at(19, 0))), Some(day.and_time(at(22, 0))));
+        assert_eq!(AutomationConfig::default().peak_ends_at(day.and_time(at(12, 0))), None);
+    }
+
+    #[test]
+    fn the_grid_charge_cap_defaults_to_fifty_and_is_clamped() {
+        assert_eq!(AutomationConfig::default().grid_charge_max_soc, 50.0);
+        let legacy: AutomationConfig = serde_json::from_value(serde_json::json!({ "enabled": true })).unwrap();
+        assert_eq!(legacy.grid_charge_max_soc, 50.0);
+        let clamped = |cap: f64, floor: f64| {
+            let mut config = AutomationConfig { grid_charge_max_soc: cap, min_soc_percent: floor, ..AutomationConfig::default() };
+            config.clamp_for_ui();
+            config.grid_charge_max_soc
+        };
+        assert_eq!(clamped(5.0, 20.0), 25.0, "never under the floor plus five");
+        assert_eq!(clamped(10.0, 10.0), 20.0);
+        assert_eq!(clamped(60.0, 20.0), 60.0);
+        assert_eq!(clamped(100.0, 20.0), 95.0);
+        assert_eq!(clamped(f64::NAN, 20.0), 50.0);
+        assert_eq!(clamped(50.0, 60.0), 65.0);
     }
 }

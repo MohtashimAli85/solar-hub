@@ -5,6 +5,7 @@ pub mod guardrails;
 pub mod history;
 pub mod insights;
 pub mod loads;
+pub mod nowcast;
 pub mod node;
 pub mod runner;
 pub mod solar;
@@ -42,6 +43,31 @@ pub enum Phase {
     Blocked,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GridChargeState {
+    #[default]
+    Off,
+    Charging,
+    WaitingForGrid,
+    PausedPeak,
+    NotSeen,
+    Failed,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct GridChargeStatus {
+    pub state: GridChargeState,
+    pub target_soc: Option<f64>,
+    pub since: Option<NaiveDateTime>,
+    pub until: Option<NaiveDateTime>,
+    pub rate_pct_per_hour: Option<f64>,
+    pub reason: Option<String>,
+    pub text: Option<String>,
+    pub charger_priority: Option<u32>,
+    pub simulated: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct LastEvent {
     pub timestamp: String,
@@ -72,6 +98,7 @@ pub struct AutomationStatus {
     pub history_dir: String,
     pub water: WaterStatus,
     pub loads: LoadsStatus,
+    pub grid_charge: GridChargeStatus,
 }
 
 impl Default for AutomationStatus {
@@ -98,6 +125,7 @@ impl Default for AutomationStatus {
             history_dir: String::new(),
             water: WaterStatus::default(),
             loads: LoadsStatus::default(),
+            grid_charge: GridChargeStatus::default(),
         }
     }
 }

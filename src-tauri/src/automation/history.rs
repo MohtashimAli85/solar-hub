@@ -17,6 +17,7 @@ const DECISION_HEADER: &str = "timestamp,window,mode,reserve_soc,recheck_minutes
 /// Decision files written before the `model` column; their header is widened
 /// in place the next time a row is added, and old rows read with no model.
 const LEGACY_DECISION_HEADER: &str = "timestamp,window,mode,reserve_soc,recheck_minutes,confidence,dry_run,applied,reason";
+const FORECAST_HEADER: &str = "date,forecast_wh,actual_wh";
 pub const CLOUD_SOURCE: &str = "cloud";
 const CLOUD_NEAR_MINUTES: i64 = 4;
 const COVERAGE_GAP_MINUTES: i64 = 15;
@@ -227,6 +228,40 @@ impl HistoryStore {
         }
         let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
         writeln!(file, "{line}")
+    }
+
+    /// Adds the day's forecast error to forecast/<month>.csv, or replaces the
+    /// day's row when it is already there. Nothing is written when the row
+    /// is unchanged.
+    pub fn save_forecast_day(&self, day: &ForecastDay) -> std::io::Result<()> {
+        let path = self.month_file("forecast", day.date);
+        let line = forecast_day_to_csv(day);
+        let prefix = format!("{},", day.date.format("%Y-%m-%d"));
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        let mut rows: Vec<String> = text.lines().skip(1).map(str::to_owned).collect();
+        match rows.iter_mut().find(|row| row.starts_with(&prefix)) {
+            Some(existing) if *existing == line => return Ok(()),
+            Some(existing) => *existing = line,
+            None => rows.push(line),
+        }
+        rows.sort();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&path, format!("{FORECAST_HEADER}\n{}\n", rows.join("\n")))
+    }
+
+    /// The saved forecast errors of the last `days` days before `today`, oldest first.
+    pub fn recent_forecast_days(&self, today: NaiveDate, days: i64) -> Vec<ForecastDay> {
+        let since = today - Duration::days(days);
+        let mut rows: Vec<ForecastDay> = [previous_month(today), today]
+            .iter()
+            .flat_map(|date| self.read_lines("forecast", *date))
+            .filter_map(|line| parse_forecast_day(&line))
+            .filter(|day| day.date >= since && day.date < today)
+            .collect();
+        rows.sort_by_key(|day| day.date);
+        rows
     }
 
     pub(crate) fn read_lines(&self, kind: &str, date: NaiveDate) -> Vec<String> {
@@ -686,6 +721,34 @@ fn minutes_between(start: NaiveDateTime, end: NaiveDateTime) -> f64 {
     (end - start).num_seconds() as f64 / 60.0
 }
 
+/// One day's forecast panel energy against what the panels gave, over the
+/// hours the battery didn't hold them back.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ForecastDay {
+    pub date: NaiveDate,
+    pub forecast_wh: f64,
+    pub actual_wh: f64,
+}
+
+impl ForecastDay {
+    pub fn ratio(&self) -> Option<f64> {
+        (self.forecast_wh > 0.0).then(|| self.actual_wh / self.forecast_wh)
+    }
+}
+
+fn forecast_day_to_csv(day: &ForecastDay) -> String {
+    format!("{},{:.0},{:.0}", day.date.format("%Y-%m-%d"), day.forecast_wh, day.actual_wh)
+}
+
+fn parse_forecast_day(line: &str) -> Option<ForecastDay> {
+    let mut fields = line.split(',');
+    Some(ForecastDay {
+        date: NaiveDate::parse_from_str(fields.next()?, "%Y-%m-%d").ok()?,
+        forecast_wh: fields.next()?.parse().ok()?,
+        actual_wh: fields.next()?.parse().ok()?,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DaySolar {
     pub date: NaiveDate,
@@ -903,6 +966,24 @@ mod tests {
     fn temp_store() -> (HistoryStore, PathBuf) {
         let dir = std::env::temp_dir().join(format!("solar-hub-history-{}", uuid::Uuid::new_v4()));
         (HistoryStore::new(dir.clone()), dir)
+    }
+
+    #[test]
+    fn forecast_errors_save_one_row_a_day_and_read_back() {
+        let (store, dir) = temp_store();
+        let day = |d: u32, forecast: f64, actual: f64| ForecastDay { date: at(d, 0, 0).date(), forecast_wh: forecast, actual_wh: actual };
+        store.save_forecast_day(&day(18, 5200.0, 4800.0)).unwrap();
+        store.save_forecast_day(&day(19, 4000.0, 300.0)).unwrap();
+        store.save_forecast_day(&day(19, 4100.0, 320.0)).unwrap();
+        store.save_forecast_day(&day(19, 4100.0, 320.0)).unwrap();
+        let text = fs::read_to_string(store.month_file("forecast", at(19, 0, 0).date())).unwrap();
+        assert_eq!(text.lines().count(), 3);
+        assert_eq!(text.lines().next(), Some(FORECAST_HEADER));
+        let rows = store.recent_forecast_days(at(20, 0, 0).date(), 7);
+        assert_eq!(rows, vec![day(18, 5200.0, 4800.0), day(19, 4100.0, 320.0)]);
+        assert!((rows[1].ratio().unwrap() - 320.0 / 4100.0).abs() < 1e-9);
+        assert!(store.recent_forecast_days(at(19, 0, 0).date(), 7).len() == 1);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
