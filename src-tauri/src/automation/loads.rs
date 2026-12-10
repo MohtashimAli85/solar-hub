@@ -1421,6 +1421,10 @@ struct GeyserControl {
     burst_day: bool,
     /// The verdict this step comes from a burst or a hand-switched element: its off isn't an inverter step-down.
     owned_verdict: bool,
+    /// The last press went out but its reply never came and the ESP32 couldn't say whether it took effect.
+    unsure_press: Option<(GeyserCommand, NaiveDateTime)>,
+    /// The family asked for this press on the panel, so a miss is retried as soon as the load has had its say.
+    quick: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1657,8 +1661,23 @@ impl LoadsMemory {
         self.grid_now = loads.map(str::to_string);
     }
 
+    pub fn unsure_press(&self) -> Option<(GeyserCommand, NaiveDateTime)> {
+        self.geyser.unsure_press.clone()
+    }
+
+    pub fn clear_unsure_press(&mut self) {
+        self.geyser.unsure_press = None;
+    }
+
+    /// A press the family asked for was dropped before anything went out.
+    pub fn geyser_cancelled(&mut self) {
+        self.geyser.manual = None;
+        self.geyser.card_press = false;
+    }
+
     pub fn geyser_sent(&mut self, command: &GeyserCommand, now: NaiveDateTime, sent: Sent) {
         self.geyser.last_sent_at = Some(now);
+        self.geyser.unsure_press = (sent == Sent::Unsure).then(|| (command.clone(), now));
         let presses: Vec<&str> = command.buttons.iter().map(|button| button.label()).collect();
         if sent == Sent::Unsure {
             self.elements.unsure = true;
@@ -1667,6 +1686,7 @@ impl LoadsMemory {
         }
         let ok = sent != Sent::Failed;
         let manual = self.geyser.manual.take();
+        let was_manual = manual.is_some();
         self.geyser.drawing_before_press = self.detector.running(LoadKind::Geyser).is_some();
         if let Some(manual) = manual.as_ref().filter(|_| ok) {
             for button in &manual.added {
@@ -1700,7 +1720,9 @@ impl LoadsMemory {
                 GeyserIntent::Off => None,
             };
         } else {
-            self.geyser.failed_on = Some(now.date());
+            if !was_manual {
+                self.geyser.failed_on = Some(now.date());
+            }
             self.geyser.pending = None;
         }
         self.geyser.check = Some(GeyserCheck {
@@ -4404,12 +4426,19 @@ fn manual_geyser(
         let message = match (request, running) {
             (GeyserIntent::On(target), Some(r)) if level_matches(r, target, config) => format!("The geyser is already on at {target:.0} W."),
             (_, Some(r)) => format!("The geyser draws {:.0} W, which isn't a level the app knows. Set it on the panel.", r.watts),
-            _ => "The geyser isn't drawing anything, so its elements are already off. Nothing pressed.".to_string(),
+            _ => "The geyser is already off: it isn't drawing anything, so nothing was pressed.".to_string(),
         };
         notify.push(Notice::info(GEYSER_TITLE, message));
         return None;
     };
     control.night_hold = matches!(request, GeyserIntent::On(_)) && !daytime;
+    control.quick = true;
+    if request == GeyserIntent::Off {
+        memory.holds.clear();
+        if let Some(slot) = control.burst_run.take().and_then(|index| control.bursts.get_mut(index)) {
+            slot.closed = true;
+        }
+    }
     let added = match request {
         GeyserIntent::On(target) => geyser_elements(target, config)
             .map(|wanted| buttons.iter().copied().filter(|button| if *button == Button::W800 { wanted.0 } else { wanted.1 }).collect())
@@ -4471,6 +4500,10 @@ fn toggle_element(
     control.failed_on = None;
     control.idle_off = intent == GeyserIntent::Off && running.is_none();
     control.card_press = true;
+    control.quick = true;
+    if !adding {
+        memory.holds.retain(|hold| hold.button != button);
+    }
     control.manual = Some(ManualPress { pressed: vec![button], added: if adding { vec![button] } else { Vec::new() } });
     let what = if adding { "on" } else { "off" };
     notify.push(Notice::info(GEYSER_TITLE, format!("You pressed {}: switching that element {what}.", button.label())));
@@ -4633,7 +4666,7 @@ fn geyser_command(
     }
     if let Some((intent, sent_at, attempts)) = control.pending {
         let fresh = control.reading_at.unwrap_or(now) >= sent_at + Duration::seconds(GEYSER_SETTLE_SECONDS);
-        let waited = fresh && now - sent_at >= Duration::minutes(GEYSER_COMMAND_WAIT_MINUTES);
+        let waited = fresh && (control.quick || now - sent_at >= Duration::minutes(GEYSER_COMMAND_WAIT_MINUTES));
         match (intent, running) {
             (GeyserIntent::Off, None) if fresh && control.idle_off && memory.elements.unsure => {
                 control.pending = None;
@@ -4825,6 +4858,7 @@ fn geyser_command(
         control.stepped_down_at = Some(now);
     }
     control.idle_off = false;
+    control.quick = false;
     let message = match (command.intent, running) {
         (GeyserIntent::On(watts), None) => format!("Switching the geyser on at {watts:.0} W ({}). {}", names(&command.buttons), verdict.note),
         (GeyserIntent::On(watts), Some(r)) if watts > r.watts => format!("Turning the geyser up to {watts:.0} W ({}). {}", names(&command.buttons), verdict.note),
@@ -6961,6 +6995,120 @@ mod tests {
         }
     }
 
+    fn drawing(watts: f64) -> Running {
+        Running { watts, since: at(11, 0) }
+    }
+
+    fn manual(memory: &mut LoadsMemory, intent: GeyserIntent, running: Option<&Running>) -> (Option<GeyserCommand>, Vec<Notice>) {
+        memory.geyser.room_w = 5000.0;
+        let mut notify = Vec::new();
+        let command = manual_geyser(memory, intent, running, true, &config(), &mut notify);
+        (command, notify)
+    }
+
+    #[test]
+    fn off_presses_only_the_elements_that_draw() {
+        for (watts, buttons) in [(800.0, vec![Button::W800]), (1200.0, vec![Button::W1200]), (2000.0, vec![Button::W800, Button::W1200])] {
+            let mut memory = LoadsMemory::default();
+            let running = drawing(watts);
+            memory.detector.running.insert(LoadKind::Geyser, running.clone());
+            let (command, _) = manual(&mut memory, GeyserIntent::Off, Some(&running));
+            assert_eq!(command, Some(GeyserCommand { intent: GeyserIntent::Off, buttons }), "{watts} W");
+            assert!(memory.geyser.quick);
+        }
+    }
+
+    #[test]
+    fn off_when_nothing_draws_says_already_off_and_presses_nothing() {
+        let mut memory = LoadsMemory::default();
+        let (command, notify) = manual(&mut memory, GeyserIntent::Off, None);
+        assert!(command.is_none());
+        assert!(notify.iter().any(|Notice { body, .. }| body.contains("already off")), "{notify:?}");
+    }
+
+    #[test]
+    fn off_where_the_first_press_does_not_land_presses_again_once_the_load_has_been_read() {
+        let config = config();
+        let off = Verdict { phase: LoadPhase::Stop, note: String::new(), watts: None, slot: None };
+        let mut memory = LoadsMemory::default();
+        let running = drawing(1200.0);
+        memory.detector.running.insert(LoadKind::Geyser, running.clone());
+        let (command, _) = manual(&mut memory, GeyserIntent::Off, Some(&running));
+        let command = command.unwrap();
+        memory.geyser_sent(&command, at(11, 0), Sent::Pressed);
+        let mut notify = Vec::new();
+
+        memory.geyser.reading_at = Some(at(11, 1));
+        assert!(geyser_command(&mut memory, &off, Some(&running), Control::VerifyOnly, at(11, 1), &config, &mut notify).is_none(), "the load hasn't had its say yet");
+        memory.geyser.reading_at = Some(at(11, 2));
+        let again = geyser_command(&mut memory, &off, Some(&running), Control::VerifyOnly, at(11, 2), &config, &mut notify).expect("still drawing after the load settled: pressed again");
+        assert_eq!(again.buttons, vec![Button::W1200]);
+        memory.geyser_sent(&again, at(11, 2), Sent::Pressed);
+
+        memory.geyser.reading_at = Some(at(11, 4));
+        assert!(geyser_command(&mut memory, &off, None, Control::VerifyOnly, at(11, 4), &config, &mut notify).is_none());
+        assert_eq!(memory.geyser.check.as_ref().map(|check| check.state), Some(CheckState::Confirmed));
+    }
+
+    #[test]
+    fn a_press_that_stays_unconfirmed_ends_as_not_confirmed_after_the_retries() {
+        let config = config();
+        let off = Verdict { phase: LoadPhase::Stop, note: String::new(), watts: None, slot: None };
+        let mut memory = LoadsMemory::default();
+        let running = drawing(800.0);
+        memory.detector.running.insert(LoadKind::Geyser, running.clone());
+        let (command, _) = manual(&mut memory, GeyserIntent::Off, Some(&running));
+        memory.geyser_sent(&command.unwrap(), at(11, 0), Sent::Pressed);
+        let mut notify = Vec::new();
+        memory.geyser.reading_at = Some(at(11, 2));
+        let again = geyser_command(&mut memory, &off, Some(&running), Control::VerifyOnly, at(11, 2), &config, &mut notify).unwrap();
+        memory.geyser_sent(&again, at(11, 2), Sent::Pressed);
+        memory.geyser.reading_at = Some(at(11, 4));
+        assert!(geyser_command(&mut memory, &off, Some(&running), Control::VerifyOnly, at(11, 4), &config, &mut notify).is_none());
+        assert!(memory.geyser_check_failed());
+    }
+
+    #[test]
+    fn on_from_nothing_presses_800_and_holds_it_for_one_burst() {
+        let mut memory = LoadsMemory::default();
+        let (command, _) = manual(&mut memory, GeyserIntent::On(800.0), None);
+        let command = command.unwrap();
+        assert_eq!(command, GeyserCommand { intent: GeyserIntent::On(800.0), buttons: vec![Button::W800] });
+        memory.geyser_sent(&command, at(11, 0), Sent::Pressed);
+        assert!(memory.holds.iter().any(|hold| hold.button == Button::W800));
+    }
+
+    #[test]
+    fn an_unanswered_press_is_remembered_and_never_repeated_before_the_load_is_read() {
+        let config = config();
+        let on = Verdict { phase: LoadPhase::Ready, note: String::new(), watts: Some(800.0), slot: None };
+        let mut memory = LoadsMemory::default();
+        let (command, _) = manual(&mut memory, GeyserIntent::On(800.0), None);
+        let command = command.unwrap();
+        memory.geyser_sent(&command, at(11, 0), Sent::Unsure);
+        assert_eq!(memory.unsure_press().map(|(sent, at)| (sent.buttons, at)), Some((vec![Button::W800], at(11, 0))));
+        let mut notify = Vec::new();
+        memory.geyser.reading_at = Some(at(11, 1));
+        assert!(geyser_command(&mut memory, &on, None, Control::Full, at(11, 1), &config, &mut notify).is_none());
+        memory.geyser_sent(&command, at(11, 1), Sent::Pressed);
+        assert!(memory.unsure_press().is_none());
+    }
+
+    #[test]
+    fn off_clears_the_hold_and_only_the_current_burst() {
+        let mut memory = LoadsMemory::default();
+        let running = drawing(800.0);
+        memory.detector.running.insert(LoadKind::Geyser, running.clone());
+        memory.holds.push(Hold { button: Button::W800, since: at(11, 0), heated_s: 0.0 });
+        memory.geyser.burst_run = Some(0);
+        let (command, _) = manual(&mut memory, GeyserIntent::Off, Some(&running));
+        assert!(command.is_some());
+        assert!(memory.holds.is_empty());
+        assert!(memory.geyser.burst_run.is_none());
+        assert!(memory.geyser.bursts[0].closed);
+        assert!(!memory.geyser.bursts[1].closed && !memory.geyser.bursts[2].closed);
+    }
+
     #[test]
     fn switching_off_toggles_the_elements_that_are_on() {
         let config = config();
@@ -7825,6 +7973,27 @@ mod tests {
         assert!(home.presses.iter().all(|(_, intent, buttons)| buttons == &vec![Button::W800] && matches!(intent, GeyserIntent::On(800.0) | GeyserIntent::Off)));
         assert!(home.memory.geyser_heated_at.is_none(), "bursts never mark the water hot");
         assert!(home.memory.geyser.night_for.is_none(), "no night heating after a burst day");
+    }
+
+    #[test]
+    fn a_manual_press_that_fails_after_its_retries_leaves_the_days_next_burst_running() {
+        let mut home = Home::rainy();
+        home.run((9, 0), (10, 58));
+        let load = home.load(at(11, 0));
+        let mut input = day_at(at(11, 0), home.soc, 150.0, load, home.sky, home.config);
+        input.grid_on = Some(true);
+        input.geyser_request = Some(GeyserRequest::Switch(GeyserIntent::On(800.0)));
+        let result = step(&mut home.memory, &input);
+        let command = result.geyser_command.expect("the panel press goes out");
+        home.memory.geyser_sent(&command, at(11, 0), Sent::Failed);
+        assert_eq!(home.memory.geyser.failed_on, None, "a failed manual press must not stop the automation");
+        let mut now = at(11, 2);
+        while now <= at(18, 0) {
+            home.tick(now, None);
+            now += Duration::minutes(2);
+        }
+        let last_on = home.on_presses().into_iter().last().expect("a burst still starts");
+        assert_eq!((last_on.hour(), last_on.minute() / 5), (17, 0), "{:?}", home.presses);
     }
 
     #[test]

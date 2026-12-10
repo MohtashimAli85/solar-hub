@@ -304,6 +304,7 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "skip_hotplate_today" => to_json(auto::skip_hotplate_today(app.clone(), app.state()).await),
         "read_scooter_now" => to_json(auto::read_scooter_now(app.state(), app.state(), arg(args, "powerCycle")?).await),
         "get_geyser_remote" => to_json(auto::get_geyser_remote(app.state()).await),
+        "get_geyser_jobs" => to_json(auto::get_geyser_jobs(app.state()).await),
         "press_geyser_button" => to_json(auto::press_geyser_button(app.state(), arg(args, "name")?).await),
         "switch_geyser" => to_json(auto::switch_geyser(app.state(), arg(args, "watts")?).await),
         "toggle_geyser_element" => to_json(auto::toggle_geyser_element(app.state(), arg(args, "name")?).await),

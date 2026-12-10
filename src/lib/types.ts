@@ -350,6 +350,14 @@ export interface GeyserRemoteStatus {
   last_heard_s_ago: number | null;
 }
 
+export type GeyserJobKey = "800" | "1200" | "up" | "down" | "on" | "off";
+
+export interface GeyserJob {
+  key: GeyserJobKey;
+  phase: "queued" | "working" | "done" | "note" | "failed";
+  message: string;
+}
+
 export interface AutomationLastEvent {
   timestamp: string;
   message: string;

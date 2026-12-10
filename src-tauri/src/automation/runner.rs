@@ -27,7 +27,9 @@ use crate::automation::{AutomationState, Phase};
 use crate::battery::reading::BatteryReading;
 use crate::battery::types::BatterySnapshot;
 use crate::battery::BatteryState;
-use crate::geyser::{Button, GeyserRemote, PressOutcome};
+use crate::geyser::jobs::{failure_text, step_text, JobPhase};
+use crate::geyser::press::{landing, press_reliably, Landing, End, AUTOMATIC_PLAN, MANUAL_PLAN};
+use crate::geyser::{Button, GeyserRemote};
 use crate::inverter::client::SolarClient;
 use crate::inverter::types::{output_mode_name, InverterSnapshot};
 use crate::notifications::{Importance, NotificationSink, Notifier, Reading as NotifyReading};
@@ -146,6 +148,7 @@ const EARLY_START_MIN_SOC: f64 = 60.0;
 const GEYSER_REMOTE_RECHECK: Duration = Duration::from_secs(600);
 const GEYSER_REMOTE_RETRY: Duration = Duration::from_secs(30);
 const GEYSER_PRESS_GAP: Duration = Duration::from_millis(1500);
+const UNSURE_PRESS_EXPIRY: Duration = Duration::from_secs(30 * 60);
 const BATTERY_CHECK_SETTLE: Duration = Duration::from_secs(12);
 const BATTERY_SAMPLES: usize = 5;
 const BATTERY_SAMPLE_GAP: Duration = Duration::from_secs(2);
@@ -1303,6 +1306,7 @@ async fn loads_reminder(
     let namings = std::mem::take(&mut *state.load_namings.lock().await);
     let appliances = state.appliances.lock().await.clone();
     let geyser_request = state.geyser_request.lock().await.take();
+    let request_key = geyser_request.map(request_key);
     let (geyser_heard_at, geyser_heard_button) = geyser_heard(config, now).await.unzip();
     if !memory.loads_restored {
         memory.loads_restored = true;
@@ -1436,6 +1440,13 @@ async fn loads_reminder(
     if let Some(line) = &step.log {
         loads_log(state, now, line);
     }
+    if let Some(key) = request_key.filter(|_| step.geyser_command.is_none()) {
+        if let Some(id) = state.geyser_jobs.id_of(key) {
+            let note = step.notify.iter().rev().find(|notice| notice.importance == Importance::Info && notice.title == loads::GEYSER_TITLE);
+            let message = note.map_or_else(|| "Nothing to press.".to_string(), |notice| notice.body.clone());
+            state.geyser_jobs.update(key, id, JobPhase::Note, message);
+        }
+    }
     if let Some(command) = step.geyser_command {
         tracing::info!("geyser: pressing {:?} for {:?} — {}", command.buttons, command.intent, step.status.geyser.row.note.as_deref().unwrap_or(""));
         let night = ctx.clock.window() != Window::Day || now >= ctx.clock.sunset_today;
@@ -1451,7 +1462,7 @@ async fn loads_reminder(
         };
         let mut next = Some((command, false));
         while let Some((command, undoing)) = next.take() {
-            let sent = press_and_record(state, services, memory, &command, now, config).await;
+            let Some(sent) = press_and_record(state, services, memory, &command, now, config, request_key.filter(|_| !undoing)).await else { break };
             let Some(before_w) = before.filter(|_| sent != loads::Sent::Failed) else { break };
             tokio::time::sleep(BATTERY_CHECK_SETTLE).await;
             let Some(after_w) = battery_draw_w(services.battery).await else { break };
@@ -1497,6 +1508,7 @@ async fn loads_reminder(
         next_at = Some(now);
     }
     let mut status = step.status;
+    finish_checked_jobs(state, status.geyser.check.as_ref());
     status.ev.reading = scooter.busy().await;
     status.ev.read_error = scooter.last_error().await;
     state.set_status(|current| current.loads = status).await;
@@ -1626,6 +1638,39 @@ fn adopt_late_write(engine: &Engine<'_>, written: &mut Option<u32>, effective: &
     }
 }
 
+fn request_key(request: loads::GeyserRequest) -> &'static str {
+    match request {
+        loads::GeyserRequest::Toggle(button) => button.as_str(),
+        loads::GeyserRequest::Switch(loads::GeyserIntent::Off) => "off",
+        loads::GeyserRequest::Switch(loads::GeyserIntent::On(_)) => "on",
+    }
+}
+
+fn button_names(command: &GeyserCommand) -> String {
+    command.buttons.iter().map(|button| button.label()).collect::<Vec<_>>().join(" and ")
+}
+
+const JOB_CHECK_PATIENCE: Duration = Duration::from_secs(15 * 60);
+
+fn finish_checked_jobs(state: &AutomationState, check: Option<&loads::GeyserCheck>) {
+    let jobs = &state.geyser_jobs;
+    for (key, id, waited) in jobs.awaiting_check() {
+        match check {
+            Some(check) if check.state == loads::CheckState::Confirmed => jobs.update(&key, id, JobPhase::Done, "Confirmed on the load."),
+            Some(check) if check.state == loads::CheckState::NotConfirmed => {
+                let message = if key == "on" {
+                    format!("{} It may also be switched off at its own Power button, or the remote isn't reaching it. The app never presses Power.", check.note)
+                } else {
+                    check.note.clone()
+                };
+                jobs.update(&key, id, JobPhase::Failed, message);
+            }
+            _ if waited > JOB_CHECK_PATIENCE => jobs.update(&key, id, JobPhase::Note, "Pressed; the load hasn't shown it yet."),
+            _ => {}
+        }
+    }
+}
+
 async fn press_and_record(
     state: &AutomationState,
     services: &Services<'_>,
@@ -1633,13 +1678,24 @@ async fn press_and_record(
     command: &GeyserCommand,
     now: NaiveDateTime,
     config: &AutomationConfig,
-) -> loads::Sent {
+    job_key: Option<&'static str>,
+) -> Option<loads::Sent> {
     let buttons: Vec<&str> = command.buttons.iter().map(|button| button.as_str()).collect();
-    let sent = press_geyser(config, command).await;
+    let job = job_key.and_then(|key| state.geyser_jobs.id_of(key).map(|id| (key, id)));
+    if job.is_none() && !clear_to_press(memory, config, now).await {
+        loads_log(state, now, &serde_json::json!({ "at": now, "pressed": buttons, "held": "an earlier press was never confirmed and may have gone out" }));
+        return None;
+    }
+    let Some(sent) = press_geyser(state, config, command, job).await else {
+        memory.loads.geyser_cancelled();
+        loads_log(state, now, &serde_json::json!({ "at": now, "pressed": buttons, "dropped": "a newer press replaced it" }));
+        return None;
+    };
     loads_log(state, now, &serde_json::json!({ "at": now, "pressed": buttons, "ok": sent == loads::Sent::Pressed, "sent": format!("{sent:?}") }));
     if sent == loads::Sent::Failed {
         let message = match command.intent {
             loads::GeyserIntent::Off => "The ESP32 geyser remote didn't answer, so nothing was pressed and the geyser's elements are still on. Switch them off on the panel.",
+            loads::GeyserIntent::On(_) if job.is_some() => "The ESP32 geyser remote didn't answer, so nothing was pressed. Try again from the panel.",
             loads::GeyserIntent::On(_) => "The ESP32 geyser remote didn't answer, so nothing was pressed. Back to reminders for today.",
         };
         services.notifier.send(Importance::Alert, loads::GEYSER_TITLE, message);
@@ -1647,7 +1703,49 @@ async fn press_and_record(
         services.notifier.clear_alerts(loads::GEYSER_TITLE);
     }
     memory.loads.geyser_sent(command, now, sent);
-    sent
+    if let Some((key, id)) = job {
+        match sent {
+            loads::Sent::Pressed => state.geyser_jobs.await_check(key, id, format!("Pressed {}, checking the load…", button_names(command))),
+            loads::Sent::Unsure => state.geyser_jobs.await_check(key, id, format!("Sent {}, but the geyser remote never confirmed it. Checking the load to see if it went through…", button_names(command))),
+            loads::Sent::Failed => {}
+        }
+    }
+    Some(sent)
+}
+
+/// The app's own presses wait while an earlier press that never got a reply
+/// is still unaccounted for: the ESP32's status says whether it took effect,
+/// and a second press on a guess would undo it.
+async fn clear_to_press(memory: &mut EngineMemory, config: &AutomationConfig, now: NaiveDateTime) -> bool {
+    let Some((earlier, at)) = memory.loads.unsure_press() else { return true };
+    let ago = (now - at).to_std().unwrap_or_default();
+    if ago > UNSURE_PRESS_EXPIRY {
+        memory.loads.clear_unsure_press();
+        return true;
+    }
+    let Some(button) = earlier.buttons.last().copied() else {
+        memory.loads.clear_unsure_press();
+        return true;
+    };
+    match GeyserRemote::new(&config.geyser_esp32_host).status().await {
+        Ok(status) => match landing(&status, button, ago) {
+            Landing::NotLanded => {
+                tracing::info!("geyser: the unanswered {} press never took effect: pressing is clear", button.as_str());
+                memory.loads.clear_unsure_press();
+                true
+            }
+            Landing::Landed => {
+                tracing::info!("geyser: the unanswered {} press did take effect: not pressing again", button.as_str());
+                memory.loads.geyser_sent(&earlier, at, loads::Sent::Pressed);
+                false
+            }
+            Landing::Unverifiable => false,
+        },
+        Err(error) => {
+            tracing::warn!("geyser: can't check the unanswered press ({error}): not pressing");
+            false
+        }
+    }
 }
 
 /// At night a press is read on the live battery, which needs the battery to
@@ -1701,25 +1799,54 @@ async fn battery_draw_w(battery: &BatteryState) -> Option<f64> {
     (samples.len() >= 3).then(|| samples.iter().sum::<f64>() / samples.len() as f64)
 }
 
-async fn press_geyser(config: &AutomationConfig, command: &GeyserCommand) -> loads::Sent {
+/// `None` means a newer press from the panel replaced this one before
+/// anything went out.
+async fn press_geyser(state: &AutomationState, config: &AutomationConfig, command: &GeyserCommand, job: Option<(&'static str, u64)>) -> Option<loads::Sent> {
     let remote = GeyserRemote::new(&config.geyser_esp32_host);
+    let jobs = &state.geyser_jobs;
+    let epoch = jobs.engine_epoch();
+    let plan = if job.is_some() { &MANUAL_PLAN } else { &AUTOMATIC_PLAN };
+    let cancelled = || job.is_some() && jobs.engine_epoch() != epoch;
     for (index, button) in command.buttons.iter().enumerate() {
         if index > 0 {
             tokio::time::sleep(GEYSER_PRESS_GAP).await;
         }
-        match remote.try_press(*button).await {
-            PressOutcome::Pressed => {}
-            PressOutcome::Unsure(error) => {
-                tracing::warn!("geyser remote may have pressed {} (no reply): {error}", button.as_str());
-                return loads::Sent::Unsure;
+        let end = press_reliably(&remote, *button, plan, &cancelled, &mut |step| {
+            if let Some((key, id)) = job {
+                jobs.update(key, id, JobPhase::Working, step_text(step));
             }
-            PressOutcome::Failed(error) => {
+        })
+        .await;
+        let first = index == 0;
+        match &end {
+            End::Pressed { checked } => {
+                if *checked {
+                    tracing::info!("geyser remote gave no reply to {} but its status shows the press", button.as_str());
+                }
+            }
+            End::Unverified(error) => {
+                tracing::warn!("geyser remote may have pressed {} (no reply, can't check): {error}", button.as_str());
+                return Some(loads::Sent::Unsure);
+            }
+            End::Rejected(error) | End::NotPressed(error) => {
                 tracing::warn!("geyser remote could not press {}: {error}", button.as_str());
-                return if index == 0 { loads::Sent::Failed } else { loads::Sent::Unsure };
+                if let (Some((key, id)), true) = (job, first) {
+                    jobs.update(key, id, JobPhase::Failed, failure_text(&end));
+                }
+                return Some(if first { loads::Sent::Failed } else { loads::Sent::Unsure });
+            }
+            End::Cancelled { may_have_gone } => {
+                if first && !may_have_gone {
+                    if let Some((key, id)) = job {
+                        jobs.update(key, id, JobPhase::Note, failure_text(&end));
+                    }
+                    return None;
+                }
+                return Some(loads::Sent::Unsure);
             }
         }
     }
-    loads::Sent::Pressed
+    Some(loads::Sent::Pressed)
 }
 
 /// Bluetooth reads take a while, so they run beside the engine and the
@@ -6209,5 +6336,51 @@ mod tests {
         assert_eq!(input.outage_window_days, 14);
         assert_eq!(input.longest_outage.unwrap().before_sun_hours, 4.6);
         assert_eq!(input.outages.len(), 1);
+    }
+
+    async fn esp32_saying(body: &'static str) -> AutomationConfig {
+        let router = axum::Router::new().route("/status", axum::routing::get(move || async move { body }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        AutomationConfig { geyser_esp32_host: host, ..AutomationConfig::default() }
+    }
+
+    fn unanswered_800(memory: &mut EngineMemory) {
+        let command = GeyserCommand { intent: loads::GeyserIntent::On(800.0), buttons: vec![Button::W800] };
+        memory.loads.geyser_sent(&command, at(3, 11, 0), loads::Sent::Unsure);
+    }
+
+    #[tokio::test]
+    async fn an_app_press_waits_while_the_esp32_shows_the_unanswered_one_went_out() {
+        let config = esp32_saying(r#"{"ok":true,"uptime_s":5000,"last_button":"800","last_pressed_s_ago":8}"#).await;
+        let mut memory = EngineMemory::default();
+        unanswered_800(&mut memory);
+        assert!(!clear_to_press(&mut memory, &config, at(3, 11, 0) + chrono::Duration::seconds(12)).await);
+        assert!(memory.loads.unsure_press().is_none(), "taken as pressed, so the load check carries on from there");
+    }
+
+    #[tokio::test]
+    async fn an_app_press_goes_ahead_when_the_esp32_shows_the_unanswered_one_never_took_effect() {
+        let config = esp32_saying(r#"{"ok":true,"uptime_s":5000,"last_button":"800","last_pressed_s_ago":600}"#).await;
+        let mut memory = EngineMemory::default();
+        unanswered_800(&mut memory);
+        assert!(clear_to_press(&mut memory, &config, at(3, 11, 0) + chrono::Duration::seconds(12)).await);
+        assert!(memory.loads.unsure_press().is_none());
+    }
+
+    #[tokio::test]
+    async fn an_app_press_waits_while_the_unanswered_one_cannot_be_checked() {
+        let config = AutomationConfig { geyser_esp32_host: "127.0.0.1:1".into(), ..AutomationConfig::default() };
+        let mut memory = EngineMemory::default();
+        unanswered_800(&mut memory);
+        assert!(!clear_to_press(&mut memory, &config, at(3, 11, 5)).await);
+        assert!(memory.loads.unsure_press().is_some());
+    }
+
+    #[tokio::test]
+    async fn with_no_unanswered_press_nothing_is_checked() {
+        let config = AutomationConfig { geyser_esp32_host: "127.0.0.1:1".into(), ..AutomationConfig::default() };
+        assert!(clear_to_press(&mut EngineMemory::default(), &config, at(3, 11, 5)).await);
     }
 }

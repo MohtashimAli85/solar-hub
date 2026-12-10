@@ -2,7 +2,11 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub mod jobs;
+pub mod press;
+
 const TIMEOUT: Duration = Duration::from_secs(5);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The geyser panel's buttons as the ESP32 firmware names them. 800 and 1200
 /// each toggle one heating element; 2000 W is both elements on.
@@ -62,11 +66,17 @@ pub struct RemoteStatus {
     pub last_heard_s_ago: Option<u64>,
 }
 
+/// How one press request ended. `NotSent` never reached the ESP32 (connect
+/// error, refused, DNS, connect timeout), so sending it again is safe.
+/// `Unknown` was sent but never answered properly (reply timeout, dropped
+/// connection, 5xx): the ESP32 may have gone ahead and pressed. `Rejected`
+/// was answered with a 4xx: nothing went out.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PressOutcome {
-    Pressed,
-    Unsure(String),
-    Failed(String),
+pub enum Attempt {
+    Landed,
+    NotSent(String),
+    Unknown(String),
+    Rejected(String),
 }
 
 #[derive(Deserialize)]
@@ -78,12 +88,17 @@ struct Reply {
 pub struct GeyserRemote {
     base: String,
     http: reqwest::Client,
+    timeout: Duration,
 }
 
 impl GeyserRemote {
     pub fn new(host: &str) -> Self {
-        let http = reqwest::Client::builder().timeout(TIMEOUT).build().unwrap_or_default();
-        Self { base: base_url(host), http }
+        Self::with_timeouts(host, TIMEOUT, CONNECT_TIMEOUT)
+    }
+
+    fn with_timeouts(host: &str, timeout: Duration, connect_timeout: Duration) -> Self {
+        let http = reqwest::Client::builder().timeout(timeout).connect_timeout(connect_timeout).build().unwrap_or_default();
+        Self { base: base_url(host), http, timeout }
     }
 
     pub async fn status(&self) -> Result<RemoteStatus, String> {
@@ -98,27 +113,15 @@ impl GeyserRemote {
         parse_status(code, &body)
     }
 
-    pub async fn press(&self, button: Button) -> Result<(), String> {
-        match self.try_press(button).await {
-            PressOutcome::Pressed => Ok(()),
-            PressOutcome::Unsure(error) | PressOutcome::Failed(error) => Err(error),
-        }
-    }
-
-    /// A press whose request reached the ESP32 but timed out waiting for the
-    /// reply may still have gone out: the firmware answers after sending the IR.
-    pub async fn try_press(&self, button: Button) -> PressOutcome {
+    pub async fn send(&self, button: Button) -> Attempt {
         let response = match self.http.post(press_url(&self.base, button)).send().await {
             Ok(response) => response,
-            Err(error) if error.is_timeout() && !error.is_connect() => return PressOutcome::Unsure(self.unreachable(&error)),
-            Err(error) => return PressOutcome::Failed(self.unreachable(&error)),
+            Err(error) if is_not_sent(&error) => return Attempt::NotSent(self.unreachable(&error)),
+            Err(error) => return Attempt::Unknown(self.unreachable(&error)),
         };
         let code = response.status().as_u16();
         let body = response.text().await.unwrap_or_default();
-        match check_reply(code, &body) {
-            Ok(()) => PressOutcome::Pressed,
-            Err(error) => PressOutcome::Failed(error),
-        }
+        classify_reply(code, &body)
     }
 
     fn unreachable(&self, error: &reqwest::Error) -> String {
@@ -130,7 +133,7 @@ impl GeyserRemote {
         }
         tracing::warn!("geyser remote request to {} failed: {cause}", self.base);
         if error.is_timeout() {
-            format!("geyser remote at {} didn't answer within {} s", self.base, TIMEOUT.as_secs())
+            format!("geyser remote at {} didn't answer within {} s", self.base, self.timeout.as_secs())
         } else {
             format!("geyser remote not reachable at {}", self.base)
         }
@@ -158,13 +161,22 @@ fn parse_status(code: u16, body: &str) -> Result<RemoteStatus, String> {
     serde_json::from_str(body).map_err(|_| "geyser remote sent a reply the app doesn't understand".to_string())
 }
 
-fn check_reply(code: u16, body: &str) -> Result<(), String> {
-    if (200..300).contains(&code) {
-        return Ok(());
-    }
+fn is_not_sent(error: &reqwest::Error) -> bool {
+    error.is_connect() || error.is_builder()
+}
+
+fn reply_error(code: u16, body: &str) -> String {
     match serde_json::from_str::<Reply>(body).ok().and_then(|reply| reply.error) {
-        Some(error) => Err(format!("geyser remote answered {code}: {error}")),
-        None => Err(format!("geyser remote answered {code}")),
+        Some(error) => format!("geyser remote answered {code}: {error}"),
+        None => format!("geyser remote answered {code}"),
+    }
+}
+
+fn classify_reply(code: u16, body: &str) -> Attempt {
+    match code {
+        200..=299 => Attempt::Landed,
+        400..=499 => Attempt::Rejected(reply_error(code, body)),
+        _ => Attempt::Unknown(reply_error(code, body)),
     }
 }
 
@@ -214,13 +226,13 @@ mod tests {
     }
 
     #[test]
-    fn errors_carry_the_firmware_message() {
+    fn replies_are_sorted_by_whether_anything_went_out() {
         assert_eq!(
-            check_reply(400, r#"{"ok":false,"error":"unknown button"}"#),
-            Err("geyser remote answered 400: unknown button".into())
+            classify_reply(400, r#"{"ok":false,"error":"unknown button"}"#),
+            Attempt::Rejected("geyser remote answered 400: unknown button".into())
         );
-        assert_eq!(check_reply(502, "oops"), Err("geyser remote answered 502".into()));
-        assert_eq!(check_reply(200, r#"{"ok":true,"button":"power"}"#), Ok(()));
+        assert_eq!(classify_reply(502, "oops"), Attempt::Unknown("geyser remote answered 502".into()));
+        assert_eq!(classify_reply(200, r#"{"ok":true,"button":"power"}"#), Attempt::Landed);
     }
 
     #[tokio::test]
@@ -241,7 +253,7 @@ mod tests {
         let remote = GeyserRemote::new(&address.to_string());
         assert_eq!(remote.status().await.unwrap().rssi, Some(-68));
         for button in Button::ALL {
-            assert_eq!(remote.press(button).await, Ok(()));
+            assert_eq!(remote.send(button).await, Attempt::Landed);
         }
     }
 
@@ -249,5 +261,49 @@ mod tests {
     async fn an_unreachable_device_says_so() {
         let error = GeyserRemote::new("127.0.0.1:1").status().await.unwrap_err();
         assert_eq!(error, "geyser remote not reachable at http://127.0.0.1:1");
+    }
+
+    async fn serve(router: Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        address.to_string()
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_never_reached_the_esp32() {
+        let remote = GeyserRemote::new("127.0.0.1:1");
+        assert!(matches!(remote.send(Button::W800).await, Attempt::NotSent(_)));
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_never_comes_may_still_have_pressed() {
+        let address = serve(Router::new().route(
+            "/press",
+            post(|| async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                StatusCode::OK
+            }),
+        ))
+        .await;
+        let remote = GeyserRemote::with_timeouts(&address, Duration::from_millis(200), Duration::from_millis(200));
+        assert!(matches!(remote.send(Button::W800).await, Attempt::Unknown(_)));
+    }
+
+    #[tokio::test]
+    async fn answers_are_sorted_over_http() {
+        let address = serve(
+            Router::new()
+                .route("/press", post(|Query(params): Query<BTreeMap<String, String>>| async move {
+                    match params.get("button").map(String::as_str) {
+                        Some("800") => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": "unknown button"}))),
+                        _ => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"ok": false}))),
+                    }
+                })),
+        )
+        .await;
+        let remote = GeyserRemote::new(&address);
+        assert!(matches!(remote.send(Button::W800).await, Attempt::Rejected(_)));
+        assert!(matches!(remote.send(Button::W1200).await, Attempt::Unknown(_)));
     }
 }

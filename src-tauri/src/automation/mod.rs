@@ -143,6 +143,7 @@ pub struct AutomationState {
     pub appliances: Arc<Mutex<Vec<loads::Appliance>>>,
     pub load_namings: Arc<Mutex<Vec<String>>>,
     pub geyser_request: Arc<Mutex<Option<loads::GeyserRequest>>>,
+    pub geyser_jobs: Arc<crate::geyser::jobs::Jobs>,
     /// Bumped whenever the family changes a load, so an AI round planned on
     /// the old state is dropped instead of making them wait for it.
     pub loads_changed: Arc<Notify>,
@@ -187,6 +188,7 @@ impl AutomationState {
             appliances: Arc::new(Mutex::new(Vec::new())),
             load_namings: Arc::new(Mutex::new(Vec::new())),
             geyser_request: Arc::new(Mutex::new(None)),
+            geyser_jobs: Arc::new(crate::geyser::jobs::Jobs::default()),
             loads_changed: Arc::new(Notify::new()),
             loads_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             battery_source_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),

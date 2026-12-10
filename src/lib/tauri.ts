@@ -27,6 +27,7 @@ import type {
   DiscoveredDevice,
   EnergySummary,
   GeyserButton,
+  GeyserJob,
   GeyserRemoteStatus,
   MeterInfo,
   MeterNumber,
@@ -233,6 +234,7 @@ export const skipHotplateToday = () => invoke<AutomationStatus>("skip_hotplate_t
 export const readScooterNow = (powerCycle: boolean) => invoke<ScooterReading>("read_scooter_now", { powerCycle });
 
 export const getGeyserRemote = () => invoke<GeyserRemoteStatus>("get_geyser_remote");
+export const getGeyserJobs = () => invoke<GeyserJob[]>("get_geyser_jobs");
 
 export const pressGeyserButton = (name: GeyserButton) => invoke<void>("press_geyser_button", { name });
 export const switchGeyser = (watts: number | null) => invoke<void>("switch_geyser", { watts });

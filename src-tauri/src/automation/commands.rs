@@ -2,6 +2,8 @@ use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
 use super::config::AutomationConfig;
+use crate::geyser::jobs::{finish_direct, step_text, Job, JobPhase};
+use crate::geyser::press::{press_reliably, Step, MANUAL_PLAN};
 use crate::geyser::{Button, GeyserRemote, RemoteStatus};
 use crate::scooter::{ScooterReading, ScooterState};
 use super::history::DecisionRow;
@@ -270,6 +272,8 @@ pub async fn read_scooter_now(
     reading
 }
 
+const WAITING: &str = "Reading the load to work out what to press…";
+
 async fn geyser_remote(state: &AutomationState) -> Result<GeyserRemote, String> {
     let host = state.config().await.geyser_esp32_host;
     if host.is_empty() {
@@ -288,8 +292,32 @@ pub async fn get_geyser_remote(state: State<'_, AutomationState>) -> Result<Remo
 }
 
 #[tauri::command]
+pub async fn get_geyser_jobs(state: State<'_, AutomationState>) -> Result<Vec<Job>, String> {
+    Ok(state.geyser_jobs.snapshot())
+}
+
+/// Temperature presses: sent in the background, retried when they never
+/// reached the ESP32, and checked on its status before any retry when the
+/// reply never came. A newer press of the same button replaces the old one.
+#[tauri::command]
 pub async fn press_geyser_button(state: State<'_, AutomationState>, name: String) -> Result<(), String> {
-    geyser_remote(&state).await?.press(button(&name)?).await
+    let button = match button(&name)? {
+        button @ (Button::TempUp | Button::TempDown) => button,
+        _ => return Err(format!("{name} isn't a temperature button")),
+    };
+    let remote = geyser_remote(&state).await?;
+    let jobs = state.geyser_jobs.clone();
+    let key = button.as_str();
+    let id = jobs.begin(key, false, &step_text(Step::Sending));
+    tauri::async_runtime::spawn(async move {
+        let cancelled = || !jobs.is_current(key, id);
+        let end = press_reliably(&remote, button, &MANUAL_PLAN, &cancelled, &mut |step| {
+            jobs.update(key, id, JobPhase::Working, step_text(step));
+        })
+        .await;
+        finish_direct(&jobs, key, id, &end);
+    });
+    Ok(())
 }
 
 /// On at a level (`watts`) or off (`None`), worked out and checked like the
@@ -307,6 +335,8 @@ pub async fn switch_geyser(state: State<'_, AutomationState>, watts: Option<f64>
         }
         None => GeyserIntent::Off,
     };
+    let key = if intent == GeyserIntent::Off { "off" } else { "on" };
+    state.geyser_jobs.begin(key, true, WAITING);
     *state.geyser_request.lock().await = Some(GeyserRequest::Switch(intent));
     state.loads_touched();
     Ok(())
@@ -324,6 +354,7 @@ pub async fn toggle_geyser_element(state: State<'_, AutomationState>, name: Stri
         button @ (Button::W800 | Button::W1200) => button,
         _ => return Err(format!("{name} isn't an element button")),
     };
+    state.geyser_jobs.begin(button.as_str(), true, WAITING);
     *state.geyser_request.lock().await = Some(GeyserRequest::Toggle(button));
     state.loads_touched();
     Ok(())

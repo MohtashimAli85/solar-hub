@@ -355,6 +355,7 @@ pub fn run() {
             automation::commands::hotplate_done,
             automation::commands::skip_hotplate_today,
             automation::commands::get_geyser_remote,
+            automation::commands::get_geyser_jobs,
             automation::commands::press_geyser_button,
             automation::commands::switch_geyser,
             automation::commands::toggle_geyser_element,
