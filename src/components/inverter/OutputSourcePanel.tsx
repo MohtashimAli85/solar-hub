@@ -95,7 +95,7 @@ export function OutputSourcePanel({
 
         <div
           className={cn(
-            "rounded-lg border border-border px-3 py-2.5 @xl:flex @xl:items-center",
+            "rounded-lg border border-border px-3 py-2.5",
             (disabled || smartLoadPending) && "opacity-60",
           )}
         >

@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 export function SwitchRow({
   title,
   state,
+  action,
   description,
   control,
   dim,
@@ -11,6 +12,7 @@ export function SwitchRow({
 }: {
   title: string;
   state?: string;
+  action?: ReactNode;
   description: ReactNode;
   control: ReactNode;
   dim?: boolean;
@@ -22,6 +24,7 @@ export function SwitchRow({
         <p className="text-sm font-medium">
           {title}
           {state ? <span className="text-xs text-muted-foreground"> {state}</span> : null}
+          {action ? <> <span className="text-xs text-muted-foreground">·</span> {action}</> : null}
         </p>
         <p className="text-micro leading-snug text-muted-foreground">{description}</p>
       </div>

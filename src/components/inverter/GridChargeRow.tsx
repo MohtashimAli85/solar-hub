@@ -52,14 +52,12 @@ export function GridChargeRow({ settings, control, disabled, className }: { sett
         title="Let the app decide"
         state={autoOn ? "on" : "off"}
         dim={autoPending}
-        description={
-          <>
-            {`Charges from the grid only in an emergency, up to ${limit}%${peak}`}{" "}
-            <Button variant="ghost" size="sm" className="h-auto px-1 py-0 align-baseline text-micro font-medium underline pointer-coarse:h-auto" onClick={onOpenSettings}>
-              Settings
-            </Button>
-          </>
+        action={
+          <Button variant="ghost" size="sm" className="h-auto px-1 py-0 align-baseline text-xs font-medium whitespace-nowrap underline pointer-coarse:h-auto" onClick={onOpenSettings}>
+            Settings
+          </Button>
         }
+        description={`Charges from the grid only in an emergency, up to ${limit}%${peak}`}
         control={config ? <Switch checked={autoOn} disabled={autoPending} onCheckedChange={onSetAuto} /> : <Skeleton className="h-5 w-9" />}
       />
     </div>
