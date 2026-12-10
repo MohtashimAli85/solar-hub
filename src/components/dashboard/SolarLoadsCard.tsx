@@ -734,7 +734,7 @@ export function SolarLoadsCard({
         ? { label: "Hot enough", icon: Check, run: onGeyserDone, busy: geyserPending }
         : undefined,
     extras: [
-      ...(geyser.asking_since && !quiet ? [{ value: "x:not-today", label: "Not today", run: () => onGeyserCloudy(false) }] : []),
+      ...((geyser.asking_since || geyser.rainy_plan) && !quiet ? [{ value: "x:not-today", label: "Not today", run: () => onGeyserCloudy(false) }] : []),
       ...(canSwitch
         ? [
             ...geyserLevels.map((watts) => ({ value: `x:on-${watts}`, label: `Switch on at ${watts} W`, run: () => onSwitchGeyser(watts) })),

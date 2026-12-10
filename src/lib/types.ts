@@ -202,6 +202,7 @@ export interface GeyserStatus extends LoadRow {
   watch_until: LocalDateTime | null;
   elements: GeyserElements | null;
   asking_since: LocalDateTime | null;
+  rainy_plan: boolean;
 }
 
 export type ElementState = "heating" | "keep_warm" | "off";
