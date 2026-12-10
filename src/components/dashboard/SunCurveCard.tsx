@@ -2,7 +2,7 @@ import { Area, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveCont
 import { RefreshCw, SunMedium } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { CHART_FONT, ChartTooltipBox, chartStep, clock, toMs, VIZ } from "@/components/automation/shared";
+import { CHART_FONT, ChartTooltipBox, clock, toMs, VIZ } from "@/components/automation/shared";
 import { Skeleton } from "@/components/ui/skeleton";
 import { fmtNumber } from "@/lib/format";
 import type { MeasuredPv, PvPoint } from "@/lib/types";
@@ -10,6 +10,7 @@ import type { MeasuredPv, PvPoint } from "@/lib/types";
 const USEFUL_W = 100;
 const HOUR_MS = 3_600_000;
 const FIVE_MIN_MS = 300_000;
+const Y_STEPS = [100, 200, 500, 1000, 2000, 5000];
 const REAL = "var(--foreground)";
 const HOUSE = VIZ.contextStrong;
 const FROM_GRID = VIZ.context;
@@ -116,7 +117,7 @@ function SunShell({
   children: ReactNode;
 }) {
   return (
-    <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
+    <section className="flex h-full flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <h3 className="inline-flex items-center gap-2 text-label font-semibold uppercase tracking-wide text-muted-foreground">
           <SunMedium className="size-4" aria-hidden /> Sun today
@@ -213,10 +214,10 @@ export function SunCurveCard({
   if (nowWatts != null) rows.push({ at: now, before: nowWatts, ahead: nowWatts, now: true });
   rows.sort((a, b) => a.at - b.at);
 
-  const highest = Math.max(peak.watts, ...real.map((point) => Math.max(point.watts, point.house_w ?? 0))) / 1000;
-  const step = chartStep(highest);
-  const top = Math.max(step, Math.ceil(highest / step) * step);
-  const yTicks = Array.from({ length: Math.round(top / step) + 1 }, (_, index) => index * step * 1000);
+  const highest = Math.max(peak.watts, USEFUL_W * 2, ...real.map((point) => Math.max(point.watts, point.house_w ?? 0)));
+  const step = Y_STEPS.find((candidate) => Math.ceil((highest * 1.04) / candidate) <= 4) ?? 5000;
+  const top = Math.ceil((highest * 1.04) / step) * step;
+  const yTicks = Array.from({ length: Math.round(top / step) + 1 }, (_, index) => index * step);
   const xTicks: number[] = [];
   for (let tick = Math.ceil(start / HOUR_MS) * HOUR_MS; tick <= end; tick += HOUR_MS) {
     if (new Date(tick).getHours() % 3 === 0) xTicks.push(tick);
@@ -241,138 +242,140 @@ export function SunCurveCard({
           </p>
         ) : null}
       </div>
-      <div className="h-44 shrink-0" role="img" aria-label={`Expected solar output today against the real output so far. ${summary}.`}>
-        <ResponsiveContainer width="100%" height="100%" minHeight={176}>
-          <ComposedChart data={rows} margin={{ top: 8, right: 0, bottom: 0, left: 0 }}>
-            <CartesianGrid vertical={false} stroke={VIZ.grid} />
-            <XAxis
-              dataKey="at"
-              type="number"
-              scale="time"
-              domain={[start, end]}
-              ticks={xTicks}
-              tickFormatter={(value: number) => clock(value).replace(":00", "")}
-              tick={{ fontSize: CHART_FONT, fill: VIZ.ink }}
-              tickLine={false}
-              axisLine={false}
-            />
-            <YAxis
-              orientation="right"
-              domain={[0, top * 1000]}
-              ticks={yTicks}
-              tickFormatter={(value: number) => `${fmtNumber(value / 1000, step < 1 ? 1 : 0)} kW`}
-              tick={{ fontSize: CHART_FONT, fill: VIZ.ink }}
-              tickLine={false}
-              axisLine={false}
-              width={44}
-            />
-            <ReferenceLine
-              y={USEFUL_W}
-              stroke={VIZ.contextStrong}
-              strokeDasharray="3 3"
-              label={{ value: `${USEFUL_W} W`, position: "insideBottomLeft", fontSize: CHART_FONT, fill: VIZ.ink }}
-            />
-            {showNow ? (
-              <ReferenceLine
-                x={now}
-                stroke={VIZ.contextStrong}
-                label={{ value: "now", position: "insideTopLeft", fontSize: CHART_FONT, fill: VIZ.ink }}
+      <div className="relative min-h-56 flex-1" role="img" aria-label={`Expected solar output today against the real output so far. ${summary}.`}>
+        <div className="absolute inset-0">
+          <ResponsiveContainer width="100%" height="100%">
+            <ComposedChart data={rows} margin={{ top: 8, right: 0, bottom: 0, left: 0 }}>
+              <CartesianGrid vertical={false} stroke={VIZ.grid} />
+              <XAxis
+                dataKey="at"
+                type="number"
+                scale="time"
+                domain={[start, end]}
+                ticks={xTicks}
+                tickFormatter={(value: number) => clock(value).replace(":00", "")}
+                tick={{ fontSize: CHART_FONT, fill: VIZ.ink }}
+                tickLine={false}
+                axisLine={false}
               />
-            ) : null}
-            <Tooltip
-              cursor={{ stroke: VIZ.contextStrong, strokeWidth: 1 }}
-              content={({ active, label }) => {
-                if (!active || typeof label !== "number") return null;
-                const expected = wattsAt(sunny, label);
-                const nearest = real.reduce<(typeof real)[number] | null>(
-                  (best, point) =>
-                    Math.abs(point.ms - label) < 10 * 60_000 && (!best || Math.abs(point.ms - label) < Math.abs(best.ms - label))
-                      ? point
-                      : best,
-                  null,
-                );
-                return (
-                  <ChartTooltipBox>
-                    <p className="font-medium">{clock(label)}</p>
-                    {expected != null ? (
-                      <p className="text-muted-foreground">
-                        Forecast <span className="text-foreground">{kwText(expected)}</span>
-                      </p>
-                    ) : null}
-                    {nearest ? (
-                      <p className="text-muted-foreground">
-                        Panels <span className="text-foreground">{kwText(nearest.watts)}</span>
-                        {nearest.held_back ? " · battery full, panels held back" : ""}
-                      </p>
-                    ) : null}
-                    {nearest?.house_w != null ? (
-                      <>
+              <YAxis
+                orientation="right"
+                domain={[0, top]}
+                ticks={yTicks}
+                tickFormatter={(value: number) => (value === 0 ? "0" : kwText(value))}
+                tick={{ fontSize: CHART_FONT, fill: VIZ.ink }}
+                tickLine={false}
+                axisLine={false}
+                width={56}
+              />
+              <ReferenceLine
+                y={USEFUL_W}
+                stroke={VIZ.contextStrong}
+                strokeDasharray="3 3"
+                label={{ value: `${USEFUL_W} W`, position: "insideBottomLeft", fontSize: CHART_FONT, fill: VIZ.ink }}
+              />
+              {showNow ? (
+                <ReferenceLine
+                  x={now}
+                  stroke={VIZ.contextStrong}
+                  label={{ value: "now", position: "insideTopLeft", fontSize: CHART_FONT, fill: VIZ.ink }}
+                />
+              ) : null}
+              <Tooltip
+                cursor={{ stroke: VIZ.contextStrong, strokeWidth: 1 }}
+                content={({ active, label }) => {
+                  if (!active || typeof label !== "number") return null;
+                  const expected = wattsAt(sunny, label);
+                  const nearest = real.reduce<(typeof real)[number] | null>(
+                    (best, point) =>
+                      Math.abs(point.ms - label) < 10 * 60_000 && (!best || Math.abs(point.ms - label) < Math.abs(best.ms - label))
+                        ? point
+                        : best,
+                    null,
+                  );
+                  return (
+                    <ChartTooltipBox>
+                      <p className="font-medium">{clock(label)}</p>
+                      {expected != null ? (
                         <p className="text-muted-foreground">
-                          House <span className="text-foreground">{kwText(nearest.house_w)}</span>
+                          Forecast <span className="text-foreground">{kwText(expected)}</span>
                         </p>
-                        {houseSplit(nearest) ? <p className="text-muted-foreground">{houseSplit(nearest)}</p> : null}
-                      </>
-                    ) : null}
-                  </ChartTooltipBox>
-                );
-              }}
-            />
-            {hasGrid ? (
-              <Area
-                dataKey="fromGrid"
-                type="linear"
-                stroke="none"
-                fill={FROM_GRID}
+                      ) : null}
+                      {nearest ? (
+                        <p className="text-muted-foreground">
+                          Panels <span className="text-foreground">{kwText(nearest.watts)}</span>
+                          {nearest.held_back ? " · battery full, panels held back" : ""}
+                        </p>
+                      ) : null}
+                      {nearest?.house_w != null ? (
+                        <>
+                          <p className="text-muted-foreground">
+                            House <span className="text-foreground">{kwText(nearest.house_w)}</span>
+                          </p>
+                          {houseSplit(nearest) ? <p className="text-muted-foreground">{houseSplit(nearest)}</p> : null}
+                        </>
+                      ) : null}
+                    </ChartTooltipBox>
+                  );
+                }}
+              />
+              {hasGrid ? (
+                <Area
+                  dataKey="fromGrid"
+                  type="linear"
+                  stroke="none"
+                  fill={FROM_GRID}
+                  activeDot={false}
+                  connectNulls
+                  isAnimationActive={false}
+                />
+              ) : null}
+              <Line
+                dataKey="before"
+                type="monotone"
+                stroke={VIZ.accent}
+                strokeWidth={2}
+                strokeDasharray="4 4"
+                dot={false}
                 activeDot={false}
                 connectNulls
                 isAnimationActive={false}
               />
-            ) : null}
-            <Line
-              dataKey="before"
-              type="monotone"
-              stroke={VIZ.accent}
-              strokeWidth={2}
-              strokeDasharray="4 4"
-              dot={false}
-              activeDot={false}
-              connectNulls
-              isAnimationActive={false}
-            />
-            <Line
-              dataKey="ahead"
-              type="monotone"
-              stroke={VIZ.accent}
-              strokeWidth={2}
-              dot={false}
-              activeDot={false}
-              connectNulls
-              isAnimationActive={false}
-            />
-            {hasHouse ? (
               <Line
-                dataKey="house"
-                type="linear"
-                stroke={HOUSE}
+                dataKey="ahead"
+                type="monotone"
+                stroke={VIZ.accent}
                 strokeWidth={2}
                 dot={false}
                 activeDot={false}
                 connectNulls
                 isAnimationActive={false}
               />
-            ) : null}
-            <Line
-              dataKey="real"
-              type="linear"
-              stroke={REAL}
-              strokeWidth={2}
-              dot={false}
-              activeDot={false}
-              connectNulls
-              isAnimationActive={false}
-            />
-          </ComposedChart>
-        </ResponsiveContainer>
+              {hasHouse ? (
+                <Line
+                  dataKey="house"
+                  type="linear"
+                  stroke={HOUSE}
+                  strokeWidth={2}
+                  dot={false}
+                  activeDot={false}
+                  connectNulls
+                  isAnimationActive={false}
+                />
+              ) : null}
+              <Line
+                dataKey="real"
+                type="linear"
+                stroke={REAL}
+                strokeWidth={2}
+                dot={false}
+                activeDot={false}
+                connectNulls
+                isAnimationActive={false}
+              />
+            </ComposedChart>
+          </ResponsiveContainer>
+        </div>
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-micro text-muted-foreground">
         <LegendLine color={VIZ.accent} label="Forecast" />
