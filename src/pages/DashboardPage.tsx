@@ -5,6 +5,7 @@ import { BillCard } from "@/components/dashboard/BillCard";
 import { UnitsCard } from "@/components/dashboard/UnitsCard";
 import { SolarLoadsCard } from "@/components/dashboard/SolarLoadsCard";
 import { SunCurveCard } from "@/components/dashboard/SunCurveCard";
+import { GridChargePanel } from "@/components/inverter/GridChargePanel";
 import { OutputSourcePanel } from "@/components/inverter/OutputSourcePanel";
 import { useAutomation } from "@/hooks/useAutomation";
 import { useBattery } from "@/hooks/useBattery";
@@ -55,7 +56,7 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
       />
 
       <div className="grid gap-4 lg:grid-cols-5">
-        <div className={onItsOwn ? "lg:col-span-5" : "lg:col-span-3"}>
+        <div className={onItsOwn ? "space-y-4 lg:col-span-5" : "space-y-4 lg:col-span-3"}>
           <OutputSourcePanel
             settings={settings}
             pending={settingsHook.setPriority.isPending}
@@ -64,7 +65,19 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
             onSetSmartLoad={(enabled) => settingsHook.setSmartLoad.mutate(enabled)}
             onRefresh={settingsHook.refresh}
             refreshing={settingsHook.isFetching}
-            className="h-full"
+          />
+          <GridChargePanel
+            settings={settings}
+            reading={battery.reading ?? null}
+            config={automation.config}
+            status={automation.status}
+            chargerPending={settingsHook.setCharger.isPending}
+            autoPending={automation.saveConfig.isPending}
+            onSetCharger={(value) => settingsHook.setCharger.mutate(value)}
+            onSetAuto={(enabled) => {
+              if (automation.config) automation.saveConfig.mutate({ ...automation.config, grid_charge_enabled: enabled });
+            }}
+            onOpenSettings={onOpenSettings}
           />
         </div>
         {onItsOwn ? null : (
