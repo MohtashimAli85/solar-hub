@@ -20,7 +20,7 @@ function planLine(status: AutomationStatus): string | null {
 export function AutomationSummaryCard({ status, failed = false, onOpen }: { status: AutomationStatus | undefined; failed?: boolean; onOpen: () => void }) {
   if (!status) {
     return (
-      <section className="flex h-full min-h-40 flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
+      <section className="flex min-h-40 flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
         <h3 className="inline-flex items-center gap-2 text-label font-semibold uppercase tracking-wide text-muted-foreground">
           <BrainCircuit className="size-4" aria-hidden /> Automation
         </h3>
@@ -51,7 +51,7 @@ export function AutomationSummaryCard({ status, failed = false, onOpen }: { stat
         : status.ai_reason ?? "Waiting for the first check…";
 
   return (
-    <section className="flex h-full flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
+    <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
       <div className="flex items-center justify-between gap-2">
         <h3 className="inline-flex items-center gap-2 text-label font-semibold uppercase tracking-wide text-muted-foreground">
           <BrainCircuit className="size-4" aria-hidden /> Automation
@@ -75,7 +75,7 @@ export function AutomationSummaryCard({ status, failed = false, onOpen }: { stat
           <p className="min-w-0 flex-1 basis-40 text-sm leading-snug">{gridLine}</p>
         </div>
       ) : null}
-      <div className="mt-auto flex items-center justify-between gap-2 pt-1">
+      <div className="flex items-center justify-between gap-2 pt-1">
         <span className="text-xs tabular-nums text-muted-foreground">{status.enabled && next ? `Next check ${next}` : ""}</span>
         <Button variant="ghost" size="sm" onClick={onOpen}>
           Open <ArrowRight />

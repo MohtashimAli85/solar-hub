@@ -15,9 +15,12 @@ interface CommandHeroProps {
   inverterUpdatedAt: number | null;
   sunset: string | null;
   outlook: SunOutlook | null;
+  gridChargeLimit?: number | null;
   batteryLoading: boolean;
   inverterLoading: boolean;
 }
+
+const GRID_ONLY_PV_WATTS = 50;
 
 function wattsParts(watts: number): { value: string; unit: string } {
   const abs = Math.abs(watts);
@@ -32,7 +35,7 @@ function ageText(updatedAt: number | null, now: number): string | null {
   return `updated ${fmtDuration(seconds / 60)} ago`;
 }
 
-export function CommandHero({ feed, inverter, inverterUpdatedAt, sunset, outlook, batteryLoading, inverterLoading }: CommandHeroProps) {
+export function CommandHero({ feed, inverter, inverterUpdatedAt, sunset, outlook, gridChargeLimit = null, batteryLoading, inverterLoading }: CommandHeroProps) {
   const now = useNow(10_000);
   const fields = inverter?.fields ?? {};
   const source = feed.source;
@@ -42,6 +45,7 @@ export function CommandHero({ feed, inverter, inverterUpdatedAt, sunset, outlook
   const cloudOk = inverter != null;
   const age = ageText(inverterUpdatedAt, now);
   const stale = inverterUpdatedAt != null && now - inverterUpdatedAt > 120_000;
+  const pvWatts = inverter ? flowPowerWatts(inverter.pv_panel_flow) ?? fieldPowerWatts(fields, ["pvInputPower", "generationPower", "pvPower"]) : null;
 
   return (
     <section className="overflow-hidden rounded-xl border border-border bg-card">
@@ -55,7 +59,7 @@ export function CommandHero({ feed, inverter, inverterUpdatedAt, sunset, outlook
 
       <div className={cn("grid grid-cols-1 sm:grid-cols-2 sm:divide-x", COLUMN_CLASS[columns])}>
         {hasBattery ? <BatteryColumn feed={feed} loading={batteryLoading} now={now} /> : null}
-        {showRate ? <RateColumn reading={feed.reading} loading={batteryLoading} now={now} sunset={sunset} outlook={outlook} /> : null}
+        {showRate ? <RateColumn reading={feed.reading} loading={batteryLoading} now={now} sunset={sunset} outlook={outlook} gridChargeLimit={gridChargeLimit} pvWatts={pvWatts} /> : null}
         <SolarColumn inverter={inverter} loading={inverterLoading} fields={fields} />
         <HouseColumn inverter={inverter} loading={inverterLoading} fields={fields} />
       </div>
@@ -160,12 +164,16 @@ function RateColumn({
   now,
   sunset,
   outlook,
+  gridChargeLimit,
+  pvWatts,
 }: {
   reading: BatteryReading | null;
   loading: boolean;
   now: number;
   sunset: string | null;
   outlook: SunOutlook | null;
+  gridChargeLimit: number | null;
+  pvWatts: number | null;
 }) {
   if (loading) {
     return (
@@ -190,7 +198,13 @@ function RateColumn({
   const watts = reading.volts * current;
   const sunsetMs = sunset ? new Date(sunset).getTime() : NaN;
   const input = etaInput(reading);
-  const eta = input ? describeEta(batteryEta(input, now), now, Number.isFinite(sunsetMs) && sunsetMs > now ? sunsetMs : null, outlook) : null;
+  let eta = input ? describeEta(batteryEta(input, now), now, Number.isFinite(sunsetMs) && sunsetMs > now ? sunsetMs : null, outlook) : null;
+  if (input && gridChargeLimit != null && state === "charging" && (pvWatts ?? 0) < GRID_ONLY_PV_WATTS) {
+    const missing = (input.rated_capacity * gridChargeLimit) / 100 - input.remaining_capacity;
+    if (missing > 0 && input.current > 0) {
+      eta = { headline: `${gridChargeLimit}% in ~${fmtDuration((missing / input.current) * 60)}`, detail: "grid charging stops there" };
+    }
+  }
   const moving = state === "charging" || state === "discharging";
   const power = wattsParts(watts);
   const amps = `${fmtNumber(Math.abs(current), 1)} A`;
