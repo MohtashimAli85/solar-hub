@@ -7,7 +7,7 @@ use tauri::AppHandle;
 
 use crate::automation::agent::{
     self, AgentError, AgentRunner, DayHistoryRow, DayInput, DaySwitchRow, HourLoadRow, HourOutlookRow, NextDayRow,
-    NightInput, NightOutcomeRow, OutageRow, PreviousPlan, RecentDayRow, RefillSummary, SmartLoadBrief, SocRow, SunInfo, SunInput,
+    NightInput, NightOutcomeRow, OutageRow, PreviousPlan, RecentDayRow, RefillCheck, RefillSummary, SmartLoadBrief, SocRow, SunInfo, SunInput,
     WeatherBrief,
 };
 use crate::automation::config::{AutomationConfig, BatterySource};
@@ -75,6 +75,14 @@ const MAX_RECHECK_MINUTES: f64 = 120.0;
 const MAX_RESERVE_SOC: f64 = 95.0;
 const HISTORY_NIGHTS: usize = 7;
 const RECENT_DAYS: i64 = 7;
+const OUTAGE_WINDOW_DAYS: i64 = 14;
+const NIGHT_AI_ATTEMPTS: usize = 2;
+const NIGHT_FALLBACK_RECHECK_MINUTES: u32 = 60;
+const NIGHT_REFILL_TARGET_SOC: f64 = 95.0;
+const DARK_DAY_RADIATION_KWH_M2: f64 = 1.0;
+const DARK_DAY_RAIN_PCT: f64 = 70.0;
+const DARK_DAY_MIN_REFILL_PTS: f64 = 5.0;
+const DAY_LOAD_FALLBACK_W: f64 = 400.0;
 const PV_SHAPE_DAYS: i64 = 21;
 const INVERTER_EFFICIENCY: f64 = 0.9;
 /// Smart load goes on once the battery drain has been at or above its
@@ -326,6 +334,7 @@ struct Context {
     day_profile: Vec<history::HourLoad>,
     day_base: Vec<history::HourLoad>,
     outages: Vec<Outage>,
+    long_outages: Vec<Outage>,
     outcomes: Vec<history::NightOutcome>,
     solar_days: Vec<history::DaySolar>,
     forecast: Option<Forecast>,
@@ -345,6 +354,7 @@ impl Context {
         let day_profile = history::day_profile(&samples, clock.now.date(), RECENT_DAYS);
         let day_base = history::day_base_profile(&samples, clock.now.date(), RECENT_DAYS);
         let outages = history::outages(&samples, clock.now - chrono::Duration::days(RECENT_DAYS));
+        let long_outages = history::outages(&samples, clock.now - chrono::Duration::days(OUTAGE_WINDOW_DAYS));
         let solar_days = history::daily_solar(&samples, clock.now.date(), RECENT_DAYS + 1);
         let outcomes = history::night_outcomes(&samples, clock.night(), HISTORY_NIGHTS);
         let standby_drain_a = history::standby_drain_a(&samples, clock.now - chrono::Duration::days(RECENT_DAYS))
@@ -396,6 +406,7 @@ impl Context {
             day_profile,
             day_base,
             outages,
+            long_outages,
             outcomes,
             solar_days,
             forecast,
@@ -1900,6 +1911,216 @@ fn clamp_night_plan(plan: agent::NightPlan, min_reserve: f64) -> ClampedPlan {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct RefillOutlook {
+    radiation_kwh_m2: f64,
+    rain_prob_pct: Option<f64>,
+    expected_pv_kwh: f64,
+    refill_pts: f64,
+}
+
+impl RefillOutlook {
+    fn dark_day(&self) -> bool {
+        self.radiation_kwh_m2 < DARK_DAY_RADIATION_KWH_M2 || self.rain_prob_pct.is_some_and(|rain| rain >= DARK_DAY_RAIN_PCT)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct NightRequirement {
+    min_reserve: f64,
+    stay_solar: bool,
+}
+
+/// How many battery points the coming day's sun puts back after the house's
+/// own daytime load (the geyser, scooter, motor and hotplate go on the grid
+/// when the sun can't carry them), from the forecast hour by hour and what the panels
+/// have really given per forecast radiation. `None` without a forecast for
+/// that day, the panel size or the battery size.
+fn refill_outlook(ctx: &Context, reading: &EngineReading, config: &AutomationConfig) -> Option<RefillOutlook> {
+    if config.pv_array_watts <= 0.0 || reading.rated_capacity_ah <= 0.0 {
+        return None;
+    }
+    let forecast = ctx.forecast.as_ref()?;
+    let date = ctx.clock.next_solar_day();
+    let day = forecast.day(date)?;
+    let radiation = day.radiation_kwh_m2?;
+    let volts = pack_volts(reading);
+    let per_ah = soc_per_ah(reading.rated_capacity_ah);
+    let fallback_w = if ctx.day_base.is_empty() {
+        DAY_LOAD_FALLBACK_W
+    } else {
+        ctx.day_base.iter().map(|hour| hour.load_w).sum::<f64>() / ctx.day_base.len() as f64
+    };
+    let mut points = 0.0;
+    for hour in 0..24 {
+        let at = date.and_hms_opt(hour, 30, 0)?;
+        let pv = forecast.radiation_during(at).unwrap_or(0.0) * config.pv_array_watts / 1000.0 * ctx.pv_ratio;
+        let net = pv - base_day_load(ctx, hour).unwrap_or(fallback_w);
+        if net > 0.0 {
+            let amps = reading.max_charge_a.map_or(net / volts, |max| (net / volts).min(max));
+            points += amps * per_ah;
+        }
+    }
+    Some(RefillOutlook {
+        radiation_kwh_m2: radiation,
+        rain_prob_pct: day.rain_prob_pct,
+        expected_pv_kwh: radiation * config.pv_array_watts / 1000.0 * ctx.pv_ratio,
+        refill_pts: points.min(100.0),
+    })
+}
+
+/// The lowest reserve from which the coming day's sun still brings the
+/// battery back to full. On a dark day the evening spend (SOC now down to the
+/// reserve) is also capped by the refill, and with next to no refill the
+/// house stays on Solar.
+fn night_requirement(outlook: Option<&RefillOutlook>, standby_reserve: f64, soc: f64) -> NightRequirement {
+    let Some(outlook) = outlook else {
+        return NightRequirement { min_reserve: standby_reserve, stay_solar: false };
+    };
+    let dark = outlook.dark_day();
+    let mut min_reserve = standby_reserve.max((NIGHT_REFILL_TARGET_SOC - outlook.refill_pts).ceil());
+    if dark {
+        min_reserve = min_reserve.max((soc - outlook.refill_pts).ceil());
+    }
+    NightRequirement {
+        min_reserve: min_reserve.min(MAX_RESERVE_SOC),
+        stay_solar: dark && outlook.refill_pts < DARK_DAY_MIN_REFILL_PTS,
+    }
+}
+
+fn outlook_text(outlook: &RefillOutlook, coming_day: &str) -> String {
+    let rain = outlook.rain_prob_pct.map_or(String::new(), |rain| format!(", {rain:.0}% rain chance"));
+    format!(
+        "{coming_day}'s sun ({:.1} kWh/m²{rain}) is expected to put back only about {:.0}% of the battery after the house's daytime load",
+        outlook.radiation_kwh_m2, outlook.refill_pts
+    )
+}
+
+fn night_plan_problems(
+    plan: &ClampedPlan,
+    outlook: Option<&RefillOutlook>,
+    requirement: NightRequirement,
+    soc: f64,
+    coming_day: &str,
+) -> Vec<String> {
+    let Some(outlook) = outlook else {
+        return Vec::new();
+    };
+    if !plan.on_battery || soc <= plan.reserve_soc {
+        return Vec::new();
+    }
+    let facts = outlook_text(outlook, coming_day);
+    if requirement.stay_solar {
+        return vec![format!(
+            "{facts}, so don't run the house on battery tonight: choose \"solar\" with a reserve of at least {:.0}%.",
+            requirement.min_reserve
+        )];
+    }
+    if plan.reserve_soc < requirement.min_reserve {
+        return vec![format!(
+            "A {:.0}% reserve can't be back to {NIGHT_REFILL_TARGET_SOC:.0}% by sunset: {facts}. Use a reserve of at least {:.0}%.",
+            plan.reserve_soc, requirement.min_reserve
+        )];
+    }
+    Vec::new()
+}
+
+fn night_fallback_plan(outlook: Option<&RefillOutlook>, requirement: NightRequirement, coming_day: &str) -> ClampedPlan {
+    let facts = outlook.map_or_else(String::new, |outlook| format!("{} — ", outlook_text(outlook, coming_day)));
+    ClampedPlan {
+        on_battery: false,
+        reserve_soc: requirement.min_reserve,
+        recheck_minutes: NIGHT_FALLBACK_RECHECK_MINUTES,
+        confidence: 0.0,
+        reason: format!(
+            "Solar mode — {facts}so the battery is kept, with a {:.0}% reserve.",
+            requirement.min_reserve
+        ),
+        model: None,
+    }
+}
+
+/// Asks the AI for the night plan, checks its reserve against the refill
+/// estimate, and sends it back once with the problem before falling back to
+/// Solar mode with a reserve the check accepts.
+async fn ask_night(
+    engine: &Engine<'_>,
+    ctx: &Context,
+    reading: &EngineReading,
+    mut input: NightInput,
+    soc: f64,
+) -> Result<ClampedPlan, AgentError> {
+    let config = engine.config;
+    let standby = standby_reserve(ctx, reading, config);
+    let outlook = refill_outlook(ctx, reading, config);
+    let requirement = night_requirement(outlook.as_ref(), standby, soc);
+    let coming_day = input.coming_day.clone();
+    let mut rejected: Vec<String> = Vec::new();
+    let mut chosen = None;
+    for attempt in 1..=NIGHT_AI_ATTEMPTS {
+        let answer = match engine.agent.run_night(input.clone()).await {
+            Ok(answer) => answer,
+            Err(error) if rejected.is_empty() => return Err(error),
+            Err(error) => {
+                tracing::warn!("night AI retry failed after a rejected answer: {error}");
+                break;
+            }
+        };
+        let plan = clamp_night_plan(answer, standby);
+        let problems = night_plan_problems(&plan, outlook.as_ref(), requirement, soc, &coming_day);
+        if problems.is_empty() {
+            chosen = Some((attempt, ClampedPlan { reserve_soc: plan.reserve_soc.max(requirement.min_reserve), ..plan }));
+            break;
+        }
+        tracing::warn!("night AI answer {attempt} failed the refill check: {}", problems.join(" | "));
+        rejected = problems.clone();
+        input.problems = problems;
+    }
+    let (attempts, plan, fallback) = match chosen {
+        Some((attempts, plan)) => (attempts, plan, false),
+        None => (NIGHT_AI_ATTEMPTS, night_fallback_plan(outlook.as_ref(), requirement, &coming_day), true),
+    };
+    log_night_decision(engine, ctx, &input, &plan, attempts, fallback, &rejected, outlook.as_ref(), requirement, soc);
+    Ok(plan)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn log_night_decision(
+    engine: &Engine<'_>,
+    ctx: &Context,
+    input: &NightInput,
+    plan: &ClampedPlan,
+    attempts: usize,
+    fallback: bool,
+    problems: &[String],
+    outlook: Option<&RefillOutlook>,
+    requirement: NightRequirement,
+    soc: f64,
+) {
+    let now = ctx.clock.now;
+    let line = serde_json::json!({
+        "at": now,
+        "soc": soc.round(),
+        "mode": if plan.on_battery { "sbg" } else { "solar" },
+        "reserve_soc": plan.reserve_soc,
+        "model": plan.model,
+        "ai_attempts": attempts,
+        "fallback": fallback,
+        "problems": problems,
+        "radiation_kwh_m2": outlook.map(|o| round1(o.radiation_kwh_m2)),
+        "rain_prob_pct": outlook.and_then(|o| o.rain_prob_pct),
+        "expected_pv_kwh": outlook.map(|o| round1(o.expected_pv_kwh)),
+        "refill_soc_points": outlook.map(|o| o.refill_pts.round()),
+        "dark_day": outlook.map(RefillOutlook::dark_day),
+        "longest_outage_h": input.longest_outage.as_ref().map(|outage| outage.before_sun_hours),
+        "min_reserve_required": requirement.min_reserve,
+        "stay_solar": requirement.stay_solar,
+    });
+    if let Err(error) = engine.state.history.append_night_log(now, &line) {
+        tracing::warn!("could not write the night log: {error}");
+    }
+}
+
 fn clamp_recheck(minutes: f64) -> u32 {
     let minutes = if minutes.is_finite() { minutes } else { MIN_RECHECK_MINUTES };
     minutes.clamp(MIN_RECHECK_MINUTES, MAX_RECHECK_MINUTES).round() as u32
@@ -2278,6 +2499,17 @@ fn before_sun_hours(start: NaiveDateTime, minutes: f64, take_over: chrono::Naive
         .sum()
 }
 
+/// The outage that ate the most of the hours between midnight and the sun
+/// taking over, which is what the night reserve has to be able to carry.
+fn longest_outage_before_sun(outages: &[Outage], take_over: chrono::NaiveTime) -> Option<&Outage> {
+    outages
+        .iter()
+        .map(|outage| (before_sun_hours(outage.start, outage.minutes, take_over), outage))
+        .filter(|(hours, _)| *hours > 0.0)
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, outage)| outage)
+}
+
 fn build_night_input(
     ctx: &Context,
     reading: &EngineReading,
@@ -2312,6 +2544,20 @@ fn build_night_input(
     let min_reserve = standby_reserve(ctx, reading, config);
     let soc_per_backup_hour = soc_per_hour_at(sleeping_load_w(&ctx.profile).unwrap_or(load_now), reading.rated_capacity_ah, volts);
     let take_over = (ctx.clock.sunrise_today + ctx.clock.morning_buffer).time();
+    let outage_row = |outage: &Outage| {
+        let hours = before_sun_hours(outage.start, outage.minutes, take_over);
+        OutageRow {
+            when: outage.start.format("%a %d %b, %H:%M").to_string(),
+            minutes: outage.minutes.round(),
+            before_sun_hours: round1(hours),
+            reserve_to_cover: (hours > 0.0)
+                .then_some(soc_per_backup_hour)
+                .flatten()
+                .map(|pct| (min_reserve + hours * pct).ceil().min(MAX_RESERVE_SOC)),
+        }
+    };
+    let outlook = refill_outlook(ctx, reading, config);
+    let requirement = night_requirement(outlook.as_ref(), min_reserve, soc);
 
     NightInput {
         now: now.format("%a %d %b %Y, %H:%M").to_string(),
@@ -2349,22 +2595,19 @@ fn build_night_input(
             .collect(),
         trajectory_basis: basis.into(),
         soc_per_backup_hour: soc_per_backup_hour.map(round1),
-        outages: ctx
-            .outages
-            .iter()
-            .map(|outage| {
-                let hours = before_sun_hours(outage.start, outage.minutes, take_over);
-                OutageRow {
-                    when: outage.start.format("%a %d %b, %H:%M").to_string(),
-                    minutes: outage.minutes.round(),
-                    before_sun_hours: round1(hours),
-                    reserve_to_cover: (hours > 0.0)
-                        .then_some(soc_per_backup_hour)
-                        .flatten()
-                        .map(|pct| (min_reserve + hours * pct).ceil().min(MAX_RESERVE_SOC)),
-                }
-            })
-            .collect(),
+        outages: ctx.outages.iter().map(outage_row).collect(),
+        outage_window_days: OUTAGE_WINDOW_DAYS,
+        longest_outage: longest_outage_before_sun(&ctx.long_outages, take_over).map(outage_row),
+        refill_check: outlook.as_ref().map(|outlook| RefillCheck {
+            radiation_kwh_m2: round1(outlook.radiation_kwh_m2),
+            rain_prob_pct: outlook.rain_prob_pct.map(f64::round),
+            expected_pv_kwh: round1(outlook.expected_pv_kwh),
+            refill_soc_points: outlook.refill_pts.round(),
+            dark_day: outlook.dark_day(),
+            required_reserve_soc: requirement.min_reserve,
+            stay_solar: requirement.stay_solar,
+        }),
+        problems: Vec::new(),
         weather: ctx.weather.as_ref().map(|summary| weather_brief(summary, now.date())),
         smart_load: SmartLoadBrief {
             currently_on: reading.smart_load,
@@ -2725,8 +2968,8 @@ async fn night_deciding(
 
     let discharge = estimate_discharge_a(reading.load_w, reading.pv_w, reading.batt_v).unwrap_or(reading.discharge_a);
     let input = build_night_input(ctx, reading, &memory.night, config, soc, discharge, false);
-    let plan = match engine.agent.run_night(input).await {
-        Ok(plan) => clamp_night_plan(plan, standby_reserve(ctx, reading, config)),
+    let plan = match ask_night(engine, ctx, reading, input, soc).await {
+        Ok(plan) => plan,
         Err(error) => {
             engine.ai_failure(&mut memory.night.ai_failure_notified, error, "Solar").await;
             return normal_interval(config);
@@ -2830,11 +3073,8 @@ async fn night_verifying(
     };
     let average = memory.night.verify_samples.iter().sum::<f64>() / memory.night.verify_samples.len() as f64;
     let input = build_night_input(ctx, reading, &memory.night, config, soc, average, !config.dry_run);
-    match engine.agent.run_night(input).await {
-        Ok(plan) => {
-            let plan = clamp_night_plan(plan, standby_reserve(ctx, reading, config));
-            apply_on_battery_plan(engine, memory, plan, soc, now, true).await
-        }
+    match ask_night(engine, ctx, reading, input, soc).await {
+        Ok(plan) => apply_on_battery_plan(engine, memory, plan, soc, now, true).await,
         Err(error) => on_battery_ai_failure(engine, memory, error, now).await,
     }
 }
@@ -2884,11 +3124,8 @@ async fn night_on_battery(
     if memory.night.next_check_at.is_none_or(|next| now >= next) {
         let discharge = night_discharge_a(reading, config.dry_run);
         let input = build_night_input(ctx, reading, &memory.night, config, soc, discharge, !config.dry_run);
-        return match engine.agent.run_night(input).await {
-            Ok(plan) => {
-                let plan = clamp_night_plan(plan, standby_reserve(ctx, reading, config));
-                apply_on_battery_plan(engine, memory, plan, soc, now, false).await
-            }
+        return match ask_night(engine, ctx, reading, input, soc).await {
+            Ok(plan) => apply_on_battery_plan(engine, memory, plan, soc, now, false).await,
             Err(error) => on_battery_ai_failure(engine, memory, error, now).await,
         };
     }
@@ -3858,6 +4095,7 @@ mod tests {
         day: StdMutex<VecDeque<Result<agent::DayDecision, String>>>,
         day_calls: AtomicUsize,
         day_inputs: StdMutex<Vec<DayInput>>,
+        night_inputs: StdMutex<Vec<NightInput>>,
     }
 
     impl FakeAgent {
@@ -3868,6 +4106,7 @@ mod tests {
                 day: StdMutex::new(VecDeque::new()),
                 day_calls: AtomicUsize::new(0),
                 day_inputs: StdMutex::new(Vec::new()),
+                night_inputs: StdMutex::new(Vec::new()),
             }
         }
 
@@ -3883,8 +4122,9 @@ mod tests {
             Box::pin(async { Err(AgentError::Timeout) })
         }
 
-        fn run_night(&self, _input: NightInput) -> BoxFuture<'_, Result<agent::NightPlan, AgentError>> {
+        fn run_night(&self, input: NightInput) -> BoxFuture<'_, Result<agent::NightPlan, AgentError>> {
             self.night_calls.fetch_add(1, Ordering::SeqCst);
+            self.night_inputs.lock().unwrap().push(input);
             let next = self.night.lock().unwrap().pop_front().expect("unexpected night call");
             Box::pin(async move { next.map_err(AgentError::ScriptFailed) })
         }
@@ -5718,5 +5958,256 @@ mod tests {
         let on = EngineReading { smart_load: Some(true), ..reading(80.0, SOLAR_MODE, 450.0) };
         release_smart_load(&h.engine(&agent), &mut memory, &on, at(26, 15, 0)).await;
         assert_eq!(memory.day.smart_load_applied, Some(false));
+    }
+
+    fn bell_forecast(date: NaiveDate, radiation_kwh_m2: f64, rain: f64) -> Forecast {
+        let weights: Vec<(u32, f64)> = (7..=18).map(|hour| (hour, (std::f64::consts::PI * (hour as f64 - 6.0) / 12.0).sin())).collect();
+        let total: f64 = weights.iter().map(|(_, weight)| weight).sum();
+        let hourly = (0..24)
+            .map(|hour| {
+                let share = weights.iter().find(|(h, _)| *h == hour).map_or(0.0, |(_, weight)| weight / total);
+                weather::HourWeather {
+                    at: date.and_hms_opt(hour, 0, 0).unwrap(),
+                    temp_c: Some(15.0),
+                    cloud_pct: Some(50.0),
+                    radiation_w_m2: Some(share * radiation_kwh_m2 * 1000.0),
+                }
+            })
+            .collect();
+        Forecast {
+            hourly,
+            daily: vec![weather::DayWeather {
+                date,
+                radiation_kwh_m2: Some(radiation_kwh_m2),
+                sunshine_h: Some(4.0),
+                rain_prob_pct: Some(rain),
+                temp_min_c: Some(10.0),
+                sunrise: None,
+                sunset: None,
+            }],
+        }
+    }
+
+    fn night_config() -> AutomationConfig {
+        AutomationConfig { pv_array_watts: 3000.0, ..AutomationConfig::default() }
+    }
+
+    fn evening_ctx(radiation_kwh_m2: f64, rain: f64, house_w: f64) -> Context {
+        let now = at(26, 21, 5);
+        let forecast = bell_forecast(now.date().succ_opt().unwrap(), radiation_kwh_m2, rain);
+        let mut context = Context::build(clock(now), 31.5, Vec::new(), Some(forecast), &night_config());
+        context.day_base = (6..=19).map(|hour| history::HourLoad { hour, load_w: house_w, nights: 7 }).collect();
+        context
+    }
+
+    fn evening_reading(soc: f64) -> EngineReading {
+        EngineReading { batt_v: Some(25.6), ..reading(soc, SOLAR_MODE, 400.0) }
+    }
+
+    fn night_harness() -> Harness {
+        let mut h = Harness::new(true);
+        h.config.pv_array_watts = 3000.0;
+        h
+    }
+
+    fn night_log_lines(h: &Harness) -> Vec<serde_json::Value> {
+        let path = h.dir.join("night").join("2026-09-26.jsonl");
+        std::fs::read_to_string(path).unwrap_or_default().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    }
+
+    #[test]
+    fn last_nights_dark_forecast_refills_next_to_nothing_and_asks_for_a_big_reserve() {
+        let context = evening_ctx(0.8, 80.0, 150.0);
+        let outlook = refill_outlook(&context, &evening_reading(84.0), &night_config()).unwrap();
+        assert!(outlook.dark_day());
+        assert!(outlook.refill_pts < 20.0, "{outlook:?}");
+        assert!((outlook.expected_pv_kwh - 1.8).abs() < 0.01);
+        let requirement = night_requirement(Some(&outlook), 24.0, 84.0);
+        assert!(requirement.min_reserve >= 80.0, "{requirement:?}");
+        assert!(!requirement.stay_solar);
+    }
+
+    #[test]
+    fn a_house_that_eats_all_the_sun_leaves_no_refill_and_stays_on_solar() {
+        let context = evening_ctx(0.8, 80.0, 600.0);
+        let outlook = refill_outlook(&context, &evening_reading(84.0), &night_config()).unwrap();
+        assert_eq!(outlook.refill_pts, 0.0);
+        let requirement = night_requirement(Some(&outlook), 24.0, 84.0);
+        assert!(requirement.stay_solar);
+        assert_eq!(requirement.min_reserve, MAX_RESERVE_SOC);
+    }
+
+    #[test]
+    fn a_sunny_day_refills_the_battery_and_asks_for_nothing_extra() {
+        let context = evening_ctx(5.0, 5.0, 300.0);
+        let outlook = refill_outlook(&context, &evening_reading(84.0), &night_config()).unwrap();
+        assert!(!outlook.dark_day());
+        assert!(outlook.refill_pts >= 75.0, "{outlook:?}");
+        let requirement = night_requirement(Some(&outlook), 24.0, 84.0);
+        assert_eq!(requirement, NightRequirement { min_reserve: 24.0, stay_solar: false });
+    }
+
+    #[test]
+    fn rain_alone_does_not_raise_the_reserve_when_the_radiation_is_decent() {
+        let context = evening_ctx(3.0, 90.0, 300.0);
+        let outlook = refill_outlook(&context, &evening_reading(84.0), &night_config()).unwrap();
+        assert!(outlook.dark_day(), "a high rain chance still makes it a dark day for the cap");
+        assert!(outlook.refill_pts >= 70.0, "{outlook:?}");
+        let requirement = night_requirement(Some(&outlook), 24.0, 84.0);
+        assert!(requirement.min_reserve <= 30.0, "{requirement:?}");
+        assert!(!requirement.stay_solar);
+    }
+
+    #[test]
+    fn on_a_dark_day_the_evening_spend_is_capped_by_the_refill() {
+        let outlook = RefillOutlook { radiation_kwh_m2: 0.9, rain_prob_pct: Some(20.0), expected_pv_kwh: 2.0, refill_pts: 30.0 };
+        let requirement = night_requirement(Some(&outlook), 24.0, 98.0);
+        assert_eq!(requirement.min_reserve, 68.0, "98% down to 68% is the 30 points the sun can put back");
+        let bright = RefillOutlook { radiation_kwh_m2: 2.0, rain_prob_pct: Some(20.0), expected_pv_kwh: 4.0, refill_pts: 30.0 };
+        assert_eq!(night_requirement(Some(&bright), 24.0, 98.0).min_reserve, 65.0, "a bright day only needs it back to full");
+        assert_eq!(night_requirement(None, 24.0, 98.0), NightRequirement { min_reserve: 24.0, stay_solar: false });
+    }
+
+    #[tokio::test]
+    async fn a_too_low_reserve_on_a_dark_day_is_sent_back_once_with_the_problem() {
+        let h = night_harness();
+        let agent = FakeAgent::new(vec![plan("sbg", 35.0, 60.0), plan("sbg", 90.0, 60.0)]);
+        let mut memory = night_memory();
+        night_tick(&h.engine(&agent), &mut memory, &evening_reading(84.0), &evening_ctx(0.8, 80.0, 150.0)).await;
+
+        assert_eq!(agent.night_calls.load(Ordering::SeqCst), 2);
+        let inputs = agent.night_inputs.lock().unwrap();
+        assert!(inputs[0].problems.is_empty());
+        assert!(inputs[1].problems.iter().any(|problem| problem.contains("35% reserve can't be back to 95% by sunset")), "{:?}", inputs[1].problems);
+        assert!(inputs[0].refill_check.as_ref().is_some_and(|check| check.dark_day && check.required_reserve_soc >= 80.0));
+        assert_ne!(memory.night.effective_mode, Some(SBG_MODE), "84% is under a 90% reserve, so nothing runs on battery");
+        let rows = h.decisions();
+        assert_eq!((rows[0].mode.as_str(), rows[0].reserve_soc), ("solar", Some(90.0)));
+        assert_eq!(rows[0].model.as_deref(), Some("gemini-3.5-flash-lite"));
+    }
+
+    #[tokio::test]
+    async fn two_answers_that_fail_the_check_fall_back_to_solar_with_an_accepted_reserve() {
+        let h = night_harness();
+        let agent = FakeAgent::new(vec![plan("sbg", 35.0, 60.0), plan("sbg", 40.0, 60.0)]);
+        let mut memory = night_memory();
+        night_tick(&h.engine(&agent), &mut memory, &evening_reading(84.0), &evening_ctx(0.8, 80.0, 150.0)).await;
+
+        assert_eq!(agent.night_calls.load(Ordering::SeqCst), 2, "retried once, not more");
+        assert_ne!(memory.night.effective_mode, Some(SBG_MODE));
+        let rows = h.decisions();
+        assert_eq!(rows[0].mode, "solar");
+        assert!(rows[0].reserve_soc.is_some_and(|reserve| reserve >= 80.0));
+        assert!(rows[0].model.is_none(), "the app's own rule decided");
+        assert!(rows[0].reason.starts_with("Solar mode"), "{}", rows[0].reason);
+        let log = night_log_lines(&h);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0]["fallback"], true);
+    }
+
+    #[tokio::test]
+    async fn on_a_dark_day_with_no_refill_the_house_is_not_put_on_battery() {
+        let h = night_harness();
+        let agent = FakeAgent::new(vec![plan("sbg", 60.0, 60.0), plan("sbg", 60.0, 60.0)]);
+        let mut memory = night_memory();
+        night_tick(&h.engine(&agent), &mut memory, &evening_reading(84.0), &evening_ctx(0.8, 80.0, 600.0)).await;
+
+        let inputs = agent.night_inputs.lock().unwrap();
+        assert!(inputs[0].refill_check.as_ref().is_some_and(|check| check.stay_solar));
+        assert!(inputs[1].problems.iter().any(|problem| problem.contains("don't run the house on battery tonight")), "{:?}", inputs[1].problems);
+        assert_ne!(memory.night.effective_mode, Some(SBG_MODE));
+        assert_eq!(h.decisions()[0].mode, "solar");
+    }
+
+    #[tokio::test]
+    async fn a_sunny_forecast_accepts_the_agents_reserve_at_once() {
+        let h = night_harness();
+        let agent = FakeAgent::new(vec![plan("sbg", 35.0, 60.0)]);
+        let mut memory = night_memory();
+        night_tick(&h.engine(&agent), &mut memory, &evening_reading(84.0), &evening_ctx(5.0, 10.0, 300.0)).await;
+
+        assert_eq!(agent.night_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(memory.night.effective_mode, Some(SBG_MODE));
+        assert_eq!(memory.night.plan.as_ref().unwrap().reserve_soc, 35.0);
+    }
+
+    #[tokio::test]
+    async fn every_night_decision_logs_the_forecast_numbers_and_the_required_reserve() {
+        let h = night_harness();
+        let agent = FakeAgent::new(vec![plan("sbg", 90.0, 60.0)]);
+        let mut memory = night_memory();
+        let mut context = evening_ctx(0.8, 80.0, 150.0);
+        context.long_outages = vec![Outage { start: at(25, 23, 3), minutes: 427.0, ongoing: false }];
+        night_tick(&h.engine(&agent), &mut memory, &evening_reading(84.0), &context).await;
+
+        let log = night_log_lines(&h);
+        assert_eq!(log.len(), 1);
+        let line = &log[0];
+        assert_eq!(line["radiation_kwh_m2"], 0.8);
+        assert_eq!(line["rain_prob_pct"], 80.0);
+        assert_eq!(line["expected_pv_kwh"], 1.8);
+        assert!(line["refill_soc_points"].as_f64().is_some_and(|pts| pts < 20.0));
+        assert!(line["longest_outage_h"].as_f64().is_some_and(|hours| hours >= 6.0), "{line}");
+        assert!(line["min_reserve_required"].as_f64().is_some_and(|reserve| reserve >= 80.0));
+        assert_eq!(line["dark_day"], true);
+        assert!(h.decisions()[0].reason.len() < 100, "the decisions CSV keeps its plain reason");
+    }
+
+    fn grid_off(start: NaiveDateTime, minutes: i64) -> Vec<Sample> {
+        let sample = |at: NaiveDateTime, grid_on: bool| Sample {
+            at,
+            soc: Some(60.0),
+            load_w: Some(150.0),
+            pv_w: Some(0.0),
+            battery_a: Some(-6.0),
+            battery_v: Some(25.6),
+            grid_on: Some(grid_on),
+            grid_basis: "ac_input".into(),
+            mode: Some("Solar".into()),
+            source: "inverter+bms".into(),
+        };
+        let mut samples: Vec<Sample> = (0..minutes / 5).map(|step| sample(start + chrono::Duration::minutes(step * 5), false)).collect();
+        samples.push(sample(start + chrono::Duration::minutes(minutes), true));
+        samples
+    }
+
+    #[test]
+    fn the_longest_outage_before_the_sun_is_the_one_that_counts_not_the_typical_one() {
+        let take_over = chrono::NaiveTime::from_hms_opt(7, 0, 0).unwrap();
+        let outages = vec![
+            Outage { start: at(20, 1, 0), minutes: 36.0, ongoing: false },
+            Outage { start: at(22, 23, 3), minutes: 427.0, ongoing: false },
+            Outage { start: at(23, 14, 0), minutes: 600.0, ongoing: false },
+            Outage { start: at(24, 3, 0), minutes: 90.0, ongoing: false },
+        ];
+        let longest = longest_outage_before_sun(&outages, take_over).unwrap();
+        assert_eq!(longest.start, at(22, 23, 3));
+        assert!((before_sun_hours(longest.start, longest.minutes, take_over) - 6.17).abs() < 0.01);
+        assert!(longest_outage_before_sun(&outages[2..3], take_over).is_none(), "a daytime outage needs no reserve");
+        assert!(longest_outage_before_sun(&[], take_over).is_none());
+    }
+
+    #[test]
+    fn the_outage_window_reaches_back_fourteen_nights_while_the_listed_outages_stay_at_seven() {
+        let mut samples = grid_off(at(14, 1, 0), 276);
+        samples.extend(grid_off(at(24, 2, 0), 30));
+        let context = Context::build(clock(at(26, 20, 3)), 31.5, samples, None, &night_config());
+        assert_eq!(context.outages.len(), 1);
+        assert_eq!(context.long_outages.len(), 2);
+        let take_over = (context.clock.sunrise_today + context.clock.morning_buffer).time();
+        let longest = longest_outage_before_sun(&context.long_outages, take_over).unwrap();
+        assert_eq!(longest.start, at(14, 1, 0));
+        let input = build_night_input(
+            &context,
+            &evening_reading(84.0),
+            &NightMemory::default(),
+            &night_config(),
+            84.0,
+            5.0,
+            true,
+        );
+        assert_eq!(input.outage_window_days, 14);
+        assert_eq!(input.longest_outage.unwrap().before_sun_hours, 4.6);
+        assert_eq!(input.outages.len(), 1);
     }
 }

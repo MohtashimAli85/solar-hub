@@ -12,6 +12,9 @@ export const NIGHT_SCHEMA = {
   required: ["mode", "reserve_soc", "recheck_minutes", "confidence", "reason"],
 };
 
+const DARK_RADIATION = 1.0;
+const DARK_RAIN = 70;
+
 const n = (value, unit = "", digits = 0) =>
   value === null || value === undefined ? "unknown" : `${Number(value).toFixed(digits)}${unit}`;
 
@@ -65,6 +68,33 @@ function outageSection(outages) {
         : `- ${o.when}, ${n(o.minutes, " min")}: before midnight or in daylight, when the battery is still high or the sun carries the house; the reserve isn't needed for it.`,
     "- none recorded",
   );
+}
+
+function longestOutageSection(input) {
+  const o = input.longest_outage;
+  if (!o) return `No outage between midnight and the sun in the last ${input.outage_window_days ?? 14} days.`;
+  return `The longest outage between midnight and the sun in the last ${input.outage_window_days ?? 14} days: ${o.when}, ${n(o.minutes, " min")}, ${n(o.before_sun_hours, " h", 1)} of it in those hours → a ${n(o.reserve_to_cover, "%")} reserve would have carried it.`;
+}
+
+function refillCheckSection(check, comingDay) {
+  if (!check) return `The code has no refill estimate for ${comingDay} (no forecast or panel size), so it does not check the reserve against one.`;
+  const rain = check.rain_prob_pct != null ? `, ${n(check.rain_prob_pct, "%")} rain chance` : "";
+  const dark =
+    check.radiation_kwh_m2 < DARK_RADIATION
+      ? ` This is a dark day (under ${DARK_RADIATION} kWh/m²): forecasts of dark days run high and the panels can give far less than this, so keep the battery rather than spend it.`
+      : check.dark_day
+        ? ` The rain chance is ${DARK_RAIN}% or more, so the code also caps tonight's battery use by this refill; with decent radiation that costs you nothing.`
+        : "";
+  const verdict = check.stay_solar
+    ? ` The sun can refill almost nothing, so the code only accepts "solar" tonight.`
+    : ` The code only accepts a reserve of ${n(check.required_reserve_soc, "%")} or more.`;
+  return `The code checks your answer against its own refill estimate for ${comingDay}: ${n(check.radiation_kwh_m2, " kWh/m²", 1)} radiation${rain}, about ${n(check.expected_pv_kwh, " kWh", 1)} of solar, of which about ${n(check.refill_soc_points, "%")} of the battery comes back after the house's daytime load.${dark}${verdict} An answer that breaks it is sent back to you once, then replaced by Solar mode.`;
+}
+
+function problemsSection(problems) {
+  return problems && problems.length
+    ? `\nYOUR PREVIOUS ANSWER FAILED THE APP'S CHECK. Fix every one of these:\n${problems.map((p) => `- ${p}`).join("\n")}\n`
+    : "";
 }
 
 function smartLoadSection(smart) {
@@ -134,11 +164,11 @@ Tonight the hard floor is ${input.floor_soc}%. Even after the switch to "solar",
 
 How to choose reserve_soc — go through these in order:
 1. Start at ${input.min_reserve_soc}%.
-2. Outage backup. The reserve is what carries the house if the grid goes off after the switch to "solar". Each outage below says how many hours of it fell between midnight and the sun taking over (by then the battery is usually down at its reserve) and what reserve would have carried it. Cover the usual night outage of the last week; a single rare very long one doesn't have to be covered in full. Evening and daytime outages don't need the reserve.
-3. Refill check. Go higher than step 2 only if ${input.coming_day}'s sun might not bring the battery back to 100% from that level. Judge it from the refill evidence: if recent days with similar or lower radiation, and similar or higher rain chance, still filled from a similar or lower morning start, the refill is not a reason to keep more. Cloud % and rain chance on their own are not evidence — the radiation figure and the recorded refills are. Keep more only when ${input.coming_day}'s radiation is clearly below every recent day that filled, or recent days didn't fill.
+2. Outage backup. The reserve is what carries the house if the grid goes off after the switch to "solar". Size it from the LONGEST outage between midnight and the sun in the last ${input.outage_window_days ?? 14} days — not the typical or median one — because the one long night is what empties the battery. ${longestOutageSection(input)} Evening and daytime outages don't need the reserve.
+3. Refill check. Go higher than step 2 when ${input.coming_day}'s sun might not bring the battery back to 100% from that level. Cloud % and rain chance on their own are not evidence while the radiation is decent (about ${DARK_RADIATION} kWh/m² or more): then the radiation figure and the recorded refills are, and if recent days with similar or lower radiation still filled from a similar or lower morning start, the refill is not a reason to keep more. When the radiation is very low (under ${DARK_RADIATION} kWh/m²), add reserve: don't lean on recent days that filled under brighter skies, and use the code's estimate. ${refillCheckSection(input.refill_check, input.coming_day)}
 4. Use the larger of steps 2 and 3, as a whole number.
 
-${onBattery}${previous}
+${onBattery}${previous}${problemsSection(input.problems)}
 
 Battery now:
 - SOC: ${n(input.soc, "%")} (${n(usable, "%")} above the floor), capacity ${n(input.rated_capacity_ah, " Ah")}, ${n(input.battery_v, " V", 1)}.

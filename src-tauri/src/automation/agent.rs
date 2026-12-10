@@ -130,6 +130,24 @@ pub struct OutageRow {
     pub reserve_to_cover: Option<f64>,
 }
 
+/// The code's own estimate of what the coming day's sun puts back, which it
+/// checks the reserve against.
+#[derive(Debug, Clone, Serialize)]
+pub struct RefillCheck {
+    pub radiation_kwh_m2: f64,
+    pub rain_prob_pct: Option<f64>,
+    pub expected_pv_kwh: f64,
+    /// Battery points the sun is expected to put back after the typical
+    /// daytime load.
+    pub refill_soc_points: f64,
+    pub dark_day: bool,
+    /// The lowest reserve the code accepts for running on battery tonight.
+    pub required_reserve_soc: f64,
+    /// Too little sun to refill what the battery would give: the code only
+    /// accepts "solar" tonight.
+    pub stay_solar: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct RecentDayRow {
     pub date: String,
@@ -217,6 +235,11 @@ pub struct NightInput {
     pub trajectory_basis: String,
     pub soc_per_backup_hour: Option<f64>,
     pub outages: Vec<OutageRow>,
+    pub outage_window_days: i64,
+    pub longest_outage: Option<OutageRow>,
+    pub refill_check: Option<RefillCheck>,
+    /// What was wrong with the previous answer, when the code sent it back.
+    pub problems: Vec<String>,
     pub weather: Option<WeatherBrief>,
     pub smart_load: SmartLoadBrief,
     /// The usual night start (HH:MM). Before it the battery may start early,

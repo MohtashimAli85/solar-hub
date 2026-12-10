@@ -212,7 +212,16 @@ impl HistoryStore {
 
     /// One JSON line per reading or action in loads/<day>.jsonl, for looking back at what the app did and why.
     pub fn append_loads_log(&self, at: NaiveDateTime, line: &serde_json::Value) -> std::io::Result<()> {
-        let path = self.root.join("loads").join(format!("{}.jsonl", at.date().format("%Y-%m-%d")));
+        self.append_json_line("loads", at, line)
+    }
+
+    /// One JSON line per night decision in night/<day>.jsonl: the forecast numbers and the checks behind it.
+    pub fn append_night_log(&self, at: NaiveDateTime, line: &serde_json::Value) -> std::io::Result<()> {
+        self.append_json_line("night", at, line)
+    }
+
+    fn append_json_line(&self, folder: &str, at: NaiveDateTime, line: &serde_json::Value) -> std::io::Result<()> {
+        let path = self.root.join(folder).join(format!("{}.jsonl", at.date().format("%Y-%m-%d")));
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
