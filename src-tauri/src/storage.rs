@@ -473,6 +473,22 @@ pub fn save_remote_config(app: &AppHandle, config: &RemoteConfig) -> Result<(), 
     store.save().map_err(|error| error.to_string())
 }
 
+pub fn load_tuya_config(app: &AppHandle) -> crate::tuya::TuyaConfig {
+    app.store(SETTINGS_STORE)
+        .ok()
+        .and_then(|store| store.get("tuya"))
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_tuya_config(app: &AppHandle, config: &crate::tuya::TuyaConfig) -> Result<(), String> {
+    let store = app
+        .store(SETTINGS_STORE)
+        .map_err(|error| error.to_string())?;
+    store.set("tuya", json!(config));
+    store.save().map_err(|error| error.to_string())
+}
+
 const KEYCHAIN_SERVICE: &str = PRODUCTION_IDENTIFIER;
 
 #[cfg(not(target_os = "android"))]
@@ -494,6 +510,7 @@ const WATCHPOWER_PASSWORD_ACCOUNT: &str = "watchpower-password";
 const GEMINI_API_KEY_ACCOUNT: &str = "gemini-api-key";
 const GROQ_API_KEY_ACCOUNT: &str = "groq-api-key";
 const EXTRA_GROQ_KEYS_ACCOUNT: &str = "groq-api-keys-extra";
+const TUYA_SECRET_ACCOUNT: &str = "tuya-access-secret";
 
 #[cfg(not(target_os = "android"))]
 fn keychain_get(account: &str) -> Result<Option<String>, String> {
@@ -592,6 +609,14 @@ pub fn get_watchpower_password() -> Result<Option<String>, String> {
 
 pub fn save_watchpower_password(password: &str) -> Result<(), String> {
     keychain_save(WATCHPOWER_PASSWORD_ACCOUNT, password)
+}
+
+pub fn get_tuya_secret() -> Result<Option<String>, String> {
+    keychain_get(TUYA_SECRET_ACCOUNT)
+}
+
+pub fn save_tuya_secret(secret: &str) -> Result<(), String> {
+    keychain_save(TUYA_SECRET_ACCOUNT, secret)
 }
 
 pub fn get_gemini_api_key() -> Result<Option<String>, String> {

@@ -22,6 +22,7 @@ const AutomationPage = lazy(() => import("@/pages/AutomationPage").then((m) => (
 const BatteryPage = lazy(() => import("@/pages/BatteryPage").then((m) => ({ default: m.BatteryPage })));
 const InverterPage = lazy(() => import("@/pages/InverterPage").then((m) => ({ default: m.InverterPage })));
 const DevicesPage = lazy(() => import("@/pages/DevicesPage").then((m) => ({ default: m.DevicesPage })));
+const SwitchesPage = lazy(() => import("@/pages/SwitchesPage").then((m) => ({ default: m.SwitchesPage })));
 const SettingsPage = lazy(() => import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage })));
 const WatchPowerDevicesPage = lazy(() =>
   import("@/pages/WatchPowerDevicesPage").then((m) => ({ default: m.WatchPowerDevicesPage })),
@@ -162,6 +163,8 @@ function Shell() {
                   <SettingsPage />
                 ) : page === "devices" ? (
                   <WatchPowerDevicesPage />
+                ) : page === "switches" ? (
+                  <SwitchesPage />
                 ) : (
                   <WatchPowerDashboardPage
                     key={watchpower.id}
@@ -178,6 +181,7 @@ function Shell() {
                   {page === "inverter" ? <InverterPage /> : null}
                   {page === "automation" ? <AutomationPage onOpenSettings={() => setTab("settings")} /> : null}
                   {page === "devices" ? <DevicesPage /> : null}
+                  {page === "switches" ? <SwitchesPage /> : null}
                   {page === "settings" ? <SettingsPage /> : null}
                 </>
               )}

@@ -1,11 +1,11 @@
-import { Battery, BrainCircuit, Gauge, Moon, Plug, Settings, Sun } from "lucide-react";
+import { Battery, BrainCircuit, Gauge, Moon, Plug, Power, Settings, Sun } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import type { Theme } from "@/hooks/useTheme";
 import { cn } from "@/lib/utils";
 import { SolarHubMark } from "./SolarHubMark";
 
-export type Tab = "dashboard" | "battery" | "inverter" | "automation" | "devices" | "settings";
+export type Tab = "dashboard" | "battery" | "inverter" | "automation" | "devices" | "switches" | "settings";
 
 export const TABS: { id: Tab; label: string; icon: typeof Gauge }[] = [
   { id: "dashboard", label: "Dashboard", icon: Gauge },
@@ -13,14 +13,15 @@ export const TABS: { id: Tab; label: string; icon: typeof Gauge }[] = [
   { id: "inverter", label: "Inverter", icon: Sun },
   { id: "automation", label: "Automation", icon: BrainCircuit },
   { id: "devices", label: "Devices", icon: Plug },
+  { id: "switches", label: "Switches", icon: Power },
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
-/** A phone on its own has no automation or household pages. */
+/** A phone on its own has no automation or household pages; it does run its own Switches. */
 export const LOCAL_TABS = TABS.filter(({ id }) => id !== "automation" && id !== "devices");
 
 /** A WatchPower inverter has no battery, automation or advanced pages here. */
-export const WATCHPOWER_TABS = TABS.filter(({ id }) => id === "dashboard" || id === "devices" || id === "settings");
+export const WATCHPOWER_TABS = TABS.filter(({ id }) => id === "dashboard" || id === "devices" || id === "switches" || id === "settings");
 
 interface NavProps {
   tab: Tab;

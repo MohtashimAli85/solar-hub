@@ -164,6 +164,7 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
     use battery::commands as bat;
     use energy::commands as en;
     use inverter::commands as inv;
+    use crate::tuya::commands as tuya;
 
     match command {
         "get_battery_state" => to_json(bat::get_battery_state(app.state()).await),
@@ -321,6 +322,31 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "set_active_meter" => {
             to_json(en::set_active_meter(app.clone(), app.state(), app.state(), arg(args, "meter")?, arg(args, "at")?, arg(args, "sn")?).await)
         }
+
+        "get_tuya" => to_json(tuya::get_tuya(app.state()).await),
+        "save_tuya_account" => to_json(
+            tuya::save_tuya_account(app.clone(), app.state(), arg(args, "region")?, arg(args, "accessId")?, arg(args, "accessSecret")?, arg(args, "uid")?).await,
+        ),
+        "remove_tuya_account" => to_json(tuya::remove_tuya_account(app.clone(), app.state()).await),
+        "find_tuya_devices" => to_json(tuya::find_tuya_devices(app.state()).await),
+        "add_tuya_device" => to_json(tuya::add_tuya_device(app.clone(), app.state(), arg(args, "id")?, arg(args, "name")?, arg(args, "watts")?).await),
+        "update_tuya_device" => to_json(
+            tuya::update_tuya_device(app.clone(), app.state(), arg(args, "id")?, arg(args, "name")?, arg(args, "watts")?, arg(args, "cutBelowSoc")?, arg(args, "cutOnOutage")?)
+                .await,
+        ),
+        "remove_tuya_device" => to_json(tuya::remove_tuya_device(app.clone(), app.state(), arg(args, "id")?).await),
+        "get_tuya_states" => to_json(tuya::get_tuya_states(app.state()).await),
+        "set_tuya_switch" => to_json(tuya::set_tuya_switch(app.clone(), app.state(), arg(args, "id")?, arg(args, "on")?, arg(args, "minutes")?).await),
+        "cancel_tuya_countdown" => to_json(tuya::cancel_tuya_countdown(app.clone(), app.state(), arg(args, "id")?).await),
+        "save_tuya_schedule" => to_json(tuya::save_tuya_schedule(app.clone(), app.state(), arg(args, "schedule")?).await),
+        "remove_tuya_schedule" => to_json(tuya::remove_tuya_schedule(app.clone(), app.state(), arg(args, "id")?).await),
+        "get_tuya_log" => to_json(tuya::get_tuya_log(app.state()).await),
+        "get_tuya_notes" => to_json(tuya::get_tuya_notes(app.state()).await),
+        "set_tuya_price" => to_json(tuya::set_tuya_price(app.clone(), app.state(), arg(args, "price")?).await),
+        "get_tuya_energy" => to_json(tuya::get_tuya_energy(app.clone(), app.state()).await),
+        "import_tuya_energy" => to_json(tuya::import_tuya_energy(app.clone(), app.state()).await),
+        "find_tuya_scenes" => to_json(tuya::find_tuya_scenes(app.state()).await),
+        "run_tuya_scene" => to_json(tuya::run_tuya_scene(app.state(), arg(args, "homeId")?, arg(args, "sceneId")?, arg(args, "name")?).await),
 
         _ => Ok(None),
     }

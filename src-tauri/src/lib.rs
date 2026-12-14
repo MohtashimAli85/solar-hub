@@ -28,6 +28,7 @@ pub mod scooter;
 pub mod site;
 pub mod state;
 pub mod storage;
+pub mod tuya;
 
 /// Keeps the non-blocking file log writer alive for the life of the app —
 /// dropping this stops flushing to `solar-hub.log`.
@@ -114,6 +115,10 @@ pub fn run() {
             app.manage(InverterState::new(client));
             app.manage(WatchPowerClient::new(WatchPowerCredentials::default()));
             app.manage(battery.clone());
+            let tuya_secret = storage::get_tuya_secret().ok().flatten().unwrap_or_default();
+            let tuya = tuya::TuyaState::new(storage::load_tuya_config(&handle), tuya_secret);
+            app.manage(tuya.clone());
+            tuya::runner::spawn(tuya, automation.clone(), None, handle.clone());
             app.manage(automation);
             app.manage(energy.clone());
             app.manage(watchpower_energy.clone());
@@ -184,6 +189,25 @@ pub fn run() {
             energy::commands::save_last_bill_units,
             energy::commands::set_bill_rates,
             energy::commands::set_meters,
+            tuya::commands::get_tuya,
+            tuya::commands::save_tuya_account,
+            tuya::commands::remove_tuya_account,
+            tuya::commands::find_tuya_devices,
+            tuya::commands::add_tuya_device,
+            tuya::commands::update_tuya_device,
+            tuya::commands::remove_tuya_device,
+            tuya::commands::get_tuya_states,
+            tuya::commands::set_tuya_switch,
+            tuya::commands::cancel_tuya_countdown,
+            tuya::commands::save_tuya_schedule,
+            tuya::commands::remove_tuya_schedule,
+            tuya::commands::get_tuya_log,
+            tuya::commands::get_tuya_notes,
+            tuya::commands::set_tuya_price,
+            tuya::commands::get_tuya_energy,
+            tuya::commands::find_tuya_scenes,
+            tuya::commands::import_tuya_energy,
+            tuya::commands::run_tuya_scene,
             mobile::find_mac,
             mobile::import_mac_setup,
             mobile::set_direct_mode,
@@ -257,6 +281,10 @@ pub fn run() {
             resume::spawn(handle.clone(), automation.clone(), energy.clone(), battery.clone(), client.clone());
             energy::runner::spawn(energy, client.clone(), handle.clone());
             energy::watchpower::spawn(watchpower_energy, handle.clone());
+            let tuya_secret = storage::get_tuya_secret().ok().flatten().unwrap_or_default();
+            let tuya = tuya::TuyaState::new(storage::load_tuya_config(&handle), tuya_secret);
+            app.manage(tuya.clone());
+            tuya::runner::spawn(tuya, automation.clone(), Some(notifier.clone()), handle.clone());
             automation::runner::spawn(automation, client, battery, scooter, notifier, site_weather, handle.clone());
             Ok(())
         })
@@ -355,6 +383,25 @@ pub fn run() {
             remote::commands::set_remote_enabled,
             remote::commands::regenerate_remote_pin,
             remote::commands::remove_remote_phone,
+            tuya::commands::get_tuya,
+            tuya::commands::save_tuya_account,
+            tuya::commands::remove_tuya_account,
+            tuya::commands::find_tuya_devices,
+            tuya::commands::add_tuya_device,
+            tuya::commands::update_tuya_device,
+            tuya::commands::remove_tuya_device,
+            tuya::commands::get_tuya_states,
+            tuya::commands::set_tuya_switch,
+            tuya::commands::cancel_tuya_countdown,
+            tuya::commands::save_tuya_schedule,
+            tuya::commands::remove_tuya_schedule,
+            tuya::commands::get_tuya_log,
+            tuya::commands::get_tuya_notes,
+            tuya::commands::set_tuya_price,
+            tuya::commands::get_tuya_energy,
+            tuya::commands::find_tuya_scenes,
+            tuya::commands::import_tuya_energy,
+            tuya::commands::run_tuya_scene,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
