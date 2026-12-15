@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.net.wifi.WifiManager
 import android.os.PowerManager
 import android.util.Log
 import android.webkit.JavascriptInterface
@@ -26,6 +27,7 @@ class SolarWatchService : Service() {
   @Volatile private var running = false
   private var worker: Thread? = null
   private var wakeLock: PowerManager.WakeLock? = null
+  private var multicastLock: WifiManager.MulticastLock? = null
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -59,6 +61,8 @@ class SolarWatchService : Service() {
     worker = null
     wakeLock?.let { if (it.isHeld) it.release() }
     wakeLock = null
+    multicastLock?.let { if (it.isHeld) it.release() }
+    multicastLock = null
     super.onDestroy()
   }
 
@@ -67,6 +71,14 @@ class SolarWatchService : Service() {
     if (wakeLock == null) {
       val power = getSystemService(Context.POWER_SERVICE) as PowerManager
       wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SolarHub:watch").apply {
+        setReferenceCounted(false)
+        acquire()
+      }
+    }
+    if (multicastLock == null) {
+      // Lets the phone receive the live readings other Solar Hub devices broadcast on the home Wi-Fi.
+      val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+      multicastLock = wifi?.createMulticastLock("SolarHub:live")?.apply {
         setReferenceCounted(false)
         acquire()
       }
@@ -84,8 +96,9 @@ class SolarWatchService : Service() {
         ""
       }
       val ready = json.isNotEmpty() && handle(json)
+      val live = ready && JSONObject(json).optBoolean("live", false)
       try {
-        Thread.sleep(if (ready) CHECK_EVERY_MS else RETRY_MS)
+        Thread.sleep(if (!ready) RETRY_MS else if (live) LIVE_EVERY_MS else CHECK_EVERY_MS)
       } catch (_: InterruptedException) {
         return
       }
@@ -141,6 +154,7 @@ class SolarWatchService : Service() {
     private const val WATCHING_ID = 1
     private const val ALERT_ID = 2
     private const val CHECK_EVERY_MS = 2 * 60 * 1000L
+    private const val LIVE_EVERY_MS = 5 * 1000L
     private const val RETRY_MS = 15 * 1000L
     private const val PREFS = "solar_watch"
     private const val ENABLED = "enabled"

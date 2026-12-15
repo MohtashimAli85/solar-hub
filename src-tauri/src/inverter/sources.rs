@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
+use super::local::LocalLink;
 use super::watchpower_history::{SolarPoint, WatchPowerHistory};
 use super::watchpower_loads::{advise_all, apply_live_sun, due_reminders, LivePv, LoadAdvice, LoadKind, LoadsBook, MarkKind, WatchLoad};
 use crate::notifications::Notifier;
@@ -134,9 +135,22 @@ pub async fn get_watchpower_reading(
     fresh: Option<bool>,
 ) -> Result<WatchPowerReading, String> {
     load_saved_login(&app, &watchpower).await?;
-    let reading = watchpower.reading(&sn, fresh.unwrap_or(false)).await.map_err(|error| error.to_string())?;
-    if let Some(history) = app.try_state::<WatchPowerHistory>() {
-        history.record(&app, &sn, &reading);
+    let local = app.try_state::<LocalLink>();
+    let mut reading = match watchpower.reading(&sn, fresh.unwrap_or(false)).await {
+        Ok(reading) => {
+            if let Some(history) = app.try_state::<WatchPowerHistory>() {
+                history.record(&app, &sn, &reading);
+            }
+            reading
+        }
+        // With no internet the dongle can still be reached on the home network.
+        Err(error) => match (local.as_ref().is_some_and(|local| local.fresh().is_some()), watchpower.last_known(&sn).await) {
+            (true, Some(known)) => known,
+            _ => return Err(error.to_string()),
+        },
+    };
+    if let Some(local) = local {
+        local.overlay(&mut reading);
     }
     Ok(reading)
 }

@@ -11,6 +11,7 @@ import { AiAutomationBadge, AiProvidersForm } from "@/components/ai/AiProvidersF
 import { ThisInverterSection, useHomeInverterName } from "@/components/settings/InverterSettings";
 import { SettingsCard, SettingsGroup } from "@/components/settings/SettingsCard";
 import { LocationForm, NodePathForm, SolarOfThingsForm } from "@/components/settings/SettingsForms";
+import { LocalConnectionCard } from "@/components/settings/LocalConnectionCard";
 import { WatchPowerAccountCard } from "@/components/settings/WatchPowerAccountCard";
 import { SolarAccountRemove } from "@/components/settings/SolarAccountRemove";
 import { SectionTitle } from "@/components/automation/shared";
@@ -103,6 +104,9 @@ export function SettingsPage() {
               <GoToAnchor id="settings.watchpower">
                 <WatchPowerAccountCard />
               </GoToAnchor>
+              <GoToAnchor id="settings.local-connection">
+                <LocalConnectionCard />
+              </GoToAnchor>
               {solarCard}
             </>
           ) : (
@@ -110,6 +114,9 @@ export function SettingsPage() {
               {solarCard}
               <GoToAnchor id="settings.watchpower">
                 <WatchPowerAccountCard />
+              </GoToAnchor>
+              <GoToAnchor id="settings.local-connection">
+                <LocalConnectionCard />
               </GoToAnchor>
             </>
           )}

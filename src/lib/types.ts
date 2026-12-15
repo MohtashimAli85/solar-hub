@@ -874,6 +874,9 @@ export interface WatchPowerReading {
   data_time: string | null;
   data_age_minutes: number | null;
   stale: boolean;
+  live: boolean;
+  live_age_secs: number | null;
+  live_alert: string | null;
   working_mode: string | null;
   output_priority: string | null;
   output_mode: number | null;
@@ -994,4 +997,106 @@ export interface AiProviderModelsResult {
 export interface AiAutomationStatus {
   enabled: boolean;
   providers: number;
+}
+
+// — Tuya smart switches —
+
+export interface TuyaDevice {
+  id: string;
+  name: string;
+  switch_code: string;
+  watts: number | null;
+  cut_below_soc: number | null;
+  cut_on_outage: boolean;
+}
+
+export interface TuyaSmartRule {
+  min_soc: number;
+  require_sun: boolean;
+  latest_start: string | null;
+}
+
+export interface TuyaSchedule {
+  id: string;
+  device_id: string;
+  enabled: boolean;
+  time: string;
+  /** 0 = Monday … 6 = Sunday; empty = every day. */
+  days: number[];
+  action: "on" | "off";
+  duration_min: number | null;
+  smart: TuyaSmartRule | null;
+  last_run?: string | null;
+}
+
+export interface TuyaView {
+  region: string;
+  access_id: string;
+  uid: string;
+  has_secret: boolean;
+  price_per_kwh: number | null;
+  devices: TuyaDevice[];
+  schedules: TuyaSchedule[];
+  regions: { key: string; label: string }[];
+}
+
+export interface TuyaDeviceState {
+  id: string;
+  online: boolean;
+  on: boolean | null;
+  power_w: number | null;
+  voltage_v: number | null;
+  current_a: number | null;
+  energy_kwh: number | null;
+  /** Unix seconds when a timed run ends. */
+  off_at: number | null;
+  error: string | null;
+}
+
+export interface TuyaCloudDevice {
+  id: string;
+  name: string;
+  category: string;
+  online: boolean;
+  already_added: boolean;
+}
+
+export interface TuyaDeviceEnergy {
+  id: string;
+  today_kwh: number;
+  month_kwh: number;
+  /** Last 14 days, oldest first: [date, kWh]. */
+  days: [string, number][];
+}
+
+export interface TuyaCloudScene {
+  home_id: string;
+  id: string;
+  name: string;
+}
+
+export interface TuyaLogEntry {
+  at: string;
+  device: string;
+  message: string;
+}
+
+export interface LocalStatus {
+  enabled: boolean;
+  dongle_ip: string;
+  keyed: boolean;
+  role: "off" | "leader" | "follower";
+  phase: "off" | "connecting" | "live" | "retrying";
+  found_ip: string | null;
+  collector_pn: string | null;
+  error: string | null;
+  age_secs: number | null;
+}
+
+export interface LivePoint {
+  t: number;
+  pv_w: number;
+  load_w: number;
+  grid_v: number;
+  grid_on: boolean;
 }

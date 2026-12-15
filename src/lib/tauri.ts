@@ -12,6 +12,8 @@ import type {
   AutomationInsights,
   AutomationStatus,
   BatteryReading,
+  LivePoint,
+  LocalStatus,
   BatterySetup,
   BatterySetupInput,
   BatterySnapshot,
@@ -47,6 +49,13 @@ import type {
   LoadKind,
   WatchPowerDevice,
   WatchPowerReading,
+  TuyaCloudDevice,
+  TuyaCloudScene,
+  TuyaDeviceEnergy,
+  TuyaDeviceState,
+  TuyaLogEntry,
+  TuyaSchedule,
+  TuyaView,
 } from "./types";
 
 // — Battery (BLE) —
@@ -133,6 +142,13 @@ export const fillSiteFromStation = (stationId: string) =>
 // — Sources —
 
 export const getSources = () => invoke<Source[]>("get_sources");
+
+export const getLocalStatus = () => invoke<LocalStatus>("get_local_status");
+
+export const getLocalHistory = () => invoke<LivePoint[]>("get_local_history");
+
+export const saveLocalSettings = (enabled: boolean, dongleIp: string, shareKey?: string) =>
+  invoke<LocalStatus>("save_local_settings", { enabled, dongleIp, shareKey });
 
 export const getWatchpowerReading = (sn: string, fresh = false) =>
   invoke<WatchPowerReading>("get_watchpower_reading", { sn, fresh });
@@ -301,3 +317,48 @@ export const testAiProvider = (entry: AiProviderInput) => invoke<AiProviderTestR
 export const listAiProviderModels = (entry: AiProviderInput) => invoke<AiProviderModelsResult>("ai_provider_models", { entry });
 
 export const getAiAutomationStatus = () => invoke<AiAutomationStatus>("ai_automation_status");
+
+// — Tuya smart switches —
+
+export const getTuya = () => invoke<TuyaView>("get_tuya");
+
+export const saveTuyaAccount = (region: string, accessId: string, accessSecret: string | null, uid: string) =>
+  invoke<TuyaView>("save_tuya_account", { region, accessId, accessSecret, uid });
+
+export const removeTuyaAccount = () => invoke<TuyaView>("remove_tuya_account");
+
+export const findTuyaDevices = () => invoke<TuyaCloudDevice[]>("find_tuya_devices");
+
+export const addTuyaDevice = (id: string, name: string, watts: number | null) =>
+  invoke<TuyaView>("add_tuya_device", { id, name, watts });
+
+export const updateTuyaDevice = (id: string, name: string, watts: number | null, cutBelowSoc: number | null, cutOnOutage: boolean) =>
+  invoke<TuyaView>("update_tuya_device", { id, name, watts, cutBelowSoc, cutOnOutage });
+
+export const removeTuyaDevice = (id: string) => invoke<TuyaView>("remove_tuya_device", { id });
+
+export const getTuyaStates = () => invoke<TuyaDeviceState[]>("get_tuya_states");
+
+export const setTuyaSwitch = (id: string, on: boolean, minutes: number | null = null) =>
+  invoke<void>("set_tuya_switch", { id, on, minutes });
+
+export const cancelTuyaCountdown = (id: string) => invoke<void>("cancel_tuya_countdown", { id });
+
+export const saveTuyaSchedule = (schedule: TuyaSchedule) => invoke<TuyaView>("save_tuya_schedule", { schedule });
+
+export const removeTuyaSchedule = (id: string) => invoke<TuyaView>("remove_tuya_schedule", { id });
+
+export const getTuyaNotes = () => invoke<Record<string, string>>("get_tuya_notes");
+
+export const setTuyaPrice = (price: number | null) => invoke<TuyaView>("set_tuya_price", { price });
+
+export const getTuyaEnergy = () => invoke<TuyaDeviceEnergy[]>("get_tuya_energy");
+
+export const importTuyaEnergy = () => invoke<number>("import_tuya_energy");
+
+export const findTuyaScenes = () => invoke<TuyaCloudScene[]>("find_tuya_scenes");
+
+export const runTuyaScene = (homeId: string, sceneId: string, name: string) =>
+  invoke<void>("run_tuya_scene", { homeId, sceneId, name });
+
+export const getTuyaLog = () => invoke<TuyaLogEntry[]>("get_tuya_log");

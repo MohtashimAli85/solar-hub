@@ -38,6 +38,7 @@ const pageLoaders = {
   battery: () => import("@/pages/BatteryPage"),
   inverter: () => import("@/pages/InverterPage"),
   devices: () => import("@/pages/DevicesPage"),
+  switches: () => import("@/pages/SwitchesPage"),
   settings: () => import("@/pages/SettingsPage"),
   watchpowerDevices: () => import("@/pages/WatchPowerDevicesPage"),
   watchpowerDashboard: () => import("@/pages/WatchPowerDashboardPage"),
@@ -51,6 +52,7 @@ const AutomationPage = lazy(() => pageLoaders.automation().then((m) => ({ defaul
 const BatteryPage = lazy(() => pageLoaders.battery().then((m) => ({ default: m.BatteryPage })));
 const InverterPage = lazy(() => pageLoaders.inverter().then((m) => ({ default: m.InverterPage })));
 const DevicesPage = lazy(() => pageLoaders.devices().then((m) => ({ default: m.DevicesPage })));
+const SwitchesPage = lazy(() => pageLoaders.switches().then((m) => ({ default: m.SwitchesPage })));
 const SettingsPage = lazy(() => pageLoaders.settings().then((m) => ({ default: m.SettingsPage })));
 const WatchPowerDevicesPage = lazy(() => pageLoaders.watchpowerDevices().then((m) => ({ default: m.WatchPowerDevicesPage })));
 const WatchPowerDashboardPage = lazy(() => pageLoaders.watchpowerDashboard().then((m) => ({ default: m.WatchPowerDashboardPage })));
@@ -222,6 +224,8 @@ function Shell({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }
                     <SettingsPage />
                   ) : page === "devices" ? (
                     <WatchPowerDevicesPage />
+                  ) : page === "switches" ? (
+                    <SwitchesPage />
                   ) : (
                     <WatchPowerDashboardPage
                       key={watchpower.id}
@@ -238,6 +242,7 @@ function Shell({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }
                     {page === "inverter" ? <InverterPage /> : null}
                     {page === "automation" ? <AutomationPage onOpenSettings={() => setTab("settings")} /> : null}
                     {page === "devices" ? <DevicesPage /> : null}
+                    {page === "switches" ? <SwitchesPage /> : null}
                     {page === "settings" ? <SettingsPage /> : null}
                   </>
                 )}

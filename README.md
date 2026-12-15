@@ -19,7 +19,8 @@ they are read-only and get their own dashboard (see
 | **Inverter** | Live power flows (solar in, house load, grid), output source, device summary, advanced charger/cutoff settings and every raw field from the cloud. |
 | **Automation** | Tonight's plan and battery projection, the day rule, the household routine it has learned, the weather outlook, recent outages, a log of every decision and why, the CSV records folder, and the automation's own settings (night start, floors, smart load, oven boost). |
 | **Devices** | Everything in the house the app knows about: the inverter (size, PV array), the loads it plans (geyser and its ESP32 remote, water motor, scooter, hotplate) and other appliances (kettle, iron…). Add, edit, switch off or remove each one. |
-| **Settings** | Four sections. **Inverter**: the Solar of Things account and the WatchPower login. **Site**: the location and time zone, for every user. **Battery**: where the battery's data comes from. **Automation**: whether the automation is on, the AI providers (any number, tried in order) and, if the app can't find it, where Node.js is. **App**: phone access. A WatchPower-only user sees just Inverter and Site. |
+| **Switches** | Tuya breakers and plugs, through Tuya's cloud: link your account, add devices, see on/off and power, switch them, run for a set time, and schedule them by time and day. A schedule can be *smart*: it only runs when the battery is high enough and the sun can carry the device, and keeps waiting until a latest start time. It can also switch a device off when the grid fails, show energy used and its cost, and run your Smart Life tap-to-run scenes. Schedules run while the app is open. Not shown on a phone on its own. |
+| **Settings** | Four sections. **Inverter**: the Solar of Things account, the WatchPower login and the live local connection to the inverter's Wi-Fi module. **Site**: the location and time zone, for every user. **Battery**: where the battery's data comes from. **Automation**: whether the automation is on, the AI providers (any number, tried in order) and, if the app can't find it, where Node.js is. **App**: phone access. A WatchPower-only user sees just Inverter and Site. |
 
 The **Device** picker at the top of every page switches between the home
 inverter (all the tabs above) and any WatchPower inverter (Dashboard and
@@ -96,6 +97,32 @@ WatchPower is the Eybond / ShineMonitor cloud behind the WatchPower app.
 Solar Hub signs its requests the same way the app does and only ever calls
 read actions, so it never changes an inverter setting. Things to know:
 
+- **Live local connection** (Settings → Inverter): the inverter's built-in
+  EyeBond Wi-Fi module can be read directly over your home network, every
+  couple of seconds, so grid loss, load and solar show in real time. Turn it
+  on and enter the module's IP (find it in your router's device list; leave
+  empty to search). Solar Hub points the module at itself (it stays connected
+  to WatchPower too). The app must be on the same LAN, the module serves one
+  local client at a time, and if the link drops or the module can't be
+  reached, the dashboard falls back to the cloud reading below. Needs the
+  router up; with no Wi-Fi there is no live data.
+  On the Android app, while the reading is live the background watcher checks every
+  5 seconds instead of every 2 minutes, so "Grid off", "Grid back", faults
+  and warnings reach the phone within seconds. The module only serves one
+  connection, so the Solar Hub apps on your home Wi-Fi share it: one device is
+  picked automatically as the leader and connects to the module, and it
+  broadcasts the live reading to the others (read-only, on the home network
+  only). Turn the live connection on in every app. If the leader leaves, closes
+  the app or loses power, another device takes over within about 10 seconds. The
+  first device to start waits a few seconds to see whether a leader already
+  exists. A leader that can't reach the module hands over after ~20 seconds.
+  The shared reading (power, grid, mode) is visible to anything on your home
+  Wi-Fi. Set the same optional **household key** in every app (Settings) and
+  the broadcasts are signed (HMAC-SHA256, with a timestamp), so other devices
+  on your Wi-Fi can't fake readings or replay old ones; the reading itself
+  stays unencrypted.
+  While live, the dashboard also shows a chart of the last 30 minutes of solar
+  and house load (kept in memory, not saved).
 - The datalogger sends a new reading about every **5 minutes**. Refresh asks
   again straight away, and says "No new reading yet" when nothing new has
   arrived. "Old data" only shows after 15 minutes without one.

@@ -9,6 +9,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use crate::energy::watchpower::WatchPowerEnergy;
+use crate::inverter::local::LocalLink;
 use crate::inverter::sources::{load_saved_login, without_hidden};
 use crate::inverter::watchpower::{WatchPowerClient, WatchPowerDevice, WatchPowerReading};
 use crate::notifications::step_rule;
@@ -251,11 +252,13 @@ pub struct Check {
     /// One line for the "watching" notification.
     pub status: String,
     pub alerts: Vec<Alert>,
+    /// True while the inverter is read live, so the phone checks again within seconds.
+    pub live: bool,
 }
 
 impl Check {
     fn quiet(status: &str) -> Self {
-        Check { status: status.to_string(), alerts: Vec::new() }
+        Check { status: status.to_string(), alerts: Vec::new(), live: false }
     }
 }
 
@@ -277,18 +280,35 @@ pub async fn check(app: &AppHandle) -> Check {
         Ok(devices) => without_hidden(devices, &load_hidden_watchpower(app)),
         Err(error) => {
             tracing::warn!("phone alerts couldn't list inverters: {error}");
-            return Check::quiet("Can't reach WatchPower right now");
+            // With the internet down the live link can still carry the alerts for the inverters seen before.
+            let live_now = app.try_state::<LocalLink>().is_some_and(|link| link.fresh().is_some());
+            match watchpower.last_known_devices().await.filter(|_| live_now) {
+                Some(devices) => without_hidden(devices, &load_hidden_watchpower(app)),
+                None => return Check::quiet("Can't reach WatchPower right now"),
+            }
         }
     };
+    let live_link = app.try_state::<LocalLink>();
+    let live_link = live_link.as_deref();
+    let mut live = false;
     let mut seen = Vec::with_capacity(devices.len());
     for device in &devices {
         let facts = if device.online() {
-            match watchpower.reading(&device.sn, false).await {
-                Ok(reading) => Facts::from_reading(&reading),
+            let cloud = match watchpower.reading(&device.sn, false).await {
+                Ok(reading) => Some(reading),
                 Err(error) => {
                     tracing::warn!("phone alerts couldn't read {}: {error}", device.sn);
-                    Facts::from_device(device)
+                    watchpower.last_known(&device.sn).await.filter(|_| live_link.is_some_and(|link| link.fresh().is_some()))
                 }
+            };
+            match cloud {
+                Some(mut reading) => {
+                    if live_link.is_some_and(|link| link.overlay(&mut reading)) {
+                        live = true;
+                    }
+                    Facts::from_reading(&reading)
+                }
+                None => Facts::from_device(device),
             }
         } else {
             Facts::from_device(device)
@@ -329,7 +349,7 @@ pub async fn check(app: &AppHandle) -> Check {
         [device] => format!("Watching {}", device.display_name()),
         _ => format!("Watching {} inverters", devices.len()),
     };
-    Check { status, alerts }
+    Check { status, alerts, live }
 }
 
 #[cfg(test)]

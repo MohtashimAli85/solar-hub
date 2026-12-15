@@ -63,6 +63,13 @@ export const DESTINATIONS: Destination[] = [
     tab: "devices",
   },
   {
+    id: "switches",
+    title: "Switches",
+    hint: "Smart breakers and plugs: switch them, run for a time, schedule them",
+    keywords: ["tuya", "smart life", "plug", "breaker", "schedule", "timer", "on", "off"],
+    tab: "switches",
+  },
+  {
     id: "settings",
     title: "Settings",
     hint: "This inverter's meters and panels, then logins, location, AI and phone",
@@ -84,6 +91,14 @@ export const DESTINATIONS: Destination[] = [
     keywords: ["account", "password", "sign in", "username", "cloud", "inverter login"],
     tab: "settings",
     section: "settings.watchpower",
+  },
+  {
+    id: "settings.local-connection",
+    title: "Live local connection",
+    hint: "Read the inverter every few seconds over your home Wi-Fi",
+    keywords: ["live", "local", "wifi", "dongle", "module", "real time", "network", "leader"],
+    tab: "settings",
+    section: "settings.local-connection",
   },
   {
     id: "settings.location",

@@ -46,6 +46,8 @@ const LOCAL_COMMANDS = new Set([
   "get_sources",
   "get_watchpower_reading",
   "get_watchpower_account",
+  "get_local_status",
+  "get_local_history",
 ]);
 
 type Handler = (event: { payload: unknown }) => void;
@@ -275,7 +277,8 @@ function isNetworkError(error: unknown): boolean {
 export async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (isDesktop) return tauriInvoke<T>(command, args);
   if (!isAndroidApp) return httpInvoke<T>(command, args);
-  if (link.mode === "local") return tauriInvoke<T>(command, args);
+  // Switches keep their own account, devices and schedules on each device.
+  if (link.mode === "local" || command.includes("tuya")) return tauriInvoke<T>(command, args);
 
   if (link.mode !== "direct") {
     try {

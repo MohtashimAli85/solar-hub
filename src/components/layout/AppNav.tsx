@@ -1,4 +1,4 @@
-import { Battery, BrainCircuit, Gauge, Moon, Plug, Search, Settings, Sun } from "lucide-react";
+import { Battery, BrainCircuit, Gauge, Moon, Plug, Power, Search, Settings, Sun } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -7,7 +7,7 @@ import { SEARCH_KEYS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { SolarHubMark } from "./SolarHubMark";
 
-export type Tab = "dashboard" | "battery" | "inverter" | "automation" | "devices" | "settings";
+export type Tab = "dashboard" | "battery" | "inverter" | "automation" | "devices" | "switches" | "settings";
 
 export const TABS: { id: Tab; label: string; icon: typeof Gauge }[] = [
   { id: "dashboard", label: "Dashboard", icon: Gauge },
@@ -15,14 +15,15 @@ export const TABS: { id: Tab; label: string; icon: typeof Gauge }[] = [
   { id: "inverter", label: "Inverter", icon: Sun },
   { id: "automation", label: "Automation", icon: BrainCircuit },
   { id: "devices", label: "Devices", icon: Plug },
+  { id: "switches", label: "Switches", icon: Power },
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
-/** A phone on its own has no automation or household pages. */
+/** A phone on its own has no automation or household pages; it does run its own Switches. */
 export const LOCAL_TABS = TABS.filter(({ id }) => id !== "automation" && id !== "devices");
 
 /** A WatchPower inverter has no battery, automation or advanced pages here. */
-export const WATCHPOWER_TABS = TABS.filter(({ id }) => id === "dashboard" || id === "devices" || id === "settings");
+export const WATCHPOWER_TABS = TABS.filter(({ id }) => id === "dashboard" || id === "devices" || id === "switches" || id === "settings");
 
 interface NavProps {
   tab: Tab;
@@ -143,9 +144,10 @@ export function NavRail({ tab, onSelect, tabs = TABS, theme, onToggleTheme, onSe
 }
 
 const BOTTOM_TABS_MAX = 5;
+const HEADER_TABS = TABS.filter(({ id }) => id === "switches" || id === "settings");
 
 export function MobileHeader({ tab, onSelect, tabs = TABS, theme, onToggleTheme, device, onSearch }: NavProps & ThemeProps & SearchProps & { device?: ReactNode }) {
-  const settingsHere = tabs.length > BOTTOM_TABS_MAX && tabs.some(({ id }) => id === "settings");
+  const overflow = tabs.length > BOTTOM_TABS_MAX ? HEADER_TABS.filter(({ id }) => tabs.some((entry) => entry.id === id)) : [];
   return (
     <header className="flex items-center justify-between border-b border-border bg-card gap-2 px-4 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:hidden">
       <div className="flex shrink-0 items-center gap-2">
@@ -156,25 +158,26 @@ export function MobileHeader({ tab, onSelect, tabs = TABS, theme, onToggleTheme,
         {device}
         <SearchIconButton onSearch={onSearch} />
         <ThemeButton theme={theme} onToggleTheme={onToggleTheme} />
-        {settingsHere ? (
+        {overflow.map(({ id, label, icon: Icon }) => (
           <Button
+            key={id}
             variant="ghost"
             size="icon"
-            onClick={() => onSelect("settings")}
-            aria-label="Settings"
-            aria-current={tab === "settings" ? "page" : undefined}
-            className={cn(tab === "settings" && "bg-accent text-accent-foreground")}
+            onClick={() => onSelect(id)}
+            aria-label={label}
+            aria-current={tab === id ? "page" : undefined}
+            className={cn(tab === id && "bg-accent text-accent-foreground")}
           >
-            <Settings className="size-4" />
+            <Icon className="size-4" />
           </Button>
-        ) : null}
+        ))}
       </div>
     </header>
   );
 }
 
 export function BottomNav({ tab, onSelect, tabs = TABS }: NavProps) {
-  const shown = tabs.length > BOTTOM_TABS_MAX ? tabs.filter(({ id }) => id !== "settings") : tabs;
+  const shown = tabs.length > BOTTOM_TABS_MAX ? tabs.filter(({ id }) => id !== "settings" && id !== "switches") : tabs;
   return (
     <nav className="shrink-0 border-t border-border bg-card pb-[env(safe-area-inset-bottom)] md:hidden">
       <div className="grid" style={{ gridTemplateColumns: `repeat(${shown.length}, minmax(0, 1fr))` }}>

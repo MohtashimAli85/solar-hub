@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   addWatchpowerAppliance,
+  getLocalHistory,
   getSources,
   getWatchpowerAppliances,
   getWatchpowerLoads,
@@ -33,7 +34,16 @@ export function useWatchpowerReading(sn: string) {
   return useQuery({
     queryKey: readingKey(sn),
     queryFn: () => getWatchpowerReading(sn),
-    refetchInterval: 60_000,
+    refetchInterval: (query) => (query.state.data?.live ? 3_000 : 60_000),
+  });
+}
+
+export function useLiveHistory(enabled: boolean) {
+  return useQuery({
+    queryKey: ["local", "history"],
+    queryFn: getLocalHistory,
+    enabled,
+    refetchInterval: 5_000,
   });
 }
 
