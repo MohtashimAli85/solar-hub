@@ -7,6 +7,7 @@ use tauri_plugin_store::StoreExt as _;
 
 use crate::automation::config::AutomationConfig;
 use crate::household::Household;
+use crate::inverter::local::LocalSettings;
 use crate::inverter::watchpower_history::SolarRecord;
 use crate::energy::EnergyConfig;
 use crate::remote::RemoteConfig;
@@ -81,6 +82,22 @@ pub fn save_watchpower_user(app: &AppHandle, user: &str) -> Result<(), String> {
         .store(WATCHPOWER_STORE)
         .map_err(|error| error.to_string())?;
     store.set("user", json!(user));
+    store.save().map_err(|error| error.to_string())
+}
+
+pub fn load_local_settings(app: &AppHandle) -> LocalSettings {
+    app.store(WATCHPOWER_STORE)
+        .ok()
+        .and_then(|store| store.get("local"))
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_local_settings(app: &AppHandle, settings: &LocalSettings) -> Result<(), String> {
+    let store = app
+        .store(WATCHPOWER_STORE)
+        .map_err(|error| error.to_string())?;
+    store.set("local", json!(settings));
     store.save().map_err(|error| error.to_string())
 }
 

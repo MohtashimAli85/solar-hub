@@ -7,6 +7,8 @@ import type {
   AutomationInsights,
   AutomationStatus,
   BatteryReading,
+  LivePoint,
+  LocalStatus,
   BatterySetup,
   BatterySetupInput,
   BatterySnapshot,
@@ -131,6 +133,13 @@ export const fillSiteFromStation = (stationId: string) =>
 // — Sources —
 
 export const getSources = () => invoke<Source[]>("get_sources");
+
+export const getLocalStatus = () => invoke<LocalStatus>("get_local_status");
+
+export const getLocalHistory = () => invoke<LivePoint[]>("get_local_history");
+
+export const saveLocalSettings = (enabled: boolean, dongleIp: string) =>
+  invoke<LocalStatus>("save_local_settings", { enabled, dongleIp });
 
 export const getWatchpowerReading = (sn: string, fresh = false) =>
   invoke<WatchPowerReading>("get_watchpower_reading", { sn, fresh });

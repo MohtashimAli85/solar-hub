@@ -6,6 +6,7 @@ import { PhoneAlertsCard, phoneAlertsAvailable } from "@/components/settings/Pho
 import { PhoneLinkCard } from "@/components/settings/PhoneLinkCard";
 import { RemindersCard } from "@/components/settings/RemindersCard";
 import { AiKeysForm, LocationForm, SolarOfThingsForm } from "@/components/settings/SettingsForms";
+import { LocalConnectionCard } from "@/components/settings/LocalConnectionCard";
 import { WatchPowerAccountCard } from "@/components/settings/WatchPowerAccountCard";
 import { SolarAccountRemove } from "@/components/settings/SolarAccountRemove";
 import { SectionTitle } from "@/components/automation/shared";
@@ -94,12 +95,14 @@ export function SettingsPage() {
         {watchpowerOnly ? (
           <>
             <WatchPowerAccountCard />
+            <LocalConnectionCard />
             {solarCard}
           </>
         ) : (
           <>
             {solarCard}
             <WatchPowerAccountCard />
+            <LocalConnectionCard />
           </>
         )}
       </section>

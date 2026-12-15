@@ -46,6 +46,8 @@ const LOCAL_COMMANDS = new Set([
   "get_sources",
   "get_watchpower_reading",
   "get_watchpower_account",
+  "get_local_status",
+  "get_local_history",
 ]);
 
 type Handler = (event: { payload: unknown }) => void;

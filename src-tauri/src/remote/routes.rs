@@ -46,6 +46,7 @@ const DESKTOP_ONLY: &[&str] = &[
     "update_watchpower_appliance",
     "remove_watchpower_appliance",
     "set_meters",
+    "save_local_settings",
 ];
 
 #[derive(Clone)]
@@ -205,6 +206,8 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         ),
         "get_device_details" => to_json(inv::get_device_details(app.state(), arg(args, "deviceId")?).await),
         "get_solar_settings" => to_json(inv::get_solar_settings(app.clone()).await),
+        "get_local_status" => to_json(Ok(inverter::local::get_local_status(app.state()))),
+        "get_local_history" => to_json(Ok(inverter::local::get_local_history(app.state()))),
         "get_sources" => to_json(inverter::sources::get_sources(app.clone(), app.state()).await),
         "get_watchpower_reading" => to_json(
             inverter::sources::get_watchpower_reading(app.clone(), app.state(), arg(args, "sn")?, arg(args, "fresh")?).await,

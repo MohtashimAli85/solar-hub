@@ -835,6 +835,9 @@ export interface WatchPowerReading {
   data_time: string | null;
   data_age_minutes: number | null;
   stale: boolean;
+  live: boolean;
+  live_age_secs: number | null;
+  live_alert: string | null;
   working_mode: string | null;
   output_priority: string | null;
   output_mode: number | null;
@@ -985,4 +988,22 @@ export interface TuyaLogEntry {
   at: string;
   device: string;
   message: string;
+}
+
+export interface LocalStatus {
+  enabled: boolean;
+  dongle_ip: string;
+  phase: "off" | "connecting" | "live" | "retrying";
+  found_ip: string | null;
+  collector_pn: string | null;
+  error: string | null;
+  age_secs: number | null;
+}
+
+export interface LivePoint {
+  t: number;
+  pv_w: number;
+  load_w: number;
+  grid_v: number;
+  grid_on: boolean;
 }

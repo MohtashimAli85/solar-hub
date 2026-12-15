@@ -124,6 +124,7 @@ pub fn run() {
             app.manage(watchpower_energy.clone());
             app.manage(site::SiteWeather::new());
             app.manage(inverter::watchpower_history::WatchPowerHistory::new());
+            inverter::local::start(&handle);
             mobile::remember_app(&handle);
             battery::manager::spawn_disconnect_watcher(battery, handle);
             Ok(())
@@ -161,6 +162,9 @@ pub fn run() {
             inverter::commands::fill_site_from_station,
             inverter::sources::get_sources,
             inverter::sources::get_watchpower_reading,
+            inverter::local::get_local_status,
+            inverter::local::get_local_history,
+            inverter::local::save_local_settings,
             inverter::sources::get_watchpower_account,
             inverter::sources::save_watchpower_account,
             inverter::sources::set_watchpower_panel_watts,
@@ -260,6 +264,7 @@ pub fn run() {
             app.manage(scooter.clone());
             app.manage(site_weather.clone());
             app.manage(inverter::watchpower_history::WatchPowerHistory::new());
+            inverter::local::start(&handle);
             inverter::sources::spawn_watchpower_recorder(handle.clone());
             battery::manager::spawn_disconnect_watcher(battery.clone(), handle.clone());
             battery::manager::spawn_reconnect_loop(battery.clone(), handle.clone());
@@ -321,6 +326,9 @@ pub fn run() {
             inverter::commands::fill_site_from_station,
             inverter::sources::get_sources,
             inverter::sources::get_watchpower_reading,
+            inverter::local::get_local_status,
+            inverter::local::get_local_history,
+            inverter::local::save_local_settings,
             inverter::sources::get_watchpower_account,
             inverter::sources::save_watchpower_account,
             inverter::sources::set_watchpower_panel_watts,

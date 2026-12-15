@@ -97,6 +97,24 @@ WatchPower is the Eybond / ShineMonitor cloud behind the WatchPower app.
 Solar Hub signs its requests the same way the app does and only ever calls
 read actions, so it never changes an inverter setting. Things to know:
 
+- **Live local connection** (Settings → Inverter): the inverter's built-in
+  EyeBond Wi-Fi module can be read directly over your home network, every
+  couple of seconds, so grid loss, load and solar show in real time. Turn it
+  on and enter the module's IP (find it in your router's device list; leave
+  empty to search). Solar Hub points the module at itself (it stays connected
+  to WatchPower too). The app must be on the same LAN, the module serves one
+  local client at a time, and if the link drops or the module can't be
+  reached, the dashboard falls back to the cloud reading below. Needs the
+  router up; with no Wi-Fi there is no live data.
+  On the Android app, turning it on makes the background watcher check every
+  5 seconds instead of every 2 minutes, so "Grid off", "Grid back", faults
+  and warnings reach the phone within seconds. The module only talks to one
+  Solar Hub at a time, so turn the live connection on in **one** place (the
+  phone, or the computer), not both.
+  While live, the dashboard also shows a chart of the last 30 minutes of solar
+  and house load (kept in memory, not saved). A phone paired with the computer
+  sees the computer's live reading, chart and connection status, but can't
+  change the live settings.
 - The datalogger sends a new reading about every **5 minutes**. Refresh asks
   again straight away, and says "No new reading yet" when nothing new has
   arrived. "Old data" only shows after 15 minutes without one.

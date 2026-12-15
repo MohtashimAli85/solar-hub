@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { BillCard } from "@/components/dashboard/BillCard";
 import { spareNowText } from "@/components/dashboard/spareSun";
+import { LiveChartCard } from "@/components/dashboard/LiveChartCard";
 import { SunCurveCard } from "@/components/dashboard/SunCurveCard";
 import { UnitsCard } from "@/components/dashboard/UnitsCard";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -53,6 +54,7 @@ function Detail({ children }: { children: React.ReactNode }) {
 }
 
 function dataAge(reading: WatchPowerReading): string {
+  if (reading.live) return `Live from the inverter · ${Math.round(reading.live_age_secs ?? 0)}s ago`;
   if (!reading.data_time) return "Data time unknown";
   const age = reading.data_age_minutes ?? 0;
   return `Data from ${fmtTime(reading.data_time)}${age >= 1 ? ` · ${fmtDuration(age)} old` : ""}`;
@@ -82,6 +84,8 @@ function LiveCard({ reading }: { reading: WatchPowerReading }) {
         <span className="font-semibold uppercase tracking-wide text-muted-foreground">Live inverter</span>
         <span className="ml-auto flex flex-wrap items-center gap-2 text-muted-foreground">
           <Badge variant={statusVariant(reading.device.status)}>{reading.device.status_name}</Badge>
+          {reading.live_alert ? <Badge variant="destructive">{reading.live_alert}</Badge> : null}
+          {reading.live ? <Badge variant="success">Live</Badge> : null}
           {reading.stale ? <Badge variant="warning">Old data</Badge> : null}
           <span className="tabular-nums">{dataAge(reading)}</span>
         </span>
@@ -527,7 +531,7 @@ export function WatchPowerDashboardPage({
         <div>
           <h1 className="text-xl font-bold tracking-tight sm:text-2xl">{reading ? reading.device.alias || name : name}</h1>
           <p className="text-sm text-muted-foreground">
-            WatchPower inverter · Solar Hub only reads it. New readings come about every 5 minutes.
+            WatchPower inverter · Solar Hub only reads it. {reading?.live ? "Updating live from the inverter." : "New readings come about every 5 minutes."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
@@ -570,6 +574,7 @@ export function WatchPowerDashboardPage({
       ) : (
         <>
           <LiveCard reading={reading} />
+          {reading.live ? <LiveChartCard /> : null}
           <SunSection sn={sn} onOpenSettings={onOpenSettings} />
           <SunLoadsCard sn={sn} onOpenDevices={onOpenDevices} />
           <div className="grid items-start gap-4 lg:grid-cols-2">

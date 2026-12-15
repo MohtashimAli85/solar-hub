@@ -84,8 +84,9 @@ class SolarWatchService : Service() {
         ""
       }
       val ready = json.isNotEmpty() && handle(json)
+      val live = ready && JSONObject(json).optBoolean("live", false)
       try {
-        Thread.sleep(if (ready) CHECK_EVERY_MS else RETRY_MS)
+        Thread.sleep(if (!ready) RETRY_MS else if (live) LIVE_EVERY_MS else CHECK_EVERY_MS)
       } catch (_: InterruptedException) {
         return
       }
@@ -141,6 +142,7 @@ class SolarWatchService : Service() {
     private const val WATCHING_ID = 1
     private const val ALERT_ID = 2
     private const val CHECK_EVERY_MS = 2 * 60 * 1000L
+    private const val LIVE_EVERY_MS = 5 * 1000L
     private const val RETRY_MS = 15 * 1000L
     private const val PREFS = "solar_watch"
     private const val ENABLED = "enabled"

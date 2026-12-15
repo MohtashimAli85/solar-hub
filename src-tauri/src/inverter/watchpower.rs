@@ -113,7 +113,7 @@ impl WatchPowerDevice {
     }
 }
 
-fn status_name(status: i64) -> &'static str {
+pub(super) fn status_name(status: i64) -> &'static str {
     match status {
         0 => "Normal",
         1 => "Offline",
@@ -165,6 +165,11 @@ pub struct WatchPowerReading {
     pub data_time: Option<String>,
     pub data_age_minutes: Option<i64>,
     pub stale: bool,
+    /// True when the grid, load and solar figures came straight from the inverter, not the cloud.
+    pub live: bool,
+    pub live_age_secs: Option<f64>,
+    /// A fault or warning the inverter is reporting right now (live link only).
+    pub live_alert: Option<String>,
     pub working_mode: Option<String>,
     pub output_priority: Option<String>,
     /// The output priority in Solar Hub's terms: 0 Solar, 1 SBG, 2 Utility.
@@ -371,6 +376,11 @@ impl WatchPowerClient {
         (at.elapsed() < within).then(|| reading.clone())
     }
 
+    /// The newest reading kept for an inverter, however old.
+    pub async fn last_known(&self, sn: &str) -> Option<WatchPowerReading> {
+        self.cache.lock().await.readings.get(sn).map(|(_, reading)| reading.clone())
+    }
+
     /// Live values for one inverter. Screens asking at the same moment share
     /// one trip to the cloud; `fresh` (the Refresh button) skips the reuse.
     pub async fn reading(&self, sn: &str, fresh: bool) -> Result<WatchPowerReading, InverterError> {
@@ -546,6 +556,9 @@ fn build_reading(
         data_time: data_time.map(|at| at.to_rfc3339()),
         data_age_minutes: age,
         stale: age.is_some_and(|minutes| minutes > STALE_AFTER_MINUTES),
+        live: false,
+        live_age_secs: None,
+        live_alert: None,
         working_mode: params
             .iter()
             .find(|param| param.id == "model" || param.name.to_lowercase().contains("working mode"))

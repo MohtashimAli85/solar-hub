@@ -1,6 +1,7 @@
 pub mod client;
 pub mod commands;
 pub mod crypto;
+pub mod local;
 pub mod sources;
 pub mod types;
 pub mod watchpower;
