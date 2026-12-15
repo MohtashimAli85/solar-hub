@@ -106,15 +106,23 @@ read actions, so it never changes an inverter setting. Things to know:
   local client at a time, and if the link drops or the module can't be
   reached, the dashboard falls back to the cloud reading below. Needs the
   router up; with no Wi-Fi there is no live data.
-  On the Android app, turning it on makes the background watcher check every
+  On the Android app, while the reading is live the background watcher checks every
   5 seconds instead of every 2 minutes, so "Grid off", "Grid back", faults
-  and warnings reach the phone within seconds. The module only talks to one
-  Solar Hub at a time, so turn the live connection on in **one** place (the
-  phone, or the computer), not both.
+  and warnings reach the phone within seconds. The module only serves one
+  connection, so the Solar Hub apps on your home Wi-Fi share it: one device is
+  picked automatically as the leader and connects to the module, and it
+  broadcasts the live reading to the others (read-only, on the home network
+  only). Turn the live connection on in every app. If the leader leaves, closes
+  the app or loses power, another device takes over within about 10 seconds. The
+  first device to start waits a few seconds to see whether a leader already
+  exists. A leader that can't reach the module hands over after ~20 seconds.
+  The shared reading (power, grid, mode) is visible to anything on your home
+  Wi-Fi. Set the same optional **household key** in every app (Settings) and
+  the broadcasts are signed (HMAC-SHA256, with a timestamp), so other devices
+  on your Wi-Fi can't fake readings or replay old ones; the reading itself
+  stays unencrypted.
   While live, the dashboard also shows a chart of the last 30 minutes of solar
-  and house load (kept in memory, not saved). A phone paired with the computer
-  sees the computer's live reading, chart and connection status, but can't
-  change the live settings.
+  and house load (kept in memory, not saved).
 - The datalogger sends a new reading about every **5 minutes**. Refresh asks
   again straight away, and says "No new reading yet" when nothing new has
   arrived. "Old data" only shows after 15 minutes without one.

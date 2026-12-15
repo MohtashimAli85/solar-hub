@@ -138,8 +138,8 @@ export const getLocalStatus = () => invoke<LocalStatus>("get_local_status");
 
 export const getLocalHistory = () => invoke<LivePoint[]>("get_local_history");
 
-export const saveLocalSettings = (enabled: boolean, dongleIp: string) =>
-  invoke<LocalStatus>("save_local_settings", { enabled, dongleIp });
+export const saveLocalSettings = (enabled: boolean, dongleIp: string, shareKey?: string) =>
+  invoke<LocalStatus>("save_local_settings", { enabled, dongleIp, shareKey });
 
 export const getWatchpowerReading = (sn: string, fresh = false) =>
   invoke<WatchPowerReading>("get_watchpower_reading", { sn, fresh });

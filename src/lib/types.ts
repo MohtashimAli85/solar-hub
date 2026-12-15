@@ -993,6 +993,8 @@ export interface TuyaLogEntry {
 export interface LocalStatus {
   enabled: boolean;
   dongle_ip: string;
+  keyed: boolean;
+  role: "off" | "leader" | "follower";
   phase: "off" | "connecting" | "live" | "retrying";
   found_ip: string | null;
   collector_pn: string | null;

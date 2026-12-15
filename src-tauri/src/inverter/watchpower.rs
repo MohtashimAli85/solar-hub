@@ -355,6 +355,11 @@ impl WatchPowerClient {
         (at.elapsed() < DEVICES_REUSE).then(|| devices.clone())
     }
 
+    /// The last inverter list fetched, however old.
+    pub async fn last_known_devices(&self) -> Option<Vec<WatchPowerDevice>> {
+        self.cache.lock().await.devices.as_ref().map(|(_, devices)| devices.clone())
+    }
+
     /// The inverters on the account (kept for a few minutes).
     pub async fn devices(&self) -> Result<Vec<WatchPowerDevice>, InverterError> {
         if let Some(devices) = self.cached_devices().await {

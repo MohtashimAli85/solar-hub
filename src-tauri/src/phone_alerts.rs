@@ -280,7 +280,12 @@ pub async fn check(app: &AppHandle) -> Check {
         Ok(devices) => without_hidden(devices, &load_hidden_watchpower(app)),
         Err(error) => {
             tracing::warn!("phone alerts couldn't list inverters: {error}");
-            return Check::quiet("Can't reach WatchPower right now");
+            // With the internet down the live link can still carry the alerts for the inverters seen before.
+            let live_now = app.try_state::<LocalLink>().is_some_and(|link| link.fresh().is_some());
+            match watchpower.last_known_devices().await.filter(|_| live_now) {
+                Some(devices) => without_hidden(devices, &load_hidden_watchpower(app)),
+                None => return Check::quiet("Can't reach WatchPower right now"),
+            }
         }
     };
     let live_link = app.try_state::<LocalLink>();

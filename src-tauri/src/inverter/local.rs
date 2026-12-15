@@ -17,6 +17,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::{sleep, timeout};
 
+mod share;
+
 use super::types::MAINS_PRESENT_VOLTS;
 use super::watchpower::{status_name, WatchPowerReading};
 use crate::storage::{load_local_settings, save_local_settings as store_local_settings};
@@ -44,6 +46,9 @@ pub struct LocalSettings {
     pub enabled: bool,
     /// The dongle's address; empty means find it by broadcast.
     pub dongle_ip: String,
+    /// Optional household key: devices sharing the live reading sign it, so strangers on the network can't forge it.
+    #[serde(default)]
+    pub share_key: String,
 }
 
 /// One `^P005GS` reading: what the inverter is doing right now.
@@ -70,7 +75,7 @@ impl LivePoint {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LiveValues {
     pub grid_v: f64,
     pub grid_hz: f64,
@@ -156,7 +161,15 @@ impl Phase {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Follower,
+    Leader,
+}
+
 struct Shared {
+    role: Role,
+    my_id: u64,
     settings: LocalSettings,
     phase: Phase,
     error: Option<String>,
@@ -166,10 +179,35 @@ struct Shared {
     history: VecDeque<LivePoint>,
 }
 
+impl Shared {
+    fn publish(&mut self, values: LiveValues, at: Instant) {
+        let t = chrono::Utc::now().timestamp_millis();
+        self.history.push_back(LivePoint::from(&values, t));
+        while self.history.front().is_some_and(|point| t - point.t > HISTORY_KEEP_MS) {
+            self.history.pop_front();
+        }
+        self.phase = Phase::Live;
+        self.error = None;
+        self.live = Some((at, values));
+    }
+}
+
+/// What the leader shares with the other devices on the home network.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveSnapshot {
+    pub values: LiveValues,
+    pub age_secs: f64,
+    pub pn: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct LocalStatus {
+    /// "leader" holds the connection to the module; "follower" reads from the leader.
+    pub role: &'static str,
     pub enabled: bool,
     pub dongle_ip: String,
+    /// Whether a household key is set (the key itself is never sent to the screen).
+    pub keyed: bool,
     pub phase: &'static str,
     pub found_ip: Option<String>,
     pub collector_pn: Option<String>,
@@ -198,6 +236,8 @@ impl LocalLink {
                 error: None,
                 found_ip: None,
                 collector_pn: None,
+                role: Role::Follower,
+                my_id: rand::random(),
                 live: None,
                 history: VecDeque::new(),
             })),
@@ -206,26 +246,32 @@ impl LocalLink {
     }
 
     /// Applies new settings: stops the running link and, if enabled, starts a fresh one.
+    fn settings(&self) -> LocalSettings {
+        self.state.lock().unwrap().settings.clone()
+    }
+
     pub fn configure(&self, settings: LocalSettings) {
         if let Some(task) = self.task.lock().unwrap().take() {
             task.abort();
         }
+        let enabled = settings.enabled;
         {
             let mut state = self.state.lock().unwrap();
-            state.phase = if settings.enabled { Phase::Connecting } else { Phase::Off };
             state.settings = settings.clone();
+            state.phase = if enabled { Phase::Connecting } else { Phase::Off };
+            state.role = Role::Follower;
             state.error = None;
             state.found_ip = None;
+            state.collector_pn = None;
             state.live = None;
             state.history.clear();
         }
-        if settings.enabled {
+        if enabled {
             let state = self.state.clone();
-            *self.task.lock().unwrap() = Some(tauri::async_runtime::spawn(run(state, settings)));
+            *self.task.lock().unwrap() = Some(tauri::async_runtime::spawn(share::run(state, settings)));
         }
     }
 
-    /// The live values, if they're recent enough to be called live, with the PN of the dongle they came from.
     pub fn fresh(&self) -> Option<(LiveValues, Duration, Option<String>)> {
         let state = self.state.lock().unwrap();
         let (at, values) = state.live.as_ref()?;
@@ -249,8 +295,14 @@ impl LocalLink {
     pub fn status(&self) -> LocalStatus {
         let state = self.state.lock().unwrap();
         LocalStatus {
+            role: match (state.settings.enabled, state.role) {
+                (false, _) => "off",
+                (true, Role::Leader) => "leader",
+                (true, Role::Follower) => "follower",
+            },
             enabled: state.settings.enabled,
             dongle_ip: state.settings.dongle_ip.clone(),
+            keyed: !state.settings.share_key.is_empty(),
             phase: state.phase.name(),
             found_ip: state.found_ip.map(|ip| ip.to_string()),
             collector_pn: state.collector_pn.clone(),
@@ -323,14 +375,7 @@ async fn session(state: &Arc<Mutex<Shared>>, settings: &LocalSettings, got_data:
         values.warning_count = slow.1.map(|(_, count)| count);
         {
             let mut state = state.lock().unwrap();
-            let t = chrono::Utc::now().timestamp_millis();
-            state.history.push_back(LivePoint::from(&values, t));
-            while state.history.front().is_some_and(|point| t - point.t > HISTORY_KEEP_MS) {
-                state.history.pop_front();
-            }
-            state.live = Some((Instant::now(), values));
-            state.phase = Phase::Live;
-            state.error = None;
+            state.publish(values, Instant::now());
         }
         *got_data = true;
         sleep(POLL_EVERY.saturating_sub(started.elapsed())).await;
@@ -613,12 +658,15 @@ pub fn save_local_settings(
     local: State<'_, LocalLink>,
     enabled: bool,
     dongle_ip: String,
+    share_key: Option<String>,
 ) -> Result<LocalStatus, String> {
     let dongle_ip = dongle_ip.trim().to_string();
     if !dongle_ip.is_empty() && dongle_ip.parse::<Ipv4Addr>().is_err() {
         return Err(format!("\"{dongle_ip}\" isn't a valid IP address"));
     }
-    let settings = LocalSettings { enabled, dongle_ip };
+    // Leaving the key out keeps the saved one; an empty key clears it.
+    let share_key = share_key.map(|key| key.trim().to_string()).unwrap_or_else(|| local.settings().share_key);
+    let settings = LocalSettings { enabled, dongle_ip, share_key };
     store_local_settings(&app, &settings)?;
     local.configure(settings);
     Ok(local.status())
@@ -674,6 +722,15 @@ mod tests {
         values.pv_w = [300.0, 100.0];
         let point = LivePoint::from(&values, 5);
         assert_eq!((point.pv_w, point.load_w, point.grid_on), (400.0, 372.0, true));
+    }
+
+    #[test]
+    fn a_phone_understands_the_computers_snapshot() {
+        let values = parse_gs(&pi18_body(&reply_for(GS)).unwrap()).unwrap();
+        let sent = serde_json::to_string(&Some(LiveSnapshot { values: values.clone(), age_secs: 1.5, pn: Some("W1".into()) })).unwrap();
+        let got: Option<LiveSnapshot> = serde_json::from_str(&sent).unwrap();
+        assert_eq!(got.unwrap().values, values);
+        assert!(serde_json::from_str::<Option<LiveSnapshot>>("null").unwrap().is_none());
     }
 
     #[test]
