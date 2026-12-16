@@ -12,6 +12,9 @@ pub const RETRY_S: i64 = 60;
 const RECENT_FIRING_S: u64 = 10 * 60;
 const SAME_FIRING_S: i64 = 30;
 const UNARMED_WARN_MINUTES: i64 = 10;
+/// A run the family switched on by hand is only leased until its end plus
+/// this, so the app's own off press comes first and the timer is the backstop.
+pub const RUN_MARGIN_MINUTES: i64 = 6;
 
 /// Which of the geyser's two elements: 800 W is one bit, 1200 W the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -140,6 +143,8 @@ pub struct Belief {
     pub confirmed: bool,
     /// The load shows the geyser drawing at the believed level.
     pub drawing: bool,
+    /// When the run the family switched on by hand is due to end.
+    pub run_until: Option<NaiveDateTime>,
 }
 
 pub struct Input<'a> {
@@ -213,16 +218,30 @@ impl Lease {
         let unexplained = !Mask::parse(&board.auto_off_dropped).minus(input.own_pressed).is_empty();
         let may_add = live && belief.confirmed && !belief.pending && (!unexplained || belief.drawing);
         let want = if may_add { belief.selected } else { keep };
-        let minutes = lease_minutes(input.night);
-        let renew = renew_in(board, input.night);
+        let mut minutes = lease_minutes(input.night);
+        let mut renew = renew_in(board, input.night);
+        let mut run_over = false;
+        if let Some(until) = belief.run_until {
+            let left = (until + Duration::minutes(RUN_MARGIN_MINUTES) - input.now).num_seconds();
+            run_over = left <= 0;
+            minutes = minutes.min(((left.max(0) as u64).div_ceil(60) as u32).max(1));
+            let timer = board.auto_off_s_left.filter(|_| !board.auto_off_from_boot).map(|seconds| seconds as i64);
+            renew = match timer {
+                Some(timer) if timer > left + LONGER_THAN_WANTED_S as i64 => None,
+                Some(timer) if timer + LONGER_THAN_WANTED_S as i64 >= left => Some(left.max(1) as u64),
+                _ => renew,
+            };
+        }
         let action = if want.is_empty() {
             board.auto_off_armed.then_some(Action::Cancel)
+        } else if run_over {
+            None
         } else if want != armed || renew.is_none() {
             Some(Action::Arm { mask: want, minutes })
         } else {
             None
         };
-        let wake_s = if action.is_none() && !want.is_empty() { renew } else { None };
+        let wake_s = if action.is_none() && !want.is_empty() && !run_over { renew } else { None };
         Plan { action, wake_s, warn }
     }
 
@@ -340,7 +359,7 @@ mod tests {
     }
 
     fn on(selected: Mask) -> Belief {
-        Belief { selected, sure: true, pending: false, confirmed: true, drawing: true }
+        Belief { selected, sure: true, pending: false, confirmed: true, drawing: true, run_until: None }
     }
 
     fn plan(board: Option<&RemoteStatus>, belief: Belief, night: bool) -> Plan {

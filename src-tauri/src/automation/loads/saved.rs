@@ -23,7 +23,8 @@ struct SavedGeyser {
     night_done: Option<NaiveDate>,
     night_off_at: Option<NaiveDate>,
     night_warned_at: Option<NaiveDate>,
-    night_hold: bool,
+    #[serde(default)]
+    night_until: Option<NaiveDateTime>,
     off_known_at: Option<NaiveDateTime>,
     no_draw: u32,
     on_now: bool,
@@ -138,7 +139,7 @@ impl LoadsMemory {
                 night_done: geyser.night_done,
                 night_off_at: geyser.night_off_at,
                 night_warned_at: geyser.night_warned_at,
-                night_hold: geyser.night_hold,
+                night_until: geyser.night_hold,
                 off_known_at: geyser.off_known_at,
                 no_draw: geyser.no_draw,
                 on_now: geyser.on_now,
@@ -214,14 +215,19 @@ impl LoadsMemory {
 
     fn restore_night(&mut self, saved: SavedDay, today: NaiveDate) -> bool {
         let geyser = saved.geyser;
-        if saved.day.succ_opt() != Some(today) || geyser.night_for.is_none_or(|morning| morning < today) {
+        let night_run = geyser.night_until.is_some();
+        if saved.day.succ_opt() != Some(today) || (geyser.night_for.is_none_or(|morning| morning < today) && !night_run) {
             return false;
         }
         self.geyser.night_for = geyser.night_for;
         self.geyser.night_done = geyser.night_done;
         self.geyser.night_off_at = geyser.night_off_at;
         self.geyser.night_warned_at = geyser.night_warned_at;
-        self.geyser.night_hold = geyser.night_hold;
+        self.geyser.night_hold = geyser.night_until;
+        if night_run {
+            self.elements.unsure = true;
+            self.elements.why = "the app restarted during a run you switched on by hand".into();
+        }
         self.geyser.off_known_at = geyser.off_known_at;
         self.geyser.resolve = geyser.resolve;
         true
@@ -235,7 +241,7 @@ impl LoadsMemory {
         geyser.night_done = saved.night_done;
         geyser.night_off_at = saved.night_off_at;
         geyser.night_warned_at = saved.night_warned_at;
-        geyser.night_hold = saved.night_hold;
+        geyser.night_hold = saved.night_until;
         geyser.off_known_at = saved.off_known_at.filter(|at| *at <= now);
         geyser.no_draw = saved.no_draw;
         geyser.on_now = saved.on_now;

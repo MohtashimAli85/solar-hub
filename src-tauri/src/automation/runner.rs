@@ -7731,4 +7731,167 @@ mod tests {
         assert!(port.calls().is_empty(), "nothing is written to the charger");
         assert!(!charging(&memory) && !memory.grid.sim.active);
     }
+
+    struct FakeEsp32 {
+        host: String,
+        presses: std::sync::Arc<StdMutex<Vec<String>>>,
+        arms: std::sync::Arc<StdMutex<Vec<(String, u32)>>>,
+        on: std::sync::Arc<StdMutex<(bool, bool)>>,
+    }
+
+    impl FakeEsp32 {
+        async fn start() -> FakeEsp32 {
+            use axum::extract::Query;
+            use axum::routing::{get, post};
+            use std::collections::BTreeMap;
+            let presses = std::sync::Arc::new(StdMutex::new(Vec::new()));
+            let arms = std::sync::Arc::new(StdMutex::new(Vec::new()));
+            let on = std::sync::Arc::new(StdMutex::new((false, false)));
+            let (pressed, state) = (presses.clone(), on.clone());
+            let armed = arms.clone();
+            let router = axum::Router::new()
+                .route("/status", get(|| async { r#"{"ok":true,"auto_off_supported":true,"auto_off_armed":false}"# }))
+                .route(
+                    "/press",
+                    post(move |Query(params): Query<BTreeMap<String, String>>| {
+                        let (pressed, state) = (pressed.clone(), state.clone());
+                        async move {
+                            let button = params.get("button").cloned().unwrap_or_default();
+                            let mut on = state.lock().unwrap();
+                            match button.as_str() {
+                                "800" => on.0 = !on.0,
+                                "1200" => on.1 = !on.1,
+                                _ => {}
+                            }
+                            pressed.lock().unwrap().push(button);
+                            r#"{"ok":true}"#
+                        }
+                    }),
+                )
+                .route(
+                    "/auto-off",
+                    post(move |Query(params): Query<BTreeMap<String, String>>| {
+                        let armed = armed.clone();
+                        async move {
+                            let buttons = params.get("buttons").cloned().unwrap_or_default();
+                            let minutes = params.get("minutes").and_then(|minutes| minutes.parse().ok()).unwrap_or(0);
+                            armed.lock().unwrap().push((buttons, minutes));
+                            r#"{"ok":true}"#
+                        }
+                    }),
+                )
+                .route("/auto-off/cancel", post(|| async { r#"{"ok":true}"# }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let host = listener.local_addr().unwrap().to_string();
+            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            FakeEsp32 { host, presses, arms, on }
+        }
+
+        fn house_w(&self, now: NaiveDateTime) -> f64 {
+            let on = *self.on.lock().unwrap();
+            300.0 + f64::from(chrono::Timelike::minute(&now) % 7) + f64::from(on.0) * 800.0 + f64::from(on.1) * 1200.0
+        }
+    }
+
+    #[tokio::test]
+    async fn a_manual_night_press_goes_through_the_remote_and_the_app_switches_it_off_after_30_minutes() {
+        let esp = FakeEsp32::start().await;
+        let harness = Harness::new(false);
+        let config = AutomationConfig {
+            enabled: true,
+            dry_run: false,
+            geyser_auto_control: true,
+            geyser_winter_only: false,
+            geyser_esp32_host: esp.host.clone(),
+            ..AutomationConfig::default()
+        };
+        let mut memory = EngineMemory::default();
+        let typical = |_: u32| Some(300.0);
+        let started = at(10, 22, 50);
+        let (request_at, deadline) = (at(10, 23, 0), at(10, 23, 30));
+        let mut press_times = Vec::new();
+        let mut arm_times = Vec::new();
+        let mut now = started;
+        while now <= at(10, 23, 59) {
+            let load = esp.house_w(now);
+            let request = (now == request_at).then_some(loads::GeyserRequest::Switch(loads::GeyserIntent::On(800.0)));
+            let input = LoadsInput {
+                now,
+                daytime: false,
+                sunset: at(10, 17, 15),
+                soc: Some(80.0),
+                rated_ah: 100.0,
+                volts: 26.0,
+                max_charge_a: Some(60.0),
+                charge_a: Some(0.0),
+                battery_w: Some(-load),
+                pv_w: Some(0.0),
+                load_w: Some(load),
+                forecast: None,
+                pv_ratio: 0.75,
+                pv_curve: &[],
+                sky_factor: None,
+                typical_load: &typical,
+                tonight_needs_soc: Some(45.0),
+                config: &config,
+                water_pending: false,
+                geyser_done_on: Some(now.date()),
+                geyser_skip_on: None,
+                geyser_asks: None,
+                ev_skip_on: None,
+                hotplate_on: None,
+                hotplate_skip_on: None,
+                ev_checked_on: None,
+                answer: None,
+                edits: &[],
+                ai_available: false,
+                recent: &[],
+                ev_reading: None,
+                ev_reader_busy: false,
+                remote_ready: true,
+                geyser_request: request,
+                geyser_heard_at: None,
+                geyser_heard_button: None,
+                appliances: &[],
+                namings: &[],
+                grid_on: Some(true),
+                solar_mode: true,
+                no_battery: false,
+                press_on_load: false,
+                automatic: true,
+                topups: loads::TopUpInput::default(),
+                auto_off: None,
+            };
+            let step = loads::step(&mut memory.loads, &input);
+            if let Some(command) = &step.geyser_command {
+                let before_w = load;
+                let sent = press_geyser(&harness.state, &config, command, None).await.expect("the press goes out");
+                assert_eq!(sent, loads::Sent::Pressed);
+                memory.loads.geyser_sent(command, now, sent);
+                let check = loads::BatteryCheck { before_w, after_w: esp.house_w(now) };
+                memory.loads.geyser_battery_checked(command, check, false, now, &config);
+                press_times.push(now);
+            }
+            let armed_before = esp.arms.lock().unwrap().len();
+            let board = GeyserRemote::new(&esp.host).status().await.ok();
+            let belief = memory.loads.lease_belief(now, &config);
+            memory
+                .lease
+                .sync(lease::Sync { host: &esp.host, controlled: true, now, night: true, board, pressed: step.geyser_command.is_some(), belief, evening_run: false })
+                .await;
+            for (_, minutes) in esp.arms.lock().unwrap().iter().skip(armed_before) {
+                arm_times.push((now, *minutes));
+            }
+            now += chrono::Duration::minutes(2);
+        }
+        assert_eq!(*esp.presses.lock().unwrap(), vec!["800".to_string(), "800".to_string()], "one press to switch it on, one to switch it off");
+        assert_eq!(press_times[0], request_at);
+        assert!(press_times[1] >= deadline && press_times[1] <= deadline + chrono::Duration::minutes(6), "{press_times:?}");
+        assert_eq!(*esp.on.lock().unwrap(), (false, false));
+        assert!(!arm_times.is_empty(), "the ESP32's timer was armed for the run");
+        let end = deadline + chrono::Duration::minutes(lease::RUN_MARGIN_MINUTES);
+        for (armed_at, minutes) in &arm_times {
+            assert!(*armed_at + chrono::Duration::minutes(i64::from(*minutes)) <= end + chrono::Duration::minutes(1), "armed at {armed_at} for {minutes} min runs past {end}");
+        }
+    }
 }
