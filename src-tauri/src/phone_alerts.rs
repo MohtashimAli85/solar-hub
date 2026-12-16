@@ -254,11 +254,43 @@ pub struct Check {
     pub alerts: Vec<Alert>,
     /// True while the inverter is read live, so the phone checks again within seconds.
     pub live: bool,
+    /// What the home-screen widget shows; `None` until an inverter has been read.
+    pub widget: Option<WidgetSnapshot>,
+}
+
+/// Totals across the inverters, for the home-screen widget.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct WidgetSnapshot {
+    pub name: String,
+    pub online: bool,
+    pub pv_w: Option<f64>,
+    pub load_w: Option<f64>,
+    pub soc: Option<f64>,
+    pub grid_on: Option<bool>,
+}
+
+impl WidgetSnapshot {
+    fn new(name: String, seen: &[Facts]) -> Option<Self> {
+        if seen.is_empty() {
+            return None;
+        }
+        let sum = |value: fn(&Facts) -> Option<f64>| {
+            seen.iter().filter_map(value).reduce(|a, b| a + b)
+        };
+        Some(WidgetSnapshot {
+            name,
+            online: seen.iter().any(|facts| facts.online == Some(true)),
+            pv_w: sum(|facts| facts.pv_w),
+            load_w: sum(|facts| facts.load_w),
+            soc: seen.iter().find_map(|facts| facts.soc),
+            grid_on: seen.iter().filter_map(|facts| facts.grid_on).reduce(|a, b| a || b),
+        })
+    }
 }
 
 impl Check {
     fn quiet(status: &str) -> Self {
-        Check { status: status.to_string(), alerts: Vec::new(), live: false }
+        Check { status: status.to_string(), alerts: Vec::new(), live: false, widget: None }
     }
 }
 
@@ -317,6 +349,11 @@ pub async fn check(app: &AppHandle) -> Check {
     }
 
     let several = devices.len() > 1;
+    let widget_name = match devices.as_slice() {
+        [device] => device.display_name(),
+        _ => "Solar Hub".to_string(),
+    };
+    let widget = WidgetSnapshot::new(widget_name, &seen);
     let mut alerts: Vec<Alert> = {
         let mut watcher = WATCHER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let watcher = watcher.get_or_insert_with(Watcher::default);
@@ -349,7 +386,7 @@ pub async fn check(app: &AppHandle) -> Check {
         [device] => format!("Watching {}", device.display_name()),
         _ => format!("Watching {} inverters", devices.len()),
     };
-    Check { status, alerts, live }
+    Check { status, alerts, live, widget }
 }
 
 #[cfg(test)]
@@ -372,6 +409,17 @@ mod tests {
 
     fn titles(alerts: &[Alert]) -> Vec<&str> {
         alerts.iter().map(|alert| alert.title.as_str()).collect()
+    }
+
+    #[test]
+    fn widget_adds_up_inverters() {
+        let a = day(1000.0, 400.0, true, 80.0, 0.0);
+        let b = Facts { online: Some(false), ..Facts::default() };
+        let snapshot = WidgetSnapshot::new("Home".into(), &[a, b]).unwrap();
+        assert_eq!(snapshot.pv_w, Some(1000.0));
+        assert!(snapshot.online);
+        assert_eq!(snapshot.soc, Some(80.0));
+        assert!(WidgetSnapshot::new("Home".into(), &[]).is_none());
     }
 
     #[test]
