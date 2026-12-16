@@ -112,6 +112,11 @@ export interface GridStatus {
   power_w: number | null;
 }
 
+export interface GeyserTopups {
+  sun: boolean;
+  evening: boolean;
+}
+
 export interface AutomationConfig {
   enabled: boolean;
   dry_run: boolean;

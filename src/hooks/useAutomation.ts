@@ -13,6 +13,8 @@ import {
   getAutomationDecisions,
   getAutomationInsights,
   getAutomationStatus,
+  getGeyserTopups,
+  setGeyserTopups,
   markGeyserDone,
   switchGeyser,
   nameLoad,
@@ -24,10 +26,30 @@ import {
   skipScooterToday,
   updateAutomationConfig,
 } from "@/lib/tauri";
-import type { AutomationConfig, AutomationStatus } from "@/lib/types";
+import type { AutomationConfig, AutomationStatus, GeyserTopups } from "@/lib/types";
 
 const STATUS_KEY = ["automation", "status"] as const;
 const CONFIG_KEY = ["automation", "config"] as const;
+const TOPUPS_KEY = ["automation", "geyser-topups"] as const;
+
+export function useGeyserTopups() {
+  const queryClient = useQueryClient();
+  const query = useQuery({ queryKey: TOPUPS_KEY, queryFn: getGeyserTopups });
+  const save = useMutation({
+    mutationFn: (topups: GeyserTopups) => setGeyserTopups(topups),
+    onMutate: async (topups) => {
+      await queryClient.cancelQueries({ queryKey: TOPUPS_KEY });
+      const previous = queryClient.getQueryData<GeyserTopups>(TOPUPS_KEY);
+      queryClient.setQueryData(TOPUPS_KEY, topups);
+      return { previous };
+    },
+    onError: (_error, _topups, context) => {
+      if (context?.previous) queryClient.setQueryData(TOPUPS_KEY, context.previous);
+    },
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: TOPUPS_KEY }),
+  });
+  return { topups: query.data, loading: query.isLoading, set: (patch: Partial<GeyserTopups>) => query.data && save.mutate({ ...query.data, ...patch }) };
+}
 const INSIGHTS_KEY = ["automation", "insights"] as const;
 const DECISIONS_KEY = ["automation", "decisions"] as const;
 

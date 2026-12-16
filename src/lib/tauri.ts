@@ -11,6 +11,7 @@ import type {
   AutomationDecision,
   AutomationInsights,
   AutomationStatus,
+  GeyserTopups,
   BatteryReading,
   LivePoint,
   LocalStatus,
@@ -216,6 +217,11 @@ export const getAutomationConfig = () =>
 
 export const updateAutomationConfig = (config: AutomationConfig) =>
   invoke<AutomationConfig>("update_automation_config", { config });
+
+export const getGeyserTopups = () => invoke<GeyserTopups>("get_geyser_topups");
+
+export const setGeyserTopups = (topups: GeyserTopups) =>
+  invoke<GeyserTopups>("set_geyser_topups", { topups });
 
 export const forceAutomationCheck = () => invoke<void>("force_automation_check");
 

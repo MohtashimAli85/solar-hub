@@ -19,6 +19,7 @@ const WATCHPOWER_STORE: &str = "watchpower.json";
 const WATCHPOWER_SOLAR_STORE: &str = "watchpower-solar.json";
 const WATCHPOWER_LOADS_STORE: &str = "watchpower-loads.json";
 const HOUSEHOLD_STORE: &str = "household.json";
+const TOPUPS_STORE: &str = "geyser-topups.json";
 pub const PRODUCTION_IDENTIFIER: &str = "com.mohtashimali.solarhub";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -339,8 +340,32 @@ pub fn save_hotplate_skip_on(app: &AppHandle, date: chrono::NaiveDate) -> Result
     save_done_on(app, "hotplate_skip_on", date)
 }
 
+pub fn load_geyser_topups(app: &AppHandle) -> crate::automation::loads::GeyserTopups {
+    let saved = app
+        .store(TOPUPS_STORE)
+        .ok()
+        .and_then(|store| store.get("topups"))
+        .and_then(|value| serde_json::from_value(value).ok());
+    if let Some(saved) = saved {
+        return saved;
+    }
+    let existing = app.store(AUTOMATION_STORE).ok().is_some_and(|store| store.get("config").is_some());
+    let first = crate::automation::loads::GeyserTopups::first_run(existing);
+    if let Err(error) = save_geyser_topups(app, &first) {
+        tracing::warn!("could not save the first top-up settings: {error}");
+    }
+    first
+}
+
+pub fn save_geyser_topups(app: &AppHandle, topups: &crate::automation::loads::GeyserTopups) -> Result<(), String> {
+    let store = app.store(TOPUPS_STORE).map_err(|error| error.to_string())?;
+    store.set("topups", json!(topups));
+    store.save().map_err(|error| error.to_string())
+}
+
 pub fn load_saved_days(app: &AppHandle) -> crate::automation::SavedDays {
     crate::automation::SavedDays {
+        topups: load_geyser_topups(app),
         water_done_on: load_water_done_on(app),
         geyser_done_on: load_geyser_done_on(app),
         geyser_skip_on: load_geyser_skip_on(app),
@@ -445,6 +470,21 @@ pub fn save_saved_loads(app: &AppHandle, saved: &crate::automation::loads::Saved
         .store(AUTOMATION_STORE)
         .map_err(|error| error.to_string())?;
     store.set(SAVED_LOADS_KEY, json!(saved));
+    store.save().map_err(|error| error.to_string())
+}
+
+const AUTO_OFF_HANDLED_KEY: &str = "auto_off_handled";
+
+pub fn load_auto_off_handled(app: &AppHandle) -> Option<crate::geyser::lease::Fired> {
+    app.store(AUTOMATION_STORE)
+        .ok()
+        .and_then(|store| store.get(AUTO_OFF_HANDLED_KEY))
+        .and_then(|value| serde_json::from_value(value).ok())
+}
+
+pub fn save_auto_off_handled(app: &AppHandle, fired: &crate::geyser::lease::Fired) -> Result<(), String> {
+    let store = app.store(AUTOMATION_STORE).map_err(|error| error.to_string())?;
+    store.set(AUTO_OFF_HANDLED_KEY, json!(fired));
     store.save().map_err(|error| error.to_string())
 }
 

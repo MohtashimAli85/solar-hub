@@ -3,10 +3,13 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub mod jobs;
+pub mod lease;
 pub mod press;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const QUICK_TIMEOUT: Duration = Duration::from_secs(3);
+const QUICK_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The geyser panel's buttons as the ESP32 firmware names them. 800 and 1200
 /// each toggle one heating element; 2000 W is both elements on.
@@ -53,7 +56,7 @@ impl Button {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct RemoteStatus {
     pub ip: Option<String>,
     pub rssi: Option<i32>,
@@ -64,6 +67,24 @@ pub struct RemoteStatus {
     #[serde(default)]
     pub last_heard: Option<String>,
     pub last_heard_s_ago: Option<u64>,
+    #[serde(default)]
+    pub auto_off_supported: bool,
+    #[serde(default)]
+    pub auto_off_armed: bool,
+    #[serde(default)]
+    pub auto_off_buttons: String,
+    #[serde(default)]
+    pub auto_off_s_left: Option<u64>,
+    #[serde(default)]
+    pub auto_off_from_boot: bool,
+    #[serde(default)]
+    pub auto_off_dropped: String,
+    #[serde(default)]
+    pub last_auto_off_buttons: String,
+    #[serde(default)]
+    pub last_auto_off_s_ago: Option<u64>,
+    #[serde(default)]
+    pub last_auto_off_outcome: String,
 }
 
 /// How one press request ended. `NotSent` never reached the ESP32 (connect
@@ -96,6 +117,10 @@ impl GeyserRemote {
         Self::with_timeouts(host, TIMEOUT, CONNECT_TIMEOUT)
     }
 
+    pub fn quick(host: &str) -> Self {
+        Self::with_timeouts(host, QUICK_TIMEOUT, QUICK_CONNECT_TIMEOUT)
+    }
+
     fn with_timeouts(host: &str, timeout: Duration, connect_timeout: Duration) -> Self {
         let http = reqwest::Client::builder().timeout(timeout).connect_timeout(connect_timeout).build().unwrap_or_default();
         Self { base: base_url(host), http, timeout }
@@ -122,6 +147,25 @@ impl GeyserRemote {
         let code = response.status().as_u16();
         let body = response.text().await.unwrap_or_default();
         classify_reply(code, &body)
+    }
+
+    pub async fn arm_auto_off(&self, buttons: &str, minutes: u32) -> Result<(), String> {
+        self.post_ok(format!("{}/auto-off?buttons={buttons}&minutes={minutes}", self.base)).await
+    }
+
+    pub async fn cancel_auto_off(&self) -> Result<(), String> {
+        self.post_ok(format!("{}/auto-off/cancel", self.base)).await
+    }
+
+    async fn post_ok(&self, url: String) -> Result<(), String> {
+        let response = self.http.post(url).send().await.map_err(|error| self.unreachable(&error))?;
+        let code = response.status().as_u16();
+        let body = response.text().await.unwrap_or_default();
+        if (200..300).contains(&code) {
+            Ok(())
+        } else {
+            Err(reply_error(code, &body))
+        }
     }
 
     fn unreachable(&self, error: &reqwest::Error) -> String {

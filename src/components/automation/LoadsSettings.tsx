@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { useGeyserTopups } from "@/hooks/useAutomation";
 import { readScooterNow } from "@/lib/tauri";
 import type { AutomationConfig } from "@/lib/types";
 import { GeyserRemotePanel } from "./GeyserRemotePanel";
@@ -272,6 +273,7 @@ export function GeyserSettings({ config, saving, onSave, actions }: SettingsProp
           disabled={!hasHost}
           onChange={(value) => set("geyser_auto_control", value)}
         />
+        <GeyserTopUps enabled={hasHost && form.geyser_auto_control} />
         {config.geyser_esp32_host ? (
           <GeyserRemotePanel />
         ) : (
@@ -279,6 +281,31 @@ export function GeyserSettings({ config, saving, onSave, actions }: SettingsProp
         )}
       </div>
     </SettingsCard>
+  );
+}
+
+function GeyserTopUps({ enabled }: { enabled: boolean }) {
+  const { topups, set } = useGeyserTopups();
+  if (!topups) return null;
+  return (
+    <>
+      <SwitchRow
+        id="geyser-sun-topup"
+        label="Late sun top-up"
+        help="From 3:15 PM, once the water is hot, heat once more at 800 W on spare sun while the battery is full. Stops when the sun fades."
+        checked={topups.sun}
+        disabled={!enabled}
+        onChange={(value) => set({ sun: value })}
+      />
+      <SwitchRow
+        id="geyser-evening-topup"
+        label="Evening grid top-up"
+        help="From 9:30 to 10:45 PM heat at 800 W on the grid in Solar mode, never the battery, so the water is warmer in the morning."
+        checked={topups.evening}
+        disabled={!enabled}
+        onChange={(value) => set({ evening: value })}
+      />
+    </>
   );
 }
 

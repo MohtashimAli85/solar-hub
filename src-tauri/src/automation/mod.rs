@@ -141,6 +141,7 @@ pub struct SavedDays {
     pub hotplate_on: Option<NaiveDate>,
     pub hotplate_skip_on: Option<NaiveDate>,
     pub ev_checked_on: Option<NaiveDate>,
+    pub topups: loads::GeyserTopups,
 }
 
 #[derive(Clone)]
@@ -172,6 +173,7 @@ pub struct AutomationState {
     pub load_namings: Arc<Mutex<Vec<String>>>,
     pub geyser_request: Arc<Mutex<Option<loads::GeyserRequest>>>,
     pub geyser_jobs: Arc<crate::geyser::jobs::Jobs>,
+    pub geyser_topups: Arc<Mutex<loads::GeyserTopups>>,
     /// Bumped whenever the family changes a load, so an AI round planned on
     /// the old state is dropped instead of making them wait for it.
     pub loads_changed: Arc<Notify>,
@@ -217,6 +219,7 @@ impl AutomationState {
             load_namings: Arc::new(Mutex::new(Vec::new())),
             geyser_request: Arc::new(Mutex::new(None)),
             geyser_jobs: Arc::new(crate::geyser::jobs::Jobs::default()),
+            geyser_topups: Arc::new(Mutex::new(days.topups)),
             loads_changed: Arc::new(Notify::new()),
             loads_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             battery_source_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -317,6 +320,10 @@ impl AutomationState {
 
     pub async fn geyser_done_on(&self) -> Option<NaiveDate> {
         *self.geyser_done_on.lock().await
+    }
+
+    pub async fn geyser_topups(&self) -> loads::GeyserTopups {
+        *self.geyser_topups.lock().await
     }
 
     pub async fn geyser_skip_on(&self) -> Option<NaiveDate> {

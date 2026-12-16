@@ -155,3 +155,12 @@ fn a_household_already_saved_is_used_as_it_is() {
     assert!(!first_time);
     assert_eq!(again, household);
 }
+
+#[test]
+fn the_top_ups_stay_off_for_an_existing_install_and_the_sun_one_is_on_for_a_fresh_one() {
+    use solar_hub_lib::automation::loads::GeyserTopups;
+    let existing = store("automation.json").get("config").is_some();
+    assert!(existing);
+    assert_eq!(GeyserTopups::first_run(existing), GeyserTopups { sun: false, evening: false });
+    assert_eq!(GeyserTopups::first_run(false), GeyserTopups { sun: true, evening: false });
+}

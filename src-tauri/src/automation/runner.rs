@@ -30,7 +30,8 @@ use crate::battery::types::BatterySnapshot;
 use crate::battery::BatteryState;
 use crate::geyser::jobs::{failure_text, step_text, JobPhase};
 use crate::geyser::press::{landing, press_reliably, Landing, End, AUTOMATIC_PLAN, MANUAL_PLAN};
-use crate::geyser::{Button, GeyserRemote};
+use crate::geyser::lease;
+use crate::geyser::{Button, GeyserRemote, RemoteStatus};
 use crate::inverter::client::SolarClient;
 use crate::inverter::types::{output_mode_name, InverterSnapshot};
 use crate::notifications::{Importance, NotificationSink, Notifier, Reading as NotifyReading};
@@ -162,6 +163,7 @@ const MODE_SWITCH_SETTLE: Duration = Duration::from_secs(20);
 /// After the app flips the mode for a geyser check, the cloud may still show
 /// SBG for a while; that isn't the family taking over.
 const MODE_PROBE_QUIET: Duration = Duration::from_secs(15 * 60);
+const GEYSER_HOLD_WRITE_GAP: Duration = Duration::from_secs(3 * 60);
 const LATE_WRITE_WINDOW: Duration = Duration::from_secs(60 * 60);
 const LOADS_AI_ATTEMPTS: usize = 2;
 const LOADS_RECENT_MINUTES: i64 = 90;
@@ -661,6 +663,9 @@ struct NightMemory {
     boosts: u32,
     last_boost_end: Option<NaiveDateTime>,
     user_hold_until: Option<NaiveDateTime>,
+    geyser_hold: bool,
+    held_from_sbg: bool,
+    geyser_write_at: Option<Instant>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -697,6 +702,9 @@ impl Default for NightMemory {
             boosts: 0,
             last_boost_end: None,
             user_hold_until: None,
+            geyser_hold: false,
+            held_from_sbg: false,
+            geyser_write_at: None,
         }
     }
 }
@@ -771,6 +779,7 @@ pub struct EngineMemory {
     loads_restored: bool,
     loads_saved: Option<loads::SavedLoads>,
     geyser_remote: Option<(String, Instant, bool)>,
+    lease: lease::LeaseState,
     mode_probe_at: Option<Instant>,
     source_generation: Option<u64>,
     modes_loaded: bool,
@@ -1379,7 +1388,13 @@ async fn loads_reminder(
         .latest()
         .await
         .and_then(|read| read.soc.map(|soc| loads::EvReading { soc, at: read.read_at, live: read.power_cycled }));
-    let remote_ready = config.enabled && geyser_remote_ready(memory, config).await;
+    let watching_run = memory.loads.evening_active(now);
+    let remote_ready = config.enabled && geyser_remote_ready(memory, config, watching_run).await;
+    let topup_settings = state.geyser_topups().await;
+    let ble_connected = source == BatterySource::Ble && services.battery.connection_status().await.connected;
+    let night_probe = ble_connected && !config.dry_run && (reading.mode.is_some() || reading.grid_on() == Some(false));
+    let mode_hold = memory.night.phase == NightPhase::UserHold || memory.night.user_hold_until.is_some_and(|hold| now < hold);
+    let mode_settling = memory.mode_probe_at.is_some_and(|at| at.elapsed() < MODE_PROBE_QUIET);
     let tonight_start = ctx.clock.night_start_on(today);
     let tonight_needs_soc = reading.soc.and_then(|_| {
         night_trajectory(ctx, reading, config, tonight_start, 100.0, None)
@@ -1404,7 +1419,14 @@ async fn loads_reminder(
     let appliances = state.appliances.lock().await.clone();
     let geyser_request = state.geyser_request.lock().await.take();
     let request_key = geyser_request.map(request_key);
-    let (geyser_heard_at, geyser_heard_button) = geyser_heard(config, now).await.unzip();
+    let board = geyser_board(config).await;
+    let (geyser_heard_at, geyser_heard_button) = board.as_ref().and_then(|status| heard_from(status, now)).unzip();
+    if !memory.lease.handled_loaded {
+        memory.lease.handled_loaded = true;
+        memory.lease.handled = crate::storage::load_auto_off_handled(services.app);
+    }
+    let controlled = config.enabled && geyser_remote_wanted(config);
+    let auto_off = board.as_ref().filter(|_| controlled).and_then(|status| lease::fired(status, now, memory.lease.handled.as_ref()));
     if !memory.loads_restored {
         memory.loads_restored = true;
         if let Some(saved) = crate::storage::load_saved_loads(services.app) {
@@ -1490,8 +1512,16 @@ async fn loads_reminder(
             no_battery,
             press_on_load: source != BatterySource::Ble,
             automatic,
+            topups: loads::TopUpInput { sun: topup_settings.sun, evening: topup_settings.evening, mode_hold, mode_settling, night_probe },
+            auto_off,
         },
     );
+    if let Some(fired) = auto_off {
+        memory.lease.handled = Some(fired);
+        if let Err(error) = crate::storage::save_auto_off_handled(services.app, &fired) {
+            tracing::warn!("could not save the handled auto-off: {error}");
+        }
+    }
     if !automatic {
         step.asks.clear();
         step.ai_request = None;
@@ -1544,12 +1574,15 @@ async fn loads_reminder(
             state.geyser_jobs.update(key, id, JobPhase::Note, message);
         }
     }
+    let pressed_now = step.geyser_command.is_some();
     if let Some(command) = step.geyser_command {
         tracing::info!("geyser: pressing {:?} for {:?} — {}", command.buttons, command.intent, step.status.geyser.row.note.as_deref().unwrap_or(""));
         let night = ctx.clock.window() != Window::Day || now >= ctx.clock.sunset_today;
-        let ble_connected = source == BatterySource::Ble && services.battery.connection_status().await.connected;
+        let quiet = memory.loads.take_quiet_press();
+        let resolving = memory.loads.take_resolving_press();
         let probe = match press_check(source, night, config.dry_run, reading.mode, ble_connected) {
-            PressCheck::NightProbe => battery_probe(services, memory, reading).await,
+            PressCheck::NightProbe if !quiet => battery_probe(services, memory, reading).await,
+            PressCheck::NightProbe => None,
             PressCheck::DaySbg => Some(None),
             PressCheck::HouseLoad => None,
         };
@@ -1557,7 +1590,11 @@ async fn loads_reminder(
             Some(_) => battery_draw_w(services.battery).await,
             None => None,
         };
-        let mut next = Some((command, false));
+        if resolving && before.is_none() {
+            let message = memory.loads.resolve_unmeasurable(now);
+            services.notifier.send(Importance::Alert, loads::GEYSER_TITLE, message);
+        }
+        let mut next = (!(resolving && before.is_none())).then_some((command, false));
         while let Some((command, undoing)) = next.take() {
             let Some(sent) = press_and_record(state, services, memory, &command, now, config, request_key.filter(|_| !undoing)).await else { break };
             let Some(before_w) = before.filter(|_| sent != loads::Sent::Failed) else { break };
@@ -1600,7 +1637,14 @@ async fn loads_reminder(
             Err(error) => tracing::warn!("could not save today's cooking day: {error}"),
         }
     }
-    let mut next_at = step.next_at;
+    let night = ctx.clock.window() != Window::Day || now >= ctx.clock.sunset_today;
+    let belief = memory.loads.lease_belief(now, config);
+    let evening_run = memory.loads.evening_active(now);
+    let lease_next = memory
+        .lease
+        .sync(lease::Sync { host: &config.geyser_esp32_host, controlled, now, night, board, pressed: pressed_now, belief, evening_run })
+        .await;
+    let mut next_at = step.next_at.into_iter().chain(lease_next).min();
     if memory.loads.grid_now().is_some() != grid_before {
         next_at = Some(now);
     }
@@ -1642,11 +1686,14 @@ fn press_check(source: BatterySource, night: bool, dry_run: bool, mode: Option<u
 /// When a geyser button last went out: the family's own remote heard by the
 /// ESP32's receiver, or a press on the ESP32's web page. The app's own presses
 /// show up here too, which is harmless: they count as recent already.
-async fn geyser_heard(config: &AutomationConfig, now: NaiveDateTime) -> Option<(NaiveDateTime, Option<Button>)> {
+async fn geyser_board(config: &AutomationConfig) -> Option<RemoteStatus> {
     if !geyser_remote_wanted(config) {
         return None;
     }
-    let status = GeyserRemote::new(&config.geyser_esp32_host).status().await.ok()?;
+    GeyserRemote::new(&config.geyser_esp32_host).status().await.ok()
+}
+
+fn heard_from(status: &RemoteStatus, now: NaiveDateTime) -> Option<(NaiveDateTime, Option<Button>)> {
     let heard = status.last_heard.as_deref().filter(|name| !name.is_empty()).zip(status.last_heard_s_ago);
     let pressed = status.last_button.as_deref().filter(|name| !name.is_empty()).zip(status.last_pressed_s_ago);
     let (name, ago) = heard.into_iter().chain(pressed).min_by_key(|(_, ago)| *ago)?;
@@ -1696,14 +1743,14 @@ fn geyser_remote_wanted(config: &AutomationConfig) -> bool {
     config.geyser_enabled && !config.dry_run && config.geyser_auto_control && !config.geyser_esp32_host.is_empty()
 }
 
-async fn geyser_remote_ready(memory: &mut EngineMemory, config: &AutomationConfig) -> bool {
+async fn geyser_remote_ready(memory: &mut EngineMemory, config: &AutomationConfig, fresh: bool) -> bool {
     let host = &config.geyser_esp32_host;
     if config.dry_run || !config.geyser_auto_control || host.is_empty() {
         return false;
     }
     if let Some((checked_host, at, ready)) = &memory.geyser_remote {
         let wait = if *ready { GEYSER_REMOTE_RECHECK } else { GEYSER_REMOTE_RETRY };
-        if checked_host == host && at.elapsed() < wait {
+        if checked_host == host && at.elapsed() < wait && !fresh {
             return *ready;
         }
     }
@@ -1799,6 +1846,9 @@ async fn press_and_record(
     } else {
         services.notifier.clear_alerts(loads::GEYSER_TITLE);
     }
+    if sent != loads::Sent::Failed {
+        memory.lease.own_pressed = memory.lease.own_pressed.or(lease::Mask::from_buttons(&command.buttons));
+    }
     memory.loads.geyser_sent(command, now, sent);
     if let Some((key, id)) = job {
         match sent {
@@ -1853,10 +1903,11 @@ async fn battery_probe(services: &Services<'_>, memory: &mut EngineMemory, readi
     if !services.battery.connection_status().await.connected {
         return None;
     }
-    if reading.mode == Some(SBG_MODE) || reading.grid_on() == Some(false) {
+    let mode = if memory.night.geyser_hold { memory.night.effective_mode } else { reading.mode };
+    if mode == Some(SBG_MODE) || reading.grid_on() == Some(false) {
         return Some(None);
     }
-    let previous = reading.mode?;
+    let previous = mode?;
     if let Err(error) = services.client.write_output_priority(None, SBG_MODE.to_string()).await {
         tracing::warn!("geyser check: could not switch to SBG: {error}");
         return None;
@@ -2992,6 +3043,10 @@ async fn night_tick(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
         memory.night.effective_mode = reading.mode.or(memory.night.effective_mode);
     }
 
+    if let Some(wait) = evening_geyser_hold(engine, memory, reading, ctx).await {
+        return wait;
+    }
+
     if let Some(wait) = oven_boost(engine, memory, reading, ctx, soc).await {
         return wait;
     }
@@ -3029,8 +3084,76 @@ fn boost_watch(config: &AutomationConfig, night: &NightMemory, clock: &Clock) ->
     clock.now >= clock.night_start()
         && config.oven_boost_amps > 0.0
         && night.phase == NightPhase::Deciding
+        && !night.geyser_hold
         && night.effective_mode == Some(SOLAR_MODE)
         && night.boosts < MAX_BOOSTS_PER_NIGHT
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HoldAction {
+    Idle,
+    Keep,
+    WriteSolar,
+    Release,
+}
+
+fn hold_action(holding: bool, wants: bool, grid_on: Option<bool>, mode: Option<u32>, last_write: Option<Duration>) -> HoldAction {
+    if !wants {
+        return if holding { HoldAction::Release } else { HoldAction::Idle };
+    }
+    if grid_on == Some(false) || mode == Some(SOLAR_MODE) {
+        return HoldAction::Keep;
+    }
+    match last_write {
+        Some(ago) if ago < GEYSER_HOLD_WRITE_GAP => HoldAction::Keep,
+        _ => HoldAction::WriteSolar,
+    }
+}
+
+async fn evening_geyser_hold(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &EngineReading, ctx: &Context) -> Option<Duration> {
+    let now = ctx.clock.now;
+    let wants = memory.loads.evening_wants_solar(now);
+    let night = &mut memory.night;
+    let action = hold_action(night.geyser_hold, wants, reading.grid_on(), night.effective_mode, night.geyser_write_at.map(|at| at.elapsed()));
+    match action {
+        HoldAction::Idle => None,
+        HoldAction::Release => {
+            night.geyser_hold = false;
+            if night.phase != NightPhase::Paused {
+                night.phase = NightPhase::Deciding;
+            }
+            night.next_check_at = None;
+            night.plan = None;
+            night.on_battery_since = None;
+            night.verify_started_at = None;
+            night.verify_samples.clear();
+            if std::mem::take(&mut night.held_from_sbg) {
+                night.engagements = night.engagements.saturating_sub(1);
+            }
+            engine.notify_info("Evening geyser top-up is over: the night plan decides the inverter's mode again").await;
+            None
+        }
+        HoldAction::Keep | HoldAction::WriteSolar => {
+            if !night.geyser_hold {
+                night.geyser_hold = true;
+                night.held_from_sbg = night.effective_mode == Some(SBG_MODE);
+            }
+            if action == HoldAction::WriteSolar {
+                night.geyser_write_at = Some(Instant::now());
+                if engine.write_mode(SOLAR_MODE).await {
+                    if !engine.config.dry_run {
+                        night.last_write_at = Some(Instant::now());
+                        night.last_written_mode = Some(SOLAR_MODE);
+                        memory.mode_probe_at = Some(Instant::now());
+                    }
+                    night.effective_mode = Some(SOLAR_MODE);
+                    night.on_battery_since = None;
+                    engine.notify_info("Evening geyser top-up: switched to Solar mode so the grid, not the battery, carries the geyser").await;
+                }
+            }
+            Some(FAST_TICK)
+        }
+    }
 }
 
 async fn set_boost_status(engine: &Engine<'_>, night: &NightMemory) {
@@ -4871,6 +4994,44 @@ mod tests {
         memory.night.engagements = guardrails::MAX_ENGAGEMENTS_PER_NIGHT;
         night_tick(&h.engine(&agent), &mut memory, &reading(80.0, SOLAR_MODE, 300.0), &ctx(at(26, 22, 0))).await;
         assert_eq!(memory.night.phase, NightPhase::Paused);
+    }
+
+    #[test]
+    fn the_evening_hold_writes_solar_only_when_it_has_to() {
+        let minutes = |minutes: u64| Some(Duration::from_secs(minutes * 60));
+        assert_eq!(hold_action(false, false, Some(true), Some(SBG_MODE), None), HoldAction::Idle);
+        assert_eq!(hold_action(false, true, Some(true), Some(SBG_MODE), None), HoldAction::WriteSolar);
+        assert_eq!(hold_action(true, true, Some(true), Some(SBG_MODE), minutes(1)), HoldAction::Keep, "a mode reading lags the write");
+        assert_eq!(hold_action(true, true, Some(true), Some(SBG_MODE), minutes(4)), HoldAction::WriteSolar, "a write that didn't take is tried again");
+        assert_eq!(hold_action(true, true, Some(true), Some(SOLAR_MODE), None), HoldAction::Keep);
+        assert_eq!(hold_action(true, true, Some(false), Some(SBG_MODE), None), HoldAction::Keep, "with the grid off the mode doesn't matter");
+        assert_eq!(hold_action(true, false, Some(true), Some(SOLAR_MODE), None), HoldAction::Release);
+    }
+
+    #[tokio::test]
+    async fn the_evening_run_switches_sbg_to_solar_skips_the_night_plan_and_hands_the_night_back() {
+        let h = Harness::new(true);
+        let agent = FakeAgent::new(vec![plan("solar", 40.0, 60.0)]);
+        let mut memory = night_memory();
+        memory.night.effective_mode = Some(SBG_MODE);
+        memory.night.phase = NightPhase::OnBattery;
+        memory.night.engagements = 1;
+        memory.loads.want_evening_solar(at(26, 21, 31));
+        let engine = h.engine(&agent);
+
+        night_tick(&engine, &mut memory, &reading(80.0, SBG_MODE, 300.0), &ctx(at(26, 21, 31))).await;
+        assert_eq!(memory.night.effective_mode, Some(SOLAR_MODE));
+        assert!(memory.night.geyser_hold && memory.night.held_from_sbg);
+        assert_eq!(agent.night_calls.load(Ordering::SeqCst), 0, "the night plan stays out of the way");
+        let written = memory.night.geyser_write_at;
+
+        night_tick(&engine, &mut memory, &reading(80.0, SBG_MODE, 300.0), &ctx(at(26, 21, 32))).await;
+        assert_eq!(memory.night.geyser_write_at, written, "no second write while the reading lags");
+
+        night_tick(&engine, &mut memory, &reading(80.0, SOLAR_MODE, 300.0), &ctx(at(26, 22, 50))).await;
+        assert!(!memory.night.geyser_hold);
+        assert_eq!(memory.night.engagements, 0, "the interrupted SBG plan doesn't count against the night's cap");
+        assert_eq!(agent.night_calls.load(Ordering::SeqCst), 1, "the night engine decides the mode again");
     }
 
     fn day_memory(effective: u32) -> EngineMemory {

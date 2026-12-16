@@ -275,6 +275,8 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "update_automation_config" => {
             to_json(auto::update_automation_config(app.clone(), app.state(), arg(args, "config")?).await)
         }
+        "get_geyser_topups" => to_json(auto::get_geyser_topups(app.state()).await),
+        "set_geyser_topups" => to_json(auto::set_geyser_topups(app.clone(), app.state(), arg(args, "topups")?).await),
         "force_automation_check" => to_json(auto::force_automation_check(app.state()).await),
         "refresh_forecast" => to_json(auto::refresh_forecast(app.state()).await),
         "get_automation_insights" => to_json(auto::get_automation_insights(app.state()).await),

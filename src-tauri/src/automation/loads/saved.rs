@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     load_options, Appliance, BurstSlot, CheckState, Change, Detector, ElementsBelief, EvCheck, EvDecision, EvSoc, GeyserCheck, GeyserIntent,
-    HotplateRun, Hold, LoadKind, LoadsMemory, HOTPLATE_CONFIRM_MINUTES, HOTPLATE_MAX_W, HOTPLATE_MIN_W, MAX_GAP_MINUTES, SAVED_LOADS_FRESH_MINUTES,
+    topups::TopUps, HotplateRun, Hold, LoadKind, LoadsMemory, HOTPLATE_CONFIRM_MINUTES, HOTPLATE_MAX_W, HOTPLATE_MIN_W, MAX_GAP_MINUTES, SAVED_LOADS_FRESH_MINUTES,
 };
 use crate::automation::config::AutomationConfig;
 use crate::automation::history::Sample;
@@ -34,6 +34,10 @@ struct SavedGeyser {
     burst_run: Option<usize>,
     #[serde(default)]
     burst_day: bool,
+    #[serde(default)]
+    topups: TopUps,
+    #[serde(default)]
+    resolve: Option<(NaiveDate, u8)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -142,6 +146,8 @@ impl LoadsMemory {
                 bursts: geyser.bursts,
                 burst_run: geyser.burst_run,
                 burst_day: geyser.burst_day,
+                topups: geyser.topups.clone(),
+                resolve: geyser.resolve,
             },
             ev: SavedEv {
                 soc: self.ev.soc.clone(),
@@ -217,6 +223,7 @@ impl LoadsMemory {
         self.geyser.night_warned_at = geyser.night_warned_at;
         self.geyser.night_hold = geyser.night_hold;
         self.geyser.off_known_at = geyser.off_known_at;
+        self.geyser.resolve = geyser.resolve;
         true
     }
 
@@ -236,6 +243,8 @@ impl LoadsMemory {
         geyser.bursts = saved.bursts;
         geyser.burst_run = saved.burst_run;
         geyser.burst_day = saved.burst_day;
+        geyser.topups = saved.topups;
+        geyser.resolve = saved.resolve;
         geyser.check = saved.check;
         geyser.pending = None;
         let in_flight = saved

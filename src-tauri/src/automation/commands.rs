@@ -8,7 +8,7 @@ use crate::geyser::{Button, GeyserRemote, RemoteStatus};
 use crate::scooter::{ScooterReading, ScooterState};
 use super::history::DecisionRow;
 use super::insights::AutomationInsights;
-use super::loads::{geyser_levels, EditState, GeyserIntent, GeyserRequest, LoadEdit, LoadKind, LoadPhase, LoadsAnswer};
+use super::loads::{geyser_levels, GeyserTopups, EditState, GeyserIntent, GeyserRequest, LoadEdit, LoadKind, LoadPhase, LoadsAnswer};
 use super::{AutomationState, AutomationStatus};
 use crate::notifications::Notifier;
 
@@ -29,6 +29,19 @@ pub async fn update_automation_config(
     config: AutomationConfig,
 ) -> Result<AutomationConfig, String> {
     state.apply_config(&app, config).await
+}
+
+#[tauri::command]
+pub async fn get_geyser_topups(state: State<'_, AutomationState>) -> Result<GeyserTopups, String> {
+    Ok(state.geyser_topups().await)
+}
+
+#[tauri::command]
+pub async fn set_geyser_topups(app: AppHandle, state: State<'_, AutomationState>, topups: GeyserTopups) -> Result<GeyserTopups, String> {
+    crate::storage::save_geyser_topups(&app, &topups)?;
+    *state.geyser_topups.lock().await = topups;
+    state.loads_touched();
+    Ok(topups)
 }
 
 #[tauri::command]

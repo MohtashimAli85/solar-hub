@@ -308,6 +308,7 @@ mod tests {
                 last_pressed_s_ago: last.map(|(_, at)| (state.now - at).as_secs()),
                 last_heard: None,
                 last_heard_s_ago: None,
+                ..RemoteStatus::default()
             })
         }
 
@@ -444,6 +445,7 @@ mod tests {
             last_pressed_s_ago: Some(ago),
             last_heard: None,
             last_heard_s_ago: None,
+            ..RemoteStatus::default()
         };
         let sent = Duration::from_secs(8);
         assert_eq!(landing(&status("800", 6), Button::W800, sent), Landing::Landed);
