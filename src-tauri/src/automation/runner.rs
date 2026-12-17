@@ -3758,6 +3758,10 @@ async fn watch_low_pv(engine: &Engine<'_>, day: &mut DayMemory, reading: &Engine
     engine.notifier.send(Importance::Info, "Low solar", &message);
 }
 
+fn need_verb(loads: &str) -> &'static str {
+    if loads.contains(" and ") { "need" } else { "needs" }
+}
+
 async fn day_decide(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &EngineReading, ctx: &Context) -> Duration {
     let config = engine.config;
     let now = ctx.clock.now;
@@ -3828,7 +3832,7 @@ async fn day_decide(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
     }
 
     if let Some(loads) = grid_loads.filter(|_| reading.grid_on() == Some(true)) {
-        let verb = if loads.contains(" and ") { "need" } else { "needs" };
+        let verb = need_verb(&loads);
         let reason = format!(
             "Solar mode — {loads} {verb} more than the sun gives, and the battery can't lend it and still be full by sunset, so the grid tops it up."
         );
@@ -4458,6 +4462,13 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex as StdMutex;
+
+    #[test]
+    fn the_grid_top_up_sentence_agrees_with_how_many_loads_it_names() {
+        assert_eq!(need_verb("the geyser"), "needs");
+        assert_eq!(need_verb("the geyser and the scooter"), "need");
+        assert_eq!(need_verb("the geyser, the scooter and the motor"), "need");
+    }
 
     fn at(day: u32, hour: u32, minute: u32) -> NaiveDateTime {
         NaiveDate::from_ymd_opt(2026, 9, day).unwrap().and_hms_opt(hour, minute, 0).unwrap()

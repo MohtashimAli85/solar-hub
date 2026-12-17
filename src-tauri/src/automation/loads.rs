@@ -94,6 +94,7 @@ const WH_PER_LITRE_C: f64 = 1.163;
 const GEYSER_HOT_SHARE: f64 = 0.8;
 /// Battery flow (W) still counted as "not draining" while the geyser runs on sun.
 const GEYSER_SUN_DRAIN_W: f64 = 150.0;
+const GRID_SHARE_MARGIN_W: f64 = 150.0;
 const GEYSER_UNKNOWN_LOAD_W: f64 = 400.0;
 /// With the battery full the geyser goes for the biggest level within this
 /// much of the spare sun; a drain steps it down again.
@@ -2722,21 +2723,68 @@ fn night_rule(rule: &NightRule, config: &AutomationConfig) -> Option<Verdict> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum GridShare {
+    Unknown,
+    Sun,
+    Grid { pv: f64, load: f64, share: f64 },
+}
+
+fn grid_share(pv_w: Option<f64>, load_w: Option<f64>, battery_w: Option<f64>, no_battery: bool) -> GridShare {
+    let (Some(pv), Some(load)) = (pv_w, load_w) else {
+        return GridShare::Unknown;
+    };
+    let discharge = match battery_w {
+        Some(watts) => (-watts).max(0.0),
+        None if no_battery => 0.0,
+        None => return GridShare::Unknown,
+    };
+    let share = load - pv - discharge;
+    if share > GRID_SHARE_MARGIN_W { GridShare::Grid { pv, load, share } } else { GridShare::Sun }
+}
+
+fn join_loads(names: Vec<String>) -> String {
+    let mut unique: Vec<String> = Vec::new();
+    for name in names {
+        if !unique.contains(&name) {
+            unique.push(name);
+        }
+    }
+    match unique.as_slice() {
+        [] => "the loads on now".to_string(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+fn grid_note(pv: f64, load: f64, share: f64) -> String {
+    let how = if share > load / 2.0 { "Mostly" } else { "Partly" };
+    format!(
+        "{how} on the grid: the panels give {pv:.0} W and the house uses {load:.0} W, so about {:.0} W comes from the grid.",
+        (share / 10.0).round() * 10.0
+    )
+}
+
 /// With the battery full and not draining, the sun is carrying everything
 /// that is on, so nothing running is told to come off or go down, and a
-/// load that is due doesn't need the grid.
-fn sun_carries(verdict: Verdict, running_w: Option<f64>, carried: bool) -> Verdict {
+/// load that is due doesn't need the grid. When the grid feeds part of the
+/// house the load stays as it is, with a note saying so.
+fn sun_carries(verdict: Verdict, running_w: Option<f64>, carried: bool, grid: GridShare) -> Verdict {
     if !carried {
         return verdict;
     }
     match (verdict.phase, running_w) {
         (LoadPhase::Stop, Some(watts)) => Verdict {
             phase: LoadPhase::Running,
-            note: "The battery is full and not draining: the sun is carrying it.".into(),
+            note: match grid {
+                GridShare::Sun => "The battery is full and not draining: the sun is carrying it.".into(),
+                GridShare::Grid { pv, load, share } => grid_note(pv, load, share),
+                GridShare::Unknown => "The battery is full and not draining: leaving it on.".into(),
+            },
             watts: Some(watts),
             slot: verdict.slot,
         },
-        (LoadPhase::Ready, None) if verdict.slot.as_ref().is_some_and(|slot| slot.topped_up) => Verdict {
+        (LoadPhase::Ready, None) if grid == GridShare::Sun && verdict.slot.as_ref().is_some_and(|slot| slot.topped_up) => Verdict {
             note: "The battery is full, so the sun has more to give than the panels show: switch it on now.".into(),
             ..verdict
         },
@@ -2752,7 +2800,7 @@ fn sun_covers(verdict: Verdict, running_w: Option<f64>, full_at: Option<NaiveDat
     match (verdict.phase, running_w, full_at) {
         (LoadPhase::Stop, Some(watts), Some(full_at)) if verdict.watts.is_none() => Verdict {
             phase: LoadPhase::Running,
-            note: format!("On the sun: the battery is still charging and fills by about {}.", clock_time(full_at)),
+            note: format!("The battery is still charging and fills by about {}.", clock_time(full_at)),
             watts: Some(watts),
             slot: verdict.slot,
         },
@@ -2805,7 +2853,7 @@ fn sun_for_geyser(verdict: Verdict, sun: &SunNow, running: Option<&Running>, con
             match up {
                 Some(level) => Verdict {
                     phase: LoadPhase::Running,
-                    note: format!("The battery is full and not draining: geyser up to {}.", level_text(level, config)),
+                    note: format!("The battery is full and not draining, and the spare sun covers it: geyser up to {}.", level_text(level, config)),
                     watts: Some(level),
                     slot: None,
                 },
@@ -2814,7 +2862,7 @@ fn sun_for_geyser(verdict: Verdict, sun: &SunNow, running: Option<&Running>, con
         }
         Some(running) if verdict.phase == LoadPhase::Stop && !sun.draining && running.watts <= sun.spare + GEYSER_SUN_DRAIN_W => Verdict {
             phase: LoadPhase::Running,
-            note: format!("The sun carries it at {} and the battery isn't draining.", level_text(running.watts, config)),
+            note: format!("The spare sun covers it at {} and the battery isn't draining.", level_text(running.watts, config)),
             watts: Some(running.watts),
             slot: None,
         },
@@ -3363,6 +3411,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
     let held_back = battery_full || charge_capped || nearly_full_idle;
     let battery_w = input.battery_w.or(input.pv_w.zip(input.load_w).map(|(pv, load)| pv - load));
     let carried = held_back && input.daytime && now < input.sunset && battery_w.is_none_or(|watts| watts >= -GEYSER_SUN_DRAIN_W);
+    let grid = grid_share(input.pv_w, input.load_w, input.battery_w, input.no_battery);
     let forecast_pv = |at: NaiveDateTime| {
         if let Some(watts) = solar::curve_at(input.pv_curve, at + Duration::minutes(STEP_MINUTES) / 2) {
             return Some(watts);
@@ -4168,7 +4217,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         infos.push(Notice::info(GEYSER_TITLE, format!("{} Use gas or heat it later from the grid at 800 W if you need it.", geyser_verdict.note)));
     }
     let repeat = if daytime { day_repeat } else { night_repeat };
-    let geyser_verdict = if owned { geyser_verdict } else { sun_carries(geyser_verdict, geyser_running.as_ref().map(|r| r.watts), carried) };
+    let geyser_verdict = if owned { geyser_verdict } else { sun_carries(geyser_verdict, geyser_running.as_ref().map(|r| r.watts), carried, grid) };
     let geyser_verdict = match &geyser_running {
         _ if geyser_season || !config.geyser_enabled || night_run_due => geyser_verdict,
         Some(r) => Verdict { phase: LoadPhase::Running, note: format!("On by hand at about {:.0} W; outside winter the app leaves it to you.", r.watts), watts: Some(r.watts), slot: None },
@@ -4231,7 +4280,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
     let ev_verdict = if ev_rule_skips { ev_verdict } else { ai_note(LoadKind::Ev, ev_verdict) };
     let ev_repeat = if daytime { Duration::minutes(i64::from(config.ev_remind_minutes)) } else { night_repeat };
     let ev_quiet = matches!(ev_rule, Some(EvToday::NotNeeded(_)));
-    let ev_verdict = sun_carries(ev_verdict, ev_running.as_ref().map(|r| r.watts), carried);
+    let ev_verdict = sun_carries(ev_verdict, ev_running.as_ref().map(|r| r.watts), carried, grid);
     let ev_verdict = sun_covers(ev_verdict, ev_running.as_ref().map(|r| r.watts), sun_fills_at, input.daytime && !soc_ready);
     notices.track(LoadKind::Ev, EV_TITLE, ev_verdict.phase, &ev_verdict.note, ev_quiet, ev_repeat);
 
@@ -4307,7 +4356,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
     }
     let hotplate_verdict = ai_note(LoadKind::Hotplate, hotplate_verdict);
     let quiet = hotplate_verdict.phase != LoadPhase::Stop;
-    let hotplate_verdict = sun_carries(hotplate_verdict, hotplate_w, carried);
+    let hotplate_verdict = sun_carries(hotplate_verdict, hotplate_w, carried, grid);
     notices.track(LoadKind::Hotplate, HOTPLATE_TITLE, hotplate_verdict.phase, &hotplate_verdict.note, quiet, repeat);
 
     let water_slot = slot_for(LoadKind::Water);
@@ -4328,7 +4377,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         };
         Verdict { phase, note, watts, slot: water_slot.clone() }
     };
-    let water_verdict = sun_carries(ai_note(LoadKind::Water, water_verdict), water_running.as_ref().map(|r| r.watts), carried);
+    let water_verdict = sun_carries(ai_note(LoadKind::Water, water_verdict), water_running.as_ref().map(|r| r.watts), carried, grid);
     let water_verdict = sun_covers(water_verdict, water_running.as_ref().map(|r| r.watts), sun_fills_at, input.daytime && !soc_ready);
     if ai_live {
         notices.track(LoadKind::Water, crate::automation::water::TITLE, water_verdict.phase, &water_verdict.note, false, repeat);
@@ -4587,7 +4636,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
             .filter(|slot| slot.start <= now + Duration::minutes(1) && slot.end > now)
             .map(|slot| format!("the {}", ai::load_name(slot.kind)))
             .collect();
-        if names.is_empty() { "the loads on now".to_string() } else { names.join(" and ") }
+        join_loads(names)
     });
     if memory.grid_now.is_none() && daytime && !input.no_battery && geyser_running.is_some() && (memory.geyser.burst_run.is_some() || (memory.geyser.burst_day && !memory.holds.is_empty())) {
         memory.grid_now = Some("the geyser".to_string());
@@ -6061,6 +6110,79 @@ mod tests {
         });
         assert!(memory.detector.running(LoadKind::Ev).is_none());
         assert_eq!(level_up.status.hotplate.row.running_w, Some(2800.0));
+    }
+
+    fn cooking_on_a_full_battery(pv: f64, load: f64, battery_w: Option<f64>, pv_known: bool) -> (LoadsStep, LoadsMemory) {
+        let config = AutomationConfig { geyser_enabled: false, ..cooking() };
+        let sun = sunny(500.0);
+        let mut memory = LoadsMemory::default();
+        step(&mut memory, &input(at(11, 0), 100.0, 400.0, 300.0, Some(&sun), &config));
+        step(&mut memory, &input(at(11, 2), 100.0, 2500.0, 2500.0, Some(&sun), &config));
+        let mut answer = input(at(11, 4), 100.0, pv, load, Some(&sun), &config);
+        answer.answer = Some(LoadsAnswer::Yes);
+        answer.hotplate_on = Some(at(11, 4).date());
+        answer.battery_w = battery_w;
+        if !pv_known {
+            answer.pv_w = None;
+        }
+        (step(&mut memory, &answer), memory)
+    }
+
+    #[test]
+    fn grid_power_is_not_called_the_sun_carrying_the_hotplate() {
+        let (grid, _) = cooking_on_a_full_battery(905.0, 2176.0, Some(0.0), true);
+        let row = &grid.status.hotplate.row;
+        assert_eq!(row.phase, LoadPhase::Running);
+        assert_eq!(
+            row.note.as_deref(),
+            Some("Mostly on the grid: the panels give 905 W and the house uses 2176 W, so about 1270 W comes from the grid.")
+        );
+        assert!(grid.notify.iter().all(|notice| notice.importance == Importance::Info), "{:?}", grid.notify.iter().map(|n| &n.body).collect::<Vec<_>>());
+
+        let (sun, _) = cooking_on_a_full_battery(2100.0, 2176.0, Some(0.0), true);
+        assert_eq!(sun.status.hotplate.row.phase, LoadPhase::Running);
+        assert!(sun.status.hotplate.row.note.as_deref().unwrap().contains("the sun is carrying it"), "{:?}", sun.status.hotplate.row.note);
+
+        let (partly, _) = cooking_on_a_full_battery(1500.0, 2176.0, Some(0.0), true);
+        assert!(partly.status.hotplate.row.note.as_deref().unwrap().starts_with("Partly on the grid"), "{:?}", partly.status.hotplate.row.note);
+
+        let (draining, _) = cooking_on_a_full_battery(905.0, 2176.0, Some(-1270.0), true);
+        assert!(draining.status.hotplate.row.note.as_deref().unwrap().contains("the sun is carrying it") || draining.status.hotplate.row.phase != LoadPhase::Running);
+
+        let (unknown, _) = cooking_on_a_full_battery(905.0, 2176.0, Some(0.0), false);
+        let note = unknown.status.hotplate.row.note.as_deref().unwrap_or_default();
+        assert!(!note.contains("the sun is carrying it"), "{note}");
+    }
+
+    #[test]
+    fn the_loads_the_grid_tops_up_are_named_once_each() {
+        let names = |list: &[&str]| join_loads(list.iter().map(|name| name.to_string()).collect());
+        assert_eq!(names(&["the geyser", "the geyser"]), "the geyser");
+        assert_eq!(names(&["the geyser", "the scooter", "the geyser"]), "the geyser and the scooter");
+        assert_eq!(names(&["the geyser", "the scooter", "the motor", "the scooter"]), "the geyser, the scooter and the motor");
+        assert_eq!(names(&[]), "the loads on now");
+    }
+
+    #[test]
+    fn the_grid_share_is_the_house_load_the_panels_and_the_battery_leave() {
+        assert_eq!(grid_share(Some(905.0), Some(2176.0), Some(0.0), false), GridShare::Grid { pv: 905.0, load: 2176.0, share: 1271.0 });
+        assert_eq!(grid_share(Some(2100.0), Some(2176.0), Some(0.0), false), GridShare::Sun);
+        assert_eq!(grid_share(Some(905.0), Some(2176.0), Some(-1271.0), false), GridShare::Sun);
+        assert_eq!(grid_share(Some(905.0), Some(2176.0), Some(500.0), false), GridShare::Grid { pv: 905.0, load: 2176.0, share: 1271.0 });
+        assert_eq!(grid_share(None, Some(2176.0), Some(0.0), false), GridShare::Unknown);
+        assert_eq!(grid_share(Some(905.0), None, Some(0.0), false), GridShare::Unknown);
+        assert_eq!(grid_share(Some(905.0), Some(2176.0), None, false), GridShare::Unknown);
+        assert_eq!(grid_share(Some(905.0), Some(2176.0), None, true), GridShare::Grid { pv: 905.0, load: 2176.0, share: 1271.0 });
+    }
+
+    #[test]
+    fn a_due_load_is_not_promised_more_sun_while_the_grid_feeds_the_house() {
+        let slot = Slot { kind: LoadKind::Ev, start: at(11, 0), end: at(12, 0), watts: 1000.0, partial: false, topped_up: true };
+        let ready = || Verdict { phase: LoadPhase::Ready, note: "Plug in the scooter.".into(), watts: Some(1000.0), slot: Some(slot.clone()) };
+        let on_grid = GridShare::Grid { pv: 905.0, load: 2176.0, share: 1271.0 };
+        assert_eq!(sun_carries(ready(), None, true, on_grid).note, "Plug in the scooter.");
+        assert_eq!(sun_carries(ready(), None, true, GridShare::Unknown).note, "Plug in the scooter.");
+        assert!(sun_carries(ready(), None, true, GridShare::Sun).note.contains("switch it on now"));
     }
 
     #[test]
@@ -8356,10 +8478,10 @@ mod tests {
     #[test]
     fn a_full_battery_that_isnt_draining_keeps_running_loads_on() {
         let stop = || Verdict { phase: LoadPhase::Stop, note: "Unplug the scooter — the sun can't carry the charger right now.".into(), watts: None, slot: None };
-        let kept = sun_carries(stop(), Some(600.0), true);
+        let kept = sun_carries(stop(), Some(600.0), true, GridShare::Sun);
         assert_eq!((kept.phase, kept.watts), (LoadPhase::Running, Some(600.0)));
-        assert_eq!(sun_carries(stop(), Some(600.0), false).phase, LoadPhase::Stop);
-        assert_eq!(sun_carries(stop(), None, true).phase, LoadPhase::Stop);
+        assert_eq!(sun_carries(stop(), Some(600.0), false, GridShare::Sun).phase, LoadPhase::Stop);
+        assert_eq!(sun_carries(stop(), None, true, GridShare::Sun).phase, LoadPhase::Stop);
 
         let charging = sun_covers(stop(), Some(600.0), Some(at(10, 0)), false);
         assert_eq!(charging.phase, LoadPhase::Running);
