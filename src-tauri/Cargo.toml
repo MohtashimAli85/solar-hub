@@ -1,6 +1,6 @@
 [package]
 name = "solar-hub"
-version = "0.1.0"
+version = "0.2.0"
 description = "Solar Hub — battery + inverter desktop app"
 authors = ["Mohtashim Ali"]
 edition = "2021"
