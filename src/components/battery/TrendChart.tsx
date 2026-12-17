@@ -21,7 +21,9 @@ export function TrendChart({ data, dataKey, label, unit, color, domain }: TrendC
   return (
     <div className="space-y-1">
       <div className="flex items-baseline justify-between text-sm">
-        <span className="font-medium">{label}</span>
+        <span className="font-medium">
+          {label}
+        </span>
         {formatted.length > 0 ? (
           <span className="tabular-nums text-muted-foreground">
             {formatted[formatted.length - 1][dataKey].toFixed(1)} {unit}

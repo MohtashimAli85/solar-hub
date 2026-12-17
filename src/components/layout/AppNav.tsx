@@ -1,7 +1,9 @@
-import { Battery, BrainCircuit, Gauge, Moon, Plug, Power, Settings, Sun } from "lucide-react";
+import { Battery, BrainCircuit, Gauge, Moon, Plug, Power, Search, Settings, Sun } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
 import type { Theme } from "@/hooks/useTheme";
+import { SEARCH_KEYS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { SolarHubMark } from "./SolarHubMark";
 
@@ -29,6 +31,10 @@ interface NavProps {
   tabs?: typeof TABS;
 }
 
+interface SearchProps {
+  onSearch: () => void;
+}
+
 interface ThemeProps {
   theme: Theme;
   onToggleTheme: () => void;
@@ -39,6 +45,14 @@ function Logo() {
     <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
       <SolarHubMark className="size-5" />
     </span>
+  );
+}
+
+function SearchIconButton({ onSearch }: SearchProps) {
+  return (
+    <Button variant="ghost" size="icon" onClick={onSearch} aria-label="Search" data-tour="search">
+      <Search className="size-4" />
+    </Button>
   );
 }
 
@@ -55,7 +69,7 @@ function ThemeButton({ theme, onToggleTheme }: ThemeProps) {
   );
 }
 
-export function Sidebar({ tab, onSelect, tabs = TABS, theme, onToggleTheme, device }: NavProps & ThemeProps & { device?: ReactNode }) {
+export function Sidebar({ tab, onSelect, tabs = TABS, theme, onToggleTheme, device, onSearch }: NavProps & ThemeProps & SearchProps & { device?: ReactNode }) {
   return (
     <aside className="hidden w-52 shrink-0 flex-col border-r border-border bg-card lg:flex">
       <div className="flex items-center gap-2 px-4 py-5">
@@ -64,6 +78,13 @@ export function Sidebar({ tab, onSelect, tabs = TABS, theme, onToggleTheme, devi
           <p className="text-sm font-semibold leading-tight">Solar Hub</p>
           <p className="text-xs text-muted-foreground">battery + inverter</p>
         </div>
+      </div>
+      <div className="px-3 pb-3">
+        <Button variant="outline" onClick={onSearch} data-tour="search" className="w-full justify-start gap-2 font-normal text-muted-foreground">
+          <Search className="size-4" />
+          Search
+          <Kbd className="ml-auto">{SEARCH_KEYS}</Kbd>
+        </Button>
       </div>
       {device ? <div className="px-3 pb-4">{device}</div> : null}
       <nav className="flex flex-col gap-1 px-2">
@@ -92,7 +113,7 @@ export function Sidebar({ tab, onSelect, tabs = TABS, theme, onToggleTheme, devi
   );
 }
 
-export function NavRail({ tab, onSelect, tabs = TABS, theme, onToggleTheme }: NavProps & ThemeProps) {
+export function NavRail({ tab, onSelect, tabs = TABS, theme, onToggleTheme, onSearch }: NavProps & ThemeProps & SearchProps) {
   return (
     <aside className="hidden w-20 shrink-0 flex-col items-center border-r border-border bg-card py-4 md:flex lg:hidden">
       <Logo />
@@ -114,7 +135,8 @@ export function NavRail({ tab, onSelect, tabs = TABS, theme, onToggleTheme }: Na
           </button>
         ))}
       </nav>
-      <div className="mt-auto">
+      <div className="mt-auto flex flex-col items-center gap-1">
+        <SearchIconButton onSearch={onSearch} />
         <ThemeButton theme={theme} onToggleTheme={onToggleTheme} />
       </div>
     </aside>
@@ -122,9 +144,10 @@ export function NavRail({ tab, onSelect, tabs = TABS, theme, onToggleTheme }: Na
 }
 
 const BOTTOM_TABS_MAX = 5;
+const HEADER_TABS = TABS.filter(({ id }) => id === "switches" || id === "settings");
 
-export function MobileHeader({ tab, onSelect, tabs = TABS, theme, onToggleTheme, device }: NavProps & ThemeProps & { device?: ReactNode }) {
-  const settingsHere = tabs.length > BOTTOM_TABS_MAX && tabs.some(({ id }) => id === "settings");
+export function MobileHeader({ tab, onSelect, tabs = TABS, theme, onToggleTheme, device, onSearch }: NavProps & ThemeProps & SearchProps & { device?: ReactNode }) {
+  const overflow = tabs.length > BOTTOM_TABS_MAX ? HEADER_TABS.filter(({ id }) => tabs.some((entry) => entry.id === id)) : [];
   return (
     <header className="flex items-center justify-between border-b border-border bg-card gap-2 px-4 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:hidden">
       <div className="flex shrink-0 items-center gap-2">
@@ -133,26 +156,28 @@ export function MobileHeader({ tab, onSelect, tabs = TABS, theme, onToggleTheme,
       </div>
       <div className="flex min-w-0 items-center gap-1 min-[400px]:gap-2">
         {device}
+        <SearchIconButton onSearch={onSearch} />
         <ThemeButton theme={theme} onToggleTheme={onToggleTheme} />
-        {settingsHere ? (
+        {overflow.map(({ id, label, icon: Icon }) => (
           <Button
+            key={id}
             variant="ghost"
             size="icon"
-            onClick={() => onSelect("settings")}
-            aria-label="Settings"
-            aria-current={tab === "settings" ? "page" : undefined}
-            className={cn(tab === "settings" && "bg-accent text-accent-foreground")}
+            onClick={() => onSelect(id)}
+            aria-label={label}
+            aria-current={tab === id ? "page" : undefined}
+            className={cn(tab === id && "bg-accent text-accent-foreground")}
           >
-            <Settings className="size-4" />
+            <Icon className="size-4" />
           </Button>
-        ) : null}
+        ))}
       </div>
     </header>
   );
 }
 
 export function BottomNav({ tab, onSelect, tabs = TABS }: NavProps) {
-  const shown = tabs.length > BOTTOM_TABS_MAX ? tabs.filter(({ id }) => id !== "settings") : tabs;
+  const shown = tabs.length > BOTTOM_TABS_MAX ? tabs.filter(({ id }) => id !== "settings" && id !== "switches") : tabs;
   return (
     <nav className="shrink-0 border-t border-border bg-card pb-[env(safe-area-inset-bottom)] md:hidden">
       <div className="grid" style={{ gridTemplateColumns: `repeat(${shown.length}, minmax(0, 1fr))` }}>

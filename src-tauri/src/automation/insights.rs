@@ -39,6 +39,7 @@ pub struct SmartLoadInsight {
 /// What the UI shows is built from the same inputs the agent sees.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct AutomationInsights {
+    pub ready: bool,
     pub updated_at: Option<NaiveDateTime>,
     pub window: Option<&'static str>,
     pub sunrise: Option<NaiveDateTime>,

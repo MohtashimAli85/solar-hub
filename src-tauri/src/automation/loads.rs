@@ -5,14 +5,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::automation::agent::{EvDayRow, LoadsAiInput};
 use crate::automation::config::AutomationConfig;
-use crate::automation::history::Sample;
+use crate::automation::history::{Sample, CLOUD_SOURCE, CLOUD_SOURCE_DRAW};
 use crate::automation::solar::{self, PvPoint};
 use crate::automation::telemetry::{soc_per_ah, FULL_SOC};
 use crate::automation::weather::{Forecast, PERFORMANCE_RATIO};
 use crate::notifications::Importance;
+use crate::geyser::lease::{self, Mask};
 use crate::geyser::Button;
 
 mod ai;
+mod saved;
+mod topups;
+
+pub use topups::{GeyserTopups, TopUpInput};
+
+pub use saved::{CatchUp, CaughtUp, SavedDay};
 pub use ai::{AiMode, AiStatus, Checker, LoadsQuestion, Verified};
 
 pub const GEYSER_TITLE: &str = "Geyser";
@@ -87,6 +94,7 @@ const WH_PER_LITRE_C: f64 = 1.163;
 const GEYSER_HOT_SHARE: f64 = 0.8;
 /// Battery flow (W) still counted as "not draining" while the geyser runs on sun.
 const GEYSER_SUN_DRAIN_W: f64 = 150.0;
+const GRID_SHARE_MARGIN_W: f64 = 150.0;
 const GEYSER_UNKNOWN_LOAD_W: f64 = 400.0;
 /// With the battery full the geyser goes for the biggest level within this
 /// much of the spare sun; a drain steps it down again.
@@ -122,13 +130,25 @@ const OFF_KNOWN_HOURS: i64 = 14;
 /// A press is read on the battery when its draw moves by at least this share
 /// of the pressed elements' power.
 const BATTERY_CHECK_SHARE: f64 = 0.5;
-const NIGHT_REFUSAL: &str = "Nothing pressed: the geyser doesn't run at night. It heats in the sun from tomorrow morning.";
 /// How long the AI gets to answer a drain before the app turns the geyser down itself.
 const GEYSER_DRAIN_GRACE_MINUTES: i64 = 3;
 const PV_HELD_BACK_MARGIN_W: f64 = 100.0;
 /// The inverter cloud only reports every few minutes; a press is judged on a
 /// reading taken at least this long after it.
 const GEYSER_SETTLE_SECONDS: i64 = 90;
+const AUTO_OFF_SETTLE_MINUTES: i64 = 10;
+/// Without a verdict by the deadline the level is unknown; later readings may still settle it until the late limit.
+const JUDGE_DEADLINE_MINUTES: i64 = 10;
+const JUDGE_LATE_MINUTES: i64 = 40;
+const JUDGE_MAX_READINGS: usize = 24;
+const JUDGE_NEED_MATCHES: usize = 2;
+const OWN_ECHO_SECONDS: i64 = 120;
+const JUDGE_MOVED_W: f64 = 150.0;
+const ELEMENT_DRAW_SHARE: f64 = 0.7;
+const UNSURE_NIGHT_NOTE: &str =
+    "The app isn't sure which of the geyser's elements are on and can't read the battery tonight to find out. Check the geyser's panel and tap Change on the geyser if an element is on, so it doesn't heat overnight.";
+const UNKNOWN_OVERLOAD_NOTE: &str =
+    "The house is near the inverter's limit and the app doesn't know which of the geyser's elements are on, so it presses nothing. Check its panel and switch an element off.";
 const GEYSER_DECISION_WAIT_MINUTES: i64 = 3;
 const GEYSER_TOP_UP_MINUTES: i64 = 30;
 /// Once hot, the geyser is heated once more on spare sun in the last hours
@@ -147,7 +167,12 @@ const SUN_UP_MIN_READINGS: usize = 3;
 const CLOUDY_FIRST_ASK: (u32, u32) = (9, 30);
 const CLOUDY_ASK_GAP_MINUTES: i64 = 60;
 const CLOUDY_MAX_ASKS: u32 = 3;
-const CLOUDY_START_HOUR: u32 = 12;
+const RAINY_BURST_HOURS: [u32; 3] = [12, 15, 17];
+const BURST_WINDOW_MINUTES: i64 = 60;
+const HOLD_HEAT_MINUTES: i64 = 30;
+const HOLD_REPLACES_BURST_MINUTES: i64 = 60;
+const HOLD_START_MINUTES: i64 = 10;
+const HOLD_CHECK_MINUTES: i64 = 3;
 const CLOUDY_QUESTION: &str = "Cloudy today: do you need the geyser?";
 const GEYSER_REHEAT_LAST_MINUTES: i64 = 30;
 const GEYSER_REHEAT_AFTER_HOT_MINUTES: i64 = 60;
@@ -189,7 +214,7 @@ pub enum LoadPhase {
     Ask,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SocBasis {
     Read,
@@ -237,7 +262,7 @@ pub struct OtherRun {
     pub since: NaiveDateTime,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EvCharge {
     Yes,
@@ -297,9 +322,11 @@ pub struct GeyserStatus {
     pub elements: Option<GeyserElements>,
     /// When the cloudy-morning question was last put to the family and is still open.
     pub asking_since: Option<NaiveDateTime>,
+    /// No sun today: the geyser heats in short bursts on the grid, and "Not today" skips them.
+    pub rainy_plan: bool,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckState {
     Checking,
@@ -308,7 +335,7 @@ pub enum CheckState {
 }
 
 /// The last thing the ESP32 was asked to do and whether the load showed it.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GeyserCheck {
     pub action: String,
     pub sent_at: NaiveDateTime,
@@ -400,7 +427,7 @@ pub struct EvReading {
     pub live: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EvDecision {
     pub charge: EvCharge,
     pub reason: String,
@@ -427,7 +454,7 @@ pub enum Sent {
     Failed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum GeyserIntent {
     On(f64),
     Off,
@@ -501,6 +528,10 @@ pub struct LoadsInput<'a> {
     pub solar_mode: bool,
     pub no_battery: bool,
     pub press_on_load: bool,
+    pub automatic: bool,
+    pub topups: TopUpInput,
+    /// The ESP32 reported that its auto-off timer ran out, and the app hasn't handled that yet.
+    pub auto_off: Option<lease::Fired>,
 }
 
 /// What a yes/no answer to a question is about.
@@ -628,7 +659,10 @@ pub fn pv_ratio(samples: &[Sample], forecast: &Forecast, pv_array_watts: f64, si
     };
     let free: Vec<f64> = recent
         .iter()
-        .filter(|s| s.soc.is_some_and(|soc| soc < 95.0) && s.battery_a.is_some_and(|amps| amps >= 1.0) && !capped(s))
+        .filter(|s| {
+            s.source == CLOUD_SOURCE_DRAW
+                || s.soc.map_or(s.source == CLOUD_SOURCE, |soc| soc < 95.0) && s.battery_a.is_some_and(|amps| amps >= 1.0) && !capped(s)
+        })
         .filter_map(|s| ratio(s))
         .collect();
     let floors: Vec<f64> = recent
@@ -1104,7 +1138,7 @@ pub struct Held {
 }
 
 /// Works out which load switched on or off from steps in the house load.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Detector {
     last: Option<(NaiveDateTime, f64)>,
     running: BTreeMap<LoadKind, Running>,
@@ -1250,7 +1284,7 @@ struct RowMemory {
     last_stop_at: Option<NaiveDateTime>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct EvSoc {
     soc: f64,
     at: NaiveDateTime,
@@ -1304,7 +1338,7 @@ struct HotplateAsk {
     change: Option<Change>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct HotplateRun {
     since: NaiveDateTime,
     /// The house load just before cooking started.
@@ -1324,6 +1358,7 @@ impl HotplateRun {
 
 #[derive(Debug, Default)]
 struct HotplateMemory {
+    pick: Option<(f64, f64)>,
     asking: Option<HotplateAsk>,
     running: Option<HotplateRun>,
     quiet_since: Option<NaiveDateTime>,
@@ -1341,9 +1376,11 @@ struct GeyserControl {
     /// app switches them off so it doesn't heat again on its own.
     idle_elements: Option<(bool, bool)>,
     watch: Option<GeyserWatch>,
-    night_hold: bool,
+    /// When a run the family switched on by hand after sunset ends: the app switches it off then.
+    night_hold: Option<NaiveDateTime>,
     reading_at: Option<NaiveDateTime>,
     last_load_w: Option<f64>,
+    prev_load_w: Option<f64>,
     /// Load beyond the usual house, the motor, the scooter and the geyser
     /// itself. The hotplate's own estimate isn't trusted here: it takes up
     /// whatever is left, so a geyser on it hasn't seen would hide inside it.
@@ -1395,6 +1432,87 @@ struct GeyserControl {
     /// A press from the card's buttons: its light isn't flipped when it goes
     /// out, but set from what the load or the battery shows next.
     card_press: bool,
+    /// The family's own press: set when asked, kept once it went out.
+    manual: Option<ManualPress>,
+    manual_sent: Option<ManualPress>,
+    /// Whether the geyser was drawing when the pending press went out.
+    drawing_before_press: bool,
+    /// Today's rainy-day bursts, and which one the app's own run belongs to.
+    bursts: [BurstSlot; 3],
+    burst_run: Option<usize>,
+    burst_day: bool,
+    /// The verdict this step comes from a burst or a hand-switched element: its off isn't an inverter step-down.
+    owned_verdict: bool,
+    /// The last press went out but its reply never came and the ESP32 couldn't say whether it took effect.
+    unsure_press: Option<(GeyserCommand, NaiveDateTime)>,
+    /// The family asked for this press on the panel, so a miss is retried as soon as the load has had its say.
+    quick: bool,
+    judge: Option<PressJudge>,
+    press_from: Option<f64>,
+    sent_running: Option<f64>,
+    in_day: bool,
+    unknown: bool,
+    unknown_alerted: bool,
+    blind_press: bool,
+    topups: topups::TopUps,
+    evening_stop: bool,
+    quiet_press: bool,
+    resolve: Option<(NaiveDate, u8)>,
+    resolving: bool,
+    /// When the ESP32's safety timer switched elements off, and which are on since.
+    auto_off: Option<(NaiveDateTime, (bool, bool))>,
+}
+
+#[derive(Debug, Clone)]
+struct PressJudge {
+    sent_at: NaiveDateTime,
+    before_w: f64,
+    believed_w: Option<f64>,
+    pressed: (bool, bool),
+    intent: GeyserIntent,
+    blind: bool,
+    calm: bool,
+    readings: Vec<f64>,
+    late: bool,
+    moved: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PressCandidate {
+    prior: (bool, bool),
+    after: (bool, bool),
+    expected: f64,
+    matches: usize,
+    first_match: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct ManualPress {
+    pressed: Vec<Button>,
+    added: Vec<Button>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct BurstSlot {
+    heated_s: f64,
+    closed: bool,
+}
+
+/// An element the family switched on by hand. By day it heats until the
+/// thermostat cuts out; at night for one half hour, then the app switches it off.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Hold {
+    button: Button,
+    since: NaiveDateTime,
+    heated_s: f64,
+    #[serde(default)]
+    day: bool,
+}
+
+impl Hold {
+    fn done(&self) -> bool {
+        self.heated_s >= (HOLD_HEAT_MINUTES * 60) as f64
+    }
 }
 
 /// The first minutes of a geyser run, watched before the plan may change it.
@@ -1462,6 +1580,8 @@ pub struct LoadsMemory {
     grid_now: Option<String>,
     elements: ElementsBelief,
     others: Vec<OtherRun>,
+    gap: Option<(NaiveDateTime, NaiveDateTime)>,
+    holds: Vec<Hold>,
 }
 
 /// Which of the geyser's two elements the app believes are switched on. They
@@ -1602,8 +1722,125 @@ impl LoadsMemory {
         self.grid_now = loads.map(str::to_string);
     }
 
+    pub fn unsure_press(&self) -> Option<(GeyserCommand, NaiveDateTime)> {
+        self.geyser.unsure_press.clone()
+    }
+
+    pub fn clear_unsure_press(&mut self) {
+        self.geyser.unsure_press = None;
+    }
+
+    /// A press the family asked for was dropped before anything went out.
+    pub fn evening_wants_solar(&self, now: NaiveDateTime) -> bool {
+        self.geyser.topups.evening.wants_at.is_some_and(|at| at <= now && now - at <= Duration::minutes(topups::WANTS_FRESH_MINUTES))
+    }
+
+    #[cfg(test)]
+    pub fn want_evening_solar(&mut self, now: NaiveDateTime) {
+        self.geyser.topups.evening.wants_at = Some(now);
+    }
+
+    pub fn evening_active(&self, now: NaiveDateTime) -> bool {
+        let (from, until) = topups::evening_window(now.date());
+        let evening = &self.geyser.topups.evening;
+        evening.since.is_some() && !evening.done && now >= from && now < until
+    }
+
+    pub fn lease_belief(&self, now: NaiveDateTime, config: &AutomationConfig) -> lease::Belief {
+        let confirmed_at = self.geyser.check.as_ref().filter(|check| check.state == CheckState::Confirmed).and_then(|check| check.checked_at);
+        let off_confirmed_later = self
+            .geyser
+            .check
+            .as_ref()
+            .filter(|check| check.state == CheckState::Confirmed && check.action == "Off")
+            .and_then(|check| check.checked_at)
+            .zip(self.elements.at)
+            .is_some_and(|(checked, changed)| checked > changed);
+        lease::Belief {
+            selected: self.elements.selected.filter(|_| !off_confirmed_later).map_or(Mask::NONE, |(low, high)| Mask::of(low, high)),
+            sure: !off_confirmed_later
+                && !self.geyser.unknown
+                && !self.elements.unsure
+                && self.geyser.resolve.is_none_or(|(night, stage)| night != night_of(now) || stage != 1),
+            pending: self.geyser.pending.is_some(),
+            confirmed: confirmed_at.zip(self.elements.at).is_some_and(|(confirmed, changed)| changed <= confirmed),
+            run_until: self.geyser.night_hold,
+            drawing: self
+                .detector
+                .running(LoadKind::Geyser)
+                .and_then(|running| geyser_elements(running.watts, config))
+                .is_some_and(|on| Some(on) == self.elements.selected),
+        }
+    }
+
+    fn auto_off_fired(&mut self, fired: &lease::Fired, now: NaiveDateTime, infos: &mut Vec<Notice>) {
+        let which = names(&fired.mask.buttons());
+        self.geyser.night_hold = None;
+        match fired.outcome {
+            lease::Outcome::Pressed => {
+                let was_unsure = self.elements.unsure;
+                let wrong = match self.elements.selected {
+                    Some((low, high)) => (fired.mask.has_low() && !low) || (fired.mask.has_high() && !high),
+                    None => true,
+                };
+                let (low, high) = self.elements.selected.unwrap_or_default();
+                let after = (low && !fired.mask.has_low(), high && !fired.mask.has_high());
+                self.elements.set(after, now, format!("the ESP32's safety timer pressed {which}"));
+                self.elements.unsure = was_unsure || wrong;
+                self.geyser.auto_off = Some((now, after));
+                self.holds.retain(|hold| !fired.mask.buttons().contains(&hold.button));
+                infos.push(Notice::info(
+                    GEYSER_TITLE,
+                    format!(
+                        "The ESP32's safety timer switched the geyser's {which} off at {} because the app stopped renewing it. The app takes that as off and checks the load.",
+                        clock_time(fired.at)
+                    ),
+                ));
+            }
+            lease::Outcome::Interrupted => {
+                self.elements.unsure = true;
+                self.elements.at = Some(now);
+                self.elements.why = format!("the ESP32 restarted while its safety timer was pressing {which}");
+                infos.push(Notice::info(
+                    GEYSER_TITLE,
+                    format!("The ESP32 restarted while its safety timer was switching the geyser's {which} off, so the app can't tell whether it went through and checks the geyser again."),
+                ));
+            }
+        }
+    }
+
+    fn auto_off_settling(&self, now: NaiveDateTime) -> Option<(bool, bool)> {
+        self.geyser.auto_off.filter(|(at, _)| now - *at <= Duration::minutes(AUTO_OFF_SETTLE_MINUTES)).map(|(_, after)| after)
+    }
+
+    pub fn take_quiet_press(&mut self) -> bool {
+        std::mem::take(&mut self.geyser.quiet_press)
+    }
+
+    pub fn take_resolving_press(&mut self) -> bool {
+        std::mem::take(&mut self.geyser.resolving)
+    }
+
+    pub fn resolve_unmeasurable(&mut self, now: NaiveDateTime) -> &'static str {
+        self.geyser.resolve = Some((night_of(now), topups::RESOLVE_ALERTED));
+        UNSURE_NIGHT_NOTE
+    }
+
+    pub fn geyser_cancelled(&mut self) {
+        self.geyser.manual = None;
+        self.geyser.card_press = false;
+        self.drop_idle_night_run();
+    }
+
+    fn drop_idle_night_run(&mut self) {
+        if self.detector.running(LoadKind::Geyser).is_none() {
+            self.geyser.night_hold = None;
+        }
+    }
+
     pub fn geyser_sent(&mut self, command: &GeyserCommand, now: NaiveDateTime, sent: Sent) {
         self.geyser.last_sent_at = Some(now);
+        self.geyser.unsure_press = (sent == Sent::Unsure).then(|| (command.clone(), now));
         let presses: Vec<&str> = command.buttons.iter().map(|button| button.label()).collect();
         if sent == Sent::Unsure {
             self.elements.unsure = true;
@@ -1611,8 +1848,48 @@ impl LoadsMemory {
             self.elements.why = format!("the ESP32 didn't confirm pressing {} at {}", presses.join(" and "), clock_time(now));
         }
         let ok = sent != Sent::Failed;
+        let blind = std::mem::take(&mut self.geyser.blind_press) && ok;
+        let press_from = self.geyser.press_from.take();
+        self.geyser.sent_running = self.detector.running(LoadKind::Geyser).map(|running| running.watts);
+        let pressed_now = (command.buttons.contains(&Button::W800), command.buttons.contains(&Button::W1200));
+        let baseline = self
+            .geyser
+            .last_load_w
+            .filter(|_| self.geyser.reading_at.is_some_and(|at| at <= now + Duration::seconds(5) && now - at <= Duration::minutes(5)));
+        self.geyser.judge = match baseline {
+            Some(before_w) if ok && self.geyser.in_day && (pressed_now.0 || pressed_now.1) => Some(PressJudge {
+                sent_at: now,
+                before_w,
+                believed_w: match press_from {
+                    Some(from) => Some(from).filter(|watts| *watts > 0.0),
+                    None => self.detector.running(LoadKind::Geyser).map(|running| running.watts),
+                },
+                pressed: pressed_now,
+                intent: command.intent,
+                blind,
+                calm: self.geyser.prev_load_w.is_none_or(|before| (before_w - before).abs() < MIN_STEP_W),
+                readings: Vec::new(),
+                late: false,
+                moved: false,
+            }),
+            _ => None,
+        };
+        let manual = self.geyser.manual.take();
+        let was_manual = manual.is_some();
+        self.geyser.drawing_before_press = press_from.map_or_else(|| self.detector.running(LoadKind::Geyser).is_some(), |watts| watts > 0.0);
+        if let Some(manual) = manual.as_ref().filter(|_| ok) {
+            for button in &manual.added {
+                self.holds.retain(|hold| hold.button != *button);
+                self.holds.push(Hold { button: *button, since: now, heated_s: 0.0, day: self.geyser.in_day });
+            }
+        }
+        self.geyser.manual_sent = manual.filter(|_| ok);
         let card_press = std::mem::take(&mut self.geyser.card_press);
-        if card_press && ok {
+        if blind {
+            self.elements.unsure = true;
+            self.elements.at = Some(now);
+            self.elements.why = format!("pressed {} while it wasn't known what was on; checking whether it went on or off", presses.join(" and "));
+        } else if card_press && ok {
             self.elements.unsure = true;
             self.elements.at = Some(now);
             self.elements.why = format!("checking whether pressing {} worked", presses.join(" and "));
@@ -1625,7 +1902,10 @@ impl LoadsMemory {
             };
             self.elements.set(after, now, format!("the app pressed {}", presses.join(" and ")));
         }
-        if ok {
+        if ok && blind {
+            self.geyser.pending = None;
+            self.geyser.on_sent = None;
+        } else if ok {
             let attempts = match self.geyser.pending {
                 Some((intent, _, attempts)) if intent == command.intent => attempts + 1,
                 _ => 1,
@@ -1636,15 +1916,19 @@ impl LoadsMemory {
                 GeyserIntent::Off => None,
             };
         } else {
-            self.geyser.failed_on = Some(now.date());
+            if !was_manual {
+                self.geyser.failed_on = Some(now.date());
+            }
             self.geyser.pending = None;
+            self.drop_idle_night_run();
         }
         self.geyser.check = Some(GeyserCheck {
-            action: intent_text(command.intent),
+            action: if blind { format!("Pressed {}", presses.join(" and ")) } else { intent_text(command.intent) },
             sent_at: now,
             state: if ok { CheckState::Checking } else { CheckState::NotConfirmed },
             checked_at: (!ok).then_some(now),
             note: match sent {
+                Sent::Pressed if blind => format!("Pressed {}; checking whether it went on or off.", presses.join(" and ")),
                 Sent::Pressed => format!("Pressed {}; checking the load.", presses.join(", then ")),
                 Sent::Unsure => format!("Sent {} but the ESP32 didn't confirm; checking the load to see if it went through.", presses.join(", then ")),
                 Sent::Failed => "The ESP32 didn't answer, so nothing was pressed.".into(),
@@ -1717,6 +2001,14 @@ impl LoadsMemory {
             return (None, None);
         }
         if let GeyserIntent::On(target) = command.intent {
+            let step_down = self.detector.running(LoadKind::Geyser).map(|running| running.watts - target).filter(|fall| *fall > 1.0);
+            if step_down.is_some_and(|fall| delta <= -fall * BATTERY_CHECK_SHARE) {
+                if let Some(elements) = geyser_elements(target, config) {
+                    self.elements.set(elements, now, format!("the battery's draw fell by {:.0} W after pressing", -delta));
+                }
+                self.geyser.checked(now, CheckState::Confirmed, format!("The battery's draw fell by {:.0} W right after the press.", -delta));
+                return (None, Some(format!("Confirmed on the battery: its draw fell by {:.0} W, so the geyser is down to {target:.0} W.", -delta)));
+            }
             if delta >= share {
                 if let Some(elements) = geyser_elements(target, config) {
                     self.elements.set(elements, now, format!("the battery's draw rose by {delta:.0} W after pressing"));
@@ -1753,6 +2045,15 @@ impl LoadsMemory {
                 );
             }
             let morning = if now.hour() >= 12 { now.date() + Duration::days(1) } else { now.date() };
+            if self.geyser.topups.evening.since.is_some() && !self.geyser.topups.evening.done {
+                self.geyser.topups.evening.done = true;
+                self.geyser.night_done = Some(morning);
+                self.last_hot_at = Some(now);
+                self.elements.unsure = false;
+                self.geyser.idle_elements = geyser_elements(target, config);
+                self.geyser.checked(now, CheckState::Confirmed, "Nothing drew after the press: its thermostat says the water is already hot.".into());
+                return (None, Some(format!("Evening top-up done: pressed {which}, but the geyser didn't draw, so the water is already hot. Switching the elements back off.")));
+            }
             if self.geyser.night_for == Some(morning) {
                 self.geyser.night_done = Some(morning);
             }
@@ -1808,6 +2109,46 @@ impl LoadsMemory {
         )
     }
 
+    fn hotplate_pick_evidence(&mut self, picked: f64, load: f64, now: NaiveDateTime) -> Option<Notice> {
+        let others: f64 = self.detector.running.iter().filter(|(kind, _)| **kind != LoadKind::Geyser).map(|(_, running)| running.watts).sum::<f64>()
+            + self.others.iter().map(|other| other.watts).sum::<f64>();
+        let room = load - picked - others;
+        let geyser_w = self.detector.running(LoadKind::Geyser).map(|running| running.watts);
+        let believed_on = geyser_w.is_some() || self.elements.selected.is_some_and(|(low, high)| low || high);
+        if room + tolerance(picked) < 0.0 {
+            if !believed_on {
+                return None;
+            }
+            self.elements.unsure = true;
+            self.elements.at = Some(now);
+            self.elements.why = format!("you said the hotplate draws {picked:.0} W but the whole house is {load:.0} W, so the load doesn't add up");
+            return Some(Notice::info(
+                GEYSER_TITLE,
+                format!("Kept your hotplate level of {picked:.0} W. The house is only {load:.0} W, so the app isn't sure what the geyser is doing and won't act on it until the load shows it."),
+            ));
+        }
+        let drawn = geyser_w.filter(|watts| room < watts - tolerance(*watts))?;
+        if self.geyser.check.as_ref().is_some_and(|check| check.state == CheckState::Checking && check.action == "Off") {
+            self.detector.running.remove(&LoadKind::Geyser);
+            self.geyser.pending = None;
+            self.geyser.judge = None;
+            self.geyser.unknown = false;
+            self.geyser.unknown_alerted = false;
+            self.holds.clear();
+            let why = format!("the hotplate at {picked:.0} W accounts for the {load:.0} W load, which leaves no room for the geyser's {drawn:.0} W");
+            self.elements.set((false, false), now, why.clone());
+            self.geyser.checked(now, CheckState::Confirmed, format!("Off is confirmed: {why}."));
+            return Some(Notice::info(GEYSER_TITLE, format!("Confirmed: the geyser's elements are off, since {why}.")));
+        }
+        self.elements.unsure = true;
+        self.elements.at = Some(now);
+        self.elements.why = format!("the hotplate at {picked:.0} W accounts for the {load:.0} W load, so the geyser may not be drawing");
+        Some(Notice::info(
+            GEYSER_TITLE,
+            format!("With the hotplate at {picked:.0} W the {load:.0} W load leaves no room for the geyser: the app isn't sure it is on."),
+        ))
+    }
+
     fn new_day(&mut self, today: NaiveDate) {
         if self.day == Some(today) {
             return;
@@ -1820,7 +2161,9 @@ impl LoadsMemory {
         let (night_hold, readings_seen) = (self.geyser.night_hold, self.geyser.readings_seen);
         let (night_off_at, night_warned_at, off_known_at) = (self.geyser.night_off_at, self.geyser.night_warned_at, self.geyser.off_known_at);
         let (night_for, night_done, last_sent_at, pending) = (self.geyser.night_for, self.geyser.night_done, self.geyser.last_sent_at, self.geyser.pending);
+        let resolve = self.geyser.resolve;
         self.geyser = GeyserControl {
+            resolve,
             night_hold,
             readings_seen,
             night_off_at,
@@ -2071,7 +2414,6 @@ fn turn_down_for_drain(running: &Running, drain: f64, config: &AutomationConfig)
 enum StartWhy {
     SunUp,
     OnNow,
-    Noon,
     Running,
 }
 
@@ -2117,7 +2459,6 @@ fn day_start_rule(rule: &DayStart, config: &AutomationConfig) -> Verdict {
         }
         let reason = match rule.why {
             StartWhy::OnNow => "You said On now".to_string(),
-            StartWhy::Noon => format!("No answer by {CLOUDY_START_HOUR} PM"),
             _ => format!("The sun is up (about {:.0} W)", rule.sun_w.unwrap_or_default()),
         };
         let source = match (rule.grid_on, rule.no_battery) {
@@ -2160,32 +2501,169 @@ fn day_start_rule(rule: &DayStart, config: &AutomationConfig) -> Verdict {
     verdict(LoadPhase::Running, format!("Heating at {} until the thermostat cuts out.", level_text(running.watts, config)), None)
 }
 
-/// Why the geyser waits on a cloudy morning, and what the family was asked.
-fn cloudy_note(sun_w: Option<f64>, asked_at: Option<NaiveDateTime>, no_battery: bool, config: &AutomationConfig) -> String {
+/// Why a geyser with no battery behind it waits on a cloudy morning, and what the family was asked.
+fn cloudy_note(sun_w: Option<f64>, asked_at: Option<NaiveDateTime>, config: &AutomationConfig) -> String {
     let low = config.geyser_low_watts.min(config.geyser_high_watts);
-    if no_battery {
-        return match asked_at {
-            Some(at) => format!("Cloudy: asked you at {}. It heats once the sun has {low:.0} W to spare, or when you say On now.", at.format("%-I:%M")),
-            None => format!(
-                "Cloudy so far (sun about {:.0} W, needs {low:.0} W spare). It asks you at {}:{:02} if you need the geyser; it heats on spare sun, or when you say On now.",
-                sun_w.unwrap_or_default(),
-                CLOUDY_FIRST_ASK.0,
-                CLOUDY_FIRST_ASK.1
-            ),
-        };
-    }
     match asked_at {
-        Some(at) => format!(
-            "Cloudy: asked you at {}. Switching on at {CLOUDY_START_HOUR} PM unless you say Not today.",
-            at.format("%-I:%M")
-        ),
+        Some(at) => format!("Cloudy: asked you at {}. It heats once the sun has {low:.0} W to spare, or when you say On now.", at.format("%-I:%M")),
         None => format!(
-            "Cloudy so far (sun about {:.0} W, needs {low:.0} W). It asks you at {}:{:02} if you need the geyser, and switches on at {CLOUDY_START_HOUR} PM unless you say Not today.",
+            "Cloudy so far (sun about {:.0} W, needs {low:.0} W spare). It asks you at {}:{:02} if you need the geyser; it heats on spare sun, or when you say On now.",
             sun_w.unwrap_or_default(),
             CLOUDY_FIRST_ASK.0,
             CLOUDY_FIRST_ASK.1
         ),
     }
+}
+
+fn burst_start(today: NaiveDate, index: usize) -> NaiveDateTime {
+    at_hour(today, RAINY_BURST_HOURS[index])
+}
+
+fn burst_hours_text() -> String {
+    let hours: Vec<String> = RAINY_BURST_HOURS.iter().map(|hour| (if hour % 12 == 0 { 12 } else { hour % 12 }).to_string()).collect();
+    match hours.split_last() {
+        Some((last, [])) => format!("{last} PM"),
+        Some((last, first)) => format!("{} and {last} PM", first.join(", ")),
+        None => String::new(),
+    }
+}
+
+fn open_burst(slots: &[BurstSlot; 3], now: NaiveDateTime, end: NaiveDateTime) -> Option<usize> {
+    (0..slots.len()).find(|&index| {
+        let start = burst_start(now.date(), index);
+        let slot = &slots[index];
+        !slot.closed && now >= start && now < end && (slot.heated_s > 0.0 || now < start + Duration::minutes(BURST_WINDOW_MINUTES))
+    })
+}
+
+fn next_burst(slots: &[BurstSlot; 3], now: NaiveDateTime) -> Option<NaiveDateTime> {
+    (0..slots.len())
+        .filter(|&index| !slots[index].closed)
+        .map(|index| burst_start(now.date(), index))
+        .filter(|start| *start > now)
+        .min()
+}
+
+fn replace_bursts(slots: &mut [BurstSlot; 3], now: NaiveDateTime) {
+    for (index, slot) in slots.iter_mut().enumerate() {
+        let start = burst_start(now.date(), index);
+        if !slot.closed && now >= start - Duration::minutes(HOLD_REPLACES_BURST_MINUTES) && now < start + Duration::minutes(BURST_WINDOW_MINUTES) {
+            slot.closed = true;
+        }
+    }
+}
+
+#[cfg(test)]
+fn heated_minutes(slot: &BurstSlot) -> i64 {
+    (slot.heated_s / 60.0).floor() as i64
+}
+
+struct Rainy<'a> {
+    slots: &'a [BurstSlot; 3],
+    run: Option<usize>,
+    now: NaiveDateTime,
+    grid_on: bool,
+    sun_w: Option<f64>,
+    end: NaiveDateTime,
+}
+
+/// A day without sun: the 800 W element heats on the grid from set times, with
+/// no question to the family, each run until the thermostat cuts out. A run
+/// still going at the next start time is the same run. Returns what the
+/// geyser should do now and the run a switch-on would start.
+fn rainy_verdict(rule: &Rainy, config: &AutomationConfig) -> (Verdict, Option<usize>) {
+    let low = config.geyser_low_watts.min(config.geyser_high_watts);
+    let verdict = |phase: LoadPhase, note: String, watts: Option<f64>| Verdict { phase, note, watts, slot: None };
+    let plan = format!("heating on the grid from {} until the thermostat cuts out", burst_hours_text());
+    let stops = clock_time(rule.end);
+    if let Some(index) = rule.run {
+        let slot = &rule.slots[index];
+        let off = if slot.closed {
+            verdict(LoadPhase::Stop, format!("It's {stops}: the house moves to the battery, so the geyser goes off."), None)
+        } else if !rule.grid_on {
+            verdict(
+                LoadPhase::Stop,
+                format!("The grid is off (load-shedding): heating paused. It carries on when the grid is back, until the thermostat cuts out or {stops}."),
+                None,
+            )
+        } else {
+            verdict(LoadPhase::Running, "Rainy day: heating on the grid until the thermostat cuts out.".into(), None)
+        };
+        return (off, None);
+    }
+    if let Some(index) = open_burst(rule.slots, rule.now, rule.end) {
+        let slot = &rule.slots[index];
+        let resumed = slot.heated_s > 0.0;
+        if !rule.grid_on {
+            let note = if resumed {
+                format!("The grid is off (load-shedding): the heating waits and carries on when the grid is back, until the thermostat cuts out or {stops}.")
+            } else {
+                let until = burst_start(rule.now.date(), index) + Duration::minutes(BURST_WINDOW_MINUTES);
+                format!("The grid is off (load-shedding): the heating waits and starts when the grid is back, until {}.", clock_time(until))
+            };
+            return (verdict(LoadPhase::Waiting, note, None), None);
+        }
+        let note = if resumed {
+            "Rainy day: heating on the grid again until the thermostat cuts out.".to_string()
+        } else {
+            "Rainy day: heating on the grid now, until the thermostat cuts out.".to_string()
+        };
+        return (verdict(LoadPhase::Ready, note, Some(low)), Some(index));
+    }
+    match next_burst(rule.slots, rule.now) {
+        Some(next) => {
+            let lead = if (rule.now.hour(), rule.now.minute()) < CLOUDY_FIRST_ASK {
+                format!("Cloudy so far (sun about {:.0} W, needs {low:.0} W). If it stays cloudy: ", rule.sun_w.unwrap_or_default())
+            } else {
+                "Rainy day: ".to_string()
+            };
+            (verdict(LoadPhase::Waiting, format!("{lead}{plan}. Next: {}.", clock_time(next)), None), None)
+        }
+        None => (verdict(LoadPhase::Waiting, "Rainy day: today's heating is over.".into(), None), None),
+    }
+}
+
+/// An element the family switched on by hand heats on: by day until the
+/// thermostat cuts out (a sunny day's run ends at sunset, a rainy day's at the
+/// backstop hour), at night for one half hour. A grid cut with the battery
+/// below the day floor takes it off sooner.
+fn hold_verdict(holds: &[Hold], running: Option<&Running>, soc: Option<f64>, grid_on: bool, now: NaiveDateTime, ends: Option<(NaiveDateTime, &str)>, config: &AutomationConfig) -> Option<Verdict> {
+    let running = running?;
+    let on = geyser_elements(running.watts, config)?;
+    let is_on = |button: Button| match button {
+        Button::W800 => on.0,
+        Button::W1200 => on.1,
+        _ => false,
+    };
+    let held: Vec<&Hold> = holds.iter().filter(|hold| is_on(hold.button)).collect();
+    if held.is_empty() {
+        return None;
+    }
+    let cut = !grid_on && soc.is_some_and(|soc| soc < config.day_low_soc);
+    let over = ends.filter(|(end, _)| now >= *end);
+    let off: Vec<Button> = held
+        .iter()
+        .filter(|hold| if hold.day { cut || over.is_some() } else { hold.done() || cut })
+        .map(|hold| hold.button)
+        .collect();
+    let verdict = |phase: LoadPhase, note: String, watts: Option<f64>| Some(Verdict { phase, note, watts, slot: None });
+    if off.is_empty() {
+        if held.iter().all(|hold| hold.day) {
+            return verdict(LoadPhase::Running, "On by hand until the water is hot.".into(), None);
+        }
+        let left = held.iter().map(|hold| (HOLD_HEAT_MINUTES * 60) as f64 - hold.heated_s).fold(f64::MAX, f64::min).max(0.0);
+        return verdict(LoadPhase::Running, format!("You switched it on · off at {}.", clock_time(now + Duration::seconds(left as i64))), None);
+    }
+    let remaining = (on.0 && !off.contains(&Button::W800), on.1 && !off.contains(&Button::W1200));
+    let level: f64 = [(remaining.0, config.geyser_low_watts), (remaining.1, config.geyser_high_watts)].iter().filter(|(on, _)| *on).map(|(_, watts)| watts).sum();
+    let note = if cut {
+        format!("The grid is off and the battery is down to {:.0}%: switching what you switched on off to save the battery.", soc.unwrap_or_default())
+    } else if let Some((_, why)) = over {
+        format!("{why}: switching what you switched on off.")
+    } else {
+        format!("{HOLD_HEAT_MINUTES} min of heating done: switching what you switched on off.")
+    };
+    verdict(LoadPhase::Stop, note, (level > 0.0).then_some(level))
 }
 
 struct NightRule<'a> {
@@ -2245,21 +2723,68 @@ fn night_rule(rule: &NightRule, config: &AutomationConfig) -> Option<Verdict> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum GridShare {
+    Unknown,
+    Sun,
+    Grid { pv: f64, load: f64, share: f64 },
+}
+
+fn grid_share(pv_w: Option<f64>, load_w: Option<f64>, battery_w: Option<f64>, no_battery: bool) -> GridShare {
+    let (Some(pv), Some(load)) = (pv_w, load_w) else {
+        return GridShare::Unknown;
+    };
+    let discharge = match battery_w {
+        Some(watts) => (-watts).max(0.0),
+        None if no_battery => 0.0,
+        None => return GridShare::Unknown,
+    };
+    let share = load - pv - discharge;
+    if share > GRID_SHARE_MARGIN_W { GridShare::Grid { pv, load, share } } else { GridShare::Sun }
+}
+
+fn join_loads(names: Vec<String>) -> String {
+    let mut unique: Vec<String> = Vec::new();
+    for name in names {
+        if !unique.contains(&name) {
+            unique.push(name);
+        }
+    }
+    match unique.as_slice() {
+        [] => "the loads on now".to_string(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+fn grid_note(pv: f64, load: f64, share: f64) -> String {
+    let how = if share > load / 2.0 { "Mostly" } else { "Partly" };
+    format!(
+        "{how} on the grid: the panels give {pv:.0} W and the house uses {load:.0} W, so about {:.0} W comes from the grid.",
+        (share / 10.0).round() * 10.0
+    )
+}
+
 /// With the battery full and not draining, the sun is carrying everything
 /// that is on, so nothing running is told to come off or go down, and a
-/// load that is due doesn't need the grid.
-fn sun_carries(verdict: Verdict, running_w: Option<f64>, carried: bool) -> Verdict {
+/// load that is due doesn't need the grid. When the grid feeds part of the
+/// house the load stays as it is, with a note saying so.
+fn sun_carries(verdict: Verdict, running_w: Option<f64>, carried: bool, grid: GridShare) -> Verdict {
     if !carried {
         return verdict;
     }
     match (verdict.phase, running_w) {
         (LoadPhase::Stop, Some(watts)) => Verdict {
             phase: LoadPhase::Running,
-            note: "The battery is full and not draining: the sun is carrying it.".into(),
+            note: match grid {
+                GridShare::Sun => "The battery is full and not draining: the sun is carrying it.".into(),
+                GridShare::Grid { pv, load, share } => grid_note(pv, load, share),
+                GridShare::Unknown => "The battery is full and not draining: leaving it on.".into(),
+            },
             watts: Some(watts),
             slot: verdict.slot,
         },
-        (LoadPhase::Ready, None) if verdict.slot.as_ref().is_some_and(|slot| slot.topped_up) => Verdict {
+        (LoadPhase::Ready, None) if grid == GridShare::Sun && verdict.slot.as_ref().is_some_and(|slot| slot.topped_up) => Verdict {
             note: "The battery is full, so the sun has more to give than the panels show: switch it on now.".into(),
             ..verdict
         },
@@ -2275,7 +2800,7 @@ fn sun_covers(verdict: Verdict, running_w: Option<f64>, full_at: Option<NaiveDat
     match (verdict.phase, running_w, full_at) {
         (LoadPhase::Stop, Some(watts), Some(full_at)) if verdict.watts.is_none() => Verdict {
             phase: LoadPhase::Running,
-            note: format!("On the sun: the battery is still charging and fills by about {}.", clock_time(full_at)),
+            note: format!("The battery is still charging and fills by about {}.", clock_time(full_at)),
             watts: Some(watts),
             slot: verdict.slot,
         },
@@ -2328,7 +2853,7 @@ fn sun_for_geyser(verdict: Verdict, sun: &SunNow, running: Option<&Running>, con
             match up {
                 Some(level) => Verdict {
                     phase: LoadPhase::Running,
-                    note: format!("The battery is full and not draining: geyser up to {}.", level_text(level, config)),
+                    note: format!("The battery is full and not draining, and the spare sun covers it: geyser up to {}.", level_text(level, config)),
                     watts: Some(level),
                     slot: None,
                 },
@@ -2337,7 +2862,7 @@ fn sun_for_geyser(verdict: Verdict, sun: &SunNow, running: Option<&Running>, con
         }
         Some(running) if verdict.phase == LoadPhase::Stop && !sun.draining && running.watts <= sun.spare + GEYSER_SUN_DRAIN_W => Verdict {
             phase: LoadPhase::Running,
-            note: format!("The sun carries it at {} and the battery isn't draining.", level_text(running.watts, config)),
+            note: format!("The spare sun covers it at {} and the battery isn't draining.", level_text(running.watts, config)),
             watts: Some(running.watts),
             slot: None,
         },
@@ -2499,11 +3024,49 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         memory.geyser_heated_at = None;
     }
     let mut result = LoadsStep::default();
+    memory.geyser.in_day = input.daytime && now < input.sunset;
 
     let elapsed_h = memory.last_at.map_or(0.0, |at| (now - at).num_seconds().clamp(0, MAX_GAP_MINUTES * 60) as f64 / 3600.0);
     memory.last_at = Some(now);
     if let Some(running) = memory.detector.running(LoadKind::Geyser) {
         memory.geyser_delivered_wh += running.watts * elapsed_h;
+        let seconds = elapsed_h * 3600.0;
+        let mut finished = false;
+        for hold in &mut memory.holds {
+            let before = hold.done();
+            hold.heated_s += seconds;
+            finished |= !before && hold.done() && !hold.day;
+        }
+        if finished {
+            replace_bursts(&mut memory.geyser.bursts, now);
+        }
+        if let Some(slot) = memory.geyser.burst_run.and_then(|index| memory.geyser.bursts.get_mut(index)) {
+            slot.heated_s += seconds;
+        }
+    }
+    let holds_wanted = config.geyser_enabled && config.geyser_planned_on(today);
+    let drawing_w = memory.detector.running(LoadKind::Geyser).map(|running| running.watts);
+    memory.holds.retain(|hold| {
+        let age = now - hold.since;
+        holds_wanted
+            && match drawing_w {
+                Some(watts) => {
+                    age < Duration::minutes(HOLD_CHECK_MINUTES)
+                        || geyser_elements(watts, config).is_none_or(|on| if hold.button == Button::W800 { on.0 } else { on.1 })
+                }
+                None => hold.heated_s <= 0.0 && age < Duration::minutes(HOLD_START_MINUTES),
+            }
+    });
+    let heard_now = input.geyser_heard_at.filter(|heard| {
+        let own = memory.geyser.last_sent_at.is_some_and(|sent| (*heard - sent).num_seconds().abs() <= 30);
+        let seen = memory.elements.at.is_some_and(|seen| *heard <= seen + Duration::seconds(HEARD_SAME_PRESS_SECONDS));
+        !own && !seen
+    });
+    if let (Some(heard), Some(button)) = (heard_now, input.geyser_heard_button.filter(|button| matches!(button, Button::W800 | Button::W1200))) {
+        if holds_wanted {
+            memory.holds.retain(|hold| hold.button != button);
+            memory.holds.push(Hold { button, since: heard, heated_s: 0.0, day: memory.geyser.in_day });
+        }
     }
     let ev_was = memory.ev.soc.clone();
     let expected = memory.expected(now);
@@ -2514,12 +3077,25 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
     });
     let maybe_selected = memory.detector.running(LoadKind::Geyser).is_none()
         && (memory.elements.unsure || memory.elements.selected.is_some_and(|(low, high)| low || high));
+    let belief_settled = esp32
+        && memory.geyser.in_day
+        && !memory.geyser.unknown
+        && !memory.elements.unsure
+        && memory.detector.running(LoadKind::Geyser).is_some()
+        && memory.geyser.pending.is_none()
+        && memory.geyser.check.as_ref().is_none_or(|check| check.state != CheckState::Checking);
+    let press_window = |at: Option<NaiveDateTime>| !belief_settled && pressed_lately(at);
+    let family_remote_lately = pressed_lately(if belief_settled {
+        input.geyser_heard_at.filter(|heard| memory.geyser.last_sent_at.is_none_or(|sent| (*heard - sent).num_seconds().abs() > OWN_ECHO_SECONDS))
+    } else {
+        input.geyser_heard_at
+    });
     let geyser_free = !off_known
         && (!esp32
         || maybe_selected
         || memory.geyser.pending.is_some()
-        || pressed_lately(memory.geyser.last_sent_at)
-        || pressed_lately(input.geyser_heard_at)
+        || press_window(memory.geyser.last_sent_at)
+        || family_remote_lately
         || input.edits.iter().any(|edit| edit.load == LoadKind::Geyser && edit.state == EditState::On)
         || memory.pinned_on(LoadKind::Geyser, now, input.load_w));
     let options: Vec<(LoadKind, Vec<f64>)> = load_options(config)
@@ -2531,6 +3107,9 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         })
         .collect();
     let mut infos: Vec<Notice> = Vec::new();
+    if let Some(fired) = &input.auto_off {
+        memory.auto_off_fired(fired, now, &mut infos);
+    }
 
     match input.answer {
         Some(LoadsAnswer::HotplateDone) => end_hotplate(memory),
@@ -2546,14 +3125,24 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         None => {}
     }
     for edit in input.edits {
+        if let (LoadKind::Hotplate, EditState::On, Some(load)) = (edit.load, edit.state, input.load_w) {
+            let picked = edit.watts.filter(|watts| *watts > 0.0).unwrap_or(config.hotplate_watts);
+            infos.extend(memory.hotplate_pick_evidence(picked, load, now));
+        }
         memory.apply_edit(edit, now, input.load_w, config);
         match (edit.load, edit.state) {
             (LoadKind::Geyser, EditState::On) => {
+                memory.geyser.unknown = false;
+                memory.geyser.judge = None;
                 if let Some(selected) = edit.watts.and_then(|watts| geyser_elements(watts, config)) {
                     memory.elements.set(selected, now, format!("you said it's on at {:.0} W", edit.watts.unwrap_or_default()));
                 }
             }
-            (LoadKind::Geyser, EditState::Off) => memory.elements.set((false, false), now, "you said it's off".into()),
+            (LoadKind::Geyser, EditState::Off) => {
+                memory.geyser.unknown = false;
+                memory.geyser.judge = None;
+                memory.elements.set((false, false), now, "you said it's off".into());
+            }
             _ => {}
         }
     }
@@ -2596,12 +3185,22 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
             other_watts.iter().any(|watts| (delta + watts).abs() <= tolerance(*watts))
         }
     };
-    let (changes, held) = match input.load_w {
+    let press_owns = input.load_w.filter(|_| fresh_reading).is_some_and(|load| press_explains(memory, load, config));
+    let detector_before = press_owns.then(|| memory.detector.clone());
+    let (mut changes, mut held) = match input.load_w {
         Some(load) => memory
             .detector
             .observe_holding(now, load, &options, &expected, |delta| !known_step(delta) && (holding || (may_ask && delta > 0.0))),
         None => (Vec::new(), None),
     };
+    if let (Some(mut before), Some(load)) = (detector_before, input.load_w) {
+        if held.is_some() || changes.iter().any(|change| change.kind() != LoadKind::Geyser) {
+            before.last = Some((now, load));
+            memory.detector = before;
+            changes.clear();
+            held = None;
+        }
+    }
     if let Some(held) = held.filter(|_| !holding) {
         tracing::info!("loads: unasked step of {:.0} W at {} — asking about the hotplate", held.delta, clock_time(now));
         memory.hotplate.asking = Some(HotplateAsk {
@@ -2621,7 +3220,58 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
     let (geyser_asked_off, ev_asked_off) = (asked_off(memory, LoadKind::Geyser), asked_off(memory, LoadKind::Ev));
     for change in &changes {
         tracing::info!("loads: {change:?} at {}", clock_time(now));
+        if let (Change::Stopped(LoadKind::Geyser, _) | Change::Lost(LoadKind::Geyser), Some(after)) = (change, memory.auto_off_settling(now)) {
+            if memory.elements.selected != Some(after) {
+                let unsure = memory.elements.unsure;
+                memory.elements.set(after, now, "the ESP32's safety timer switched it off".into());
+                memory.elements.unsure = unsure;
+            }
+            continue;
+        }
+        let evening_run = {
+            let evening = &memory.geyser.topups.evening;
+            input.topups.evening && evening.since.is_some() && !evening.done && !evening.yielded && now < topups::at(today, topups::EVENING_UNTIL)
+        };
         match change {
+            Change::Stopped(LoadKind::Geyser, _) | Change::Lost(LoadKind::Geyser) if !geyser_asked_off && memory.geyser.pending.is_none() && evening_run => {
+                if input.grid_on == Some(false) || !input.remote_ready {
+                    memory.geyser.topups.evening.cut = true;
+                    infos.push(Notice::info(
+                        GEYSER_TITLE,
+                        format!(
+                            "The geyser lost power at {} with the grid or smart load. The evening top-up carries on when power is back and at least {} minutes remain.",
+                            clock_time(now),
+                            topups::EVENING_RESUME_MINUTES
+                        ),
+                    ));
+                } else {
+                    memory.geyser.topups.evening.done = true;
+                    memory.geyser.night_done = Some(night_of(now) + Duration::days(1));
+                    memory.last_hot_at = Some(now);
+                    memory.geyser.idle_elements = idle_selected(&memory.elements, config);
+                    infos.push(Notice::info(
+                        GEYSER_TITLE,
+                        format!("Evening top-up done: the thermostat cut the geyser out at {}. Switching its elements off so it doesn't heat again before the day.", clock_time(now)),
+                    ));
+                }
+            }
+            Change::Stopped(LoadKind::Geyser, _) | Change::Lost(LoadKind::Geyser)
+                if !geyser_asked_off
+                    && memory.geyser.pending.is_none()
+                    && input.daytime
+                    && memory.geyser.topups.sun.since.is_some()
+                    && !memory.geyser.topups.sun.ended =>
+            {
+                let sun = &mut memory.geyser.topups.sun;
+                sun.ended = true;
+                sun.since = None;
+                sun.weak_since = None;
+                memory.geyser.idle_elements = idle_selected(&memory.elements, config);
+                infos.push(Notice::info(
+                    GEYSER_TITLE,
+                    format!("Late top-up done: the thermostat cut the geyser out at {}, so the water goes into the night at its top temperature. Switching its elements off.", clock_time(now)),
+                ));
+            }
             Change::Stopped(LoadKind::Geyser, _) | Change::Lost(LoadKind::Geyser)
                 if !geyser_asked_off
                     && memory.geyser.pending.is_none()
@@ -2642,12 +3292,41 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
                 memory.geyser.idle_elements = selected.or_else(|| geyser_elements(config.geyser_low_watts.min(config.geyser_high_watts), config));
                 infos.push(Notice::info(GEYSER_TITLE, format!("Hot: the thermostat cut the geyser out at {}. Switching its elements off so it doesn't heat again before the day.", clock_time(now))));
             }
+            Change::Stopped(LoadKind::Geyser, watts)
+                if !geyser_asked_off
+                    && memory.geyser.pending.is_none()
+                    && memory.geyser.burst_day
+                    && (memory.geyser.burst_run.is_some() || !memory.holds.is_empty())
+                    && memory.hot_plausible(now, config) =>
+            {
+                if let Some(slot) = memory.geyser.burst_run.and_then(|index| memory.geyser.bursts.get_mut(index)) {
+                    slot.closed = true;
+                }
+                memory.geyser.burst_run = None;
+                memory.holds.clear();
+                memory.last_hot_at = Some(now);
+                memory.geyser.idle_elements = geyser_elements(*watts, config);
+                infos.push(Notice::info(
+                    GEYSER_TITLE,
+                    format!(
+                        "The geyser went off at {} ({:.1} kWh today): taken as its thermostat, so the water is hot. The next rainy-day run tops it up. If you switched it off, tap Change on the geyser.",
+                        clock_time(now),
+                        memory.geyser_delivered_wh / 1000.0
+                    ),
+                ));
+            }
             Change::Stopped(LoadKind::Geyser, watts) if !geyser_asked_off && memory.geyser.pending.is_none() => {
                 let enough = memory.hot_plausible(now, config);
                 if memory.geyser_heated_at.is_none() && input.daytime && !enough {
+                    memory.elements.set((false, false), now, format!("the geyser stopped at {} with no press from the app, and it can't be told from its thermostat", clock_time(now)));
+                    memory.elements.unsure = true;
                     infos.push(Notice::info(
                         GEYSER_TITLE,
-                        format!("The geyser went off at {}, but {}: taken as switched off by hand.", clock_time(now), memory.not_hot_yet(now, config)),
+                        format!(
+                            "The geyser went off at {}, but {}: taken as switched off by hand. The app isn't sure it wasn't the thermostat, so it checks again before acting on it.",
+                            clock_time(now),
+                            memory.not_hot_yet(now, config)
+                        ),
                     ));
                 } else if memory.geyser_heated_at.is_none() && input.daytime {
                     memory.geyser_heated_at = Some(now);
@@ -2694,6 +3373,8 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         }
     }
 
+    judge_press(memory, now, input.load_w.filter(|_| fresh_reading), config, &mut infos);
+
     let charging = memory.detector.running(LoadKind::Ev).is_some();
     if let Some(seen) = memory.update_ev_soc(input.ev_reading.as_ref(), charging, now, config) {
         memory.ev_charge_seen(seen, now, input.load_w, config);
@@ -2709,8 +3390,11 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
     let others_w: f64 = memory.others.iter().map(|other| other.watts).sum();
     let flexible_w = flexible_w + others_w;
     let hotplate_since = memory.hotplate.running.as_ref().map(|r| (r.since, r.base_w)).or(memory.hotplate.asking.as_ref().map(|a| (a.at, a.base_w)));
+    if memory.hotplate.running.is_none() || input.load_w.zip(memory.hotplate.pick).is_some_and(|(load, (_, at_load))| (load - at_load).abs() >= MIN_STEP_W) {
+        memory.hotplate.pick = None;
+    }
     let hotplate_w = match (input.load_w, hotplate_since) {
-        (Some(load), Some((_, base))) => Some((load - base - flexible_w).max(0.0)),
+        (Some(load), Some((_, base))) => Some(memory.hotplate.pick.map_or_else(|| (load - base - flexible_w).max(0.0), |(picked, _)| picked)),
         _ => None,
     };
     track_hotplate_off(memory, hotplate_w, now);
@@ -2727,6 +3411,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
     let held_back = battery_full || charge_capped || nearly_full_idle;
     let battery_w = input.battery_w.or(input.pv_w.zip(input.load_w).map(|(pv, load)| pv - load));
     let carried = held_back && input.daytime && now < input.sunset && battery_w.is_none_or(|watts| watts >= -GEYSER_SUN_DRAIN_W);
+    let grid = grid_share(input.pv_w, input.load_w, input.battery_w, input.no_battery);
     let forecast_pv = |at: NaiveDateTime| {
         if let Some(watts) = solar::curve_at(input.pv_curve, at + Duration::minutes(STEP_MINUTES) / 2) {
             return Some(watts);
@@ -2851,7 +3536,38 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         && memory.geyser_heated_at.is_none();
     let low_level = config.geyser_low_watts.min(config.geyser_high_watts);
     let sun_up = sun_avg_w.is_some_and(|watts| watts >= low_level);
-    let start_why = if !due_today {
+    let burst_run = memory.geyser.burst_run;
+    let backstop = at_hour(today, config.night_start_hour);
+    for (index, slot) in memory.geyser.bursts.iter_mut().enumerate() {
+        let missed = now >= burst_start(today, index) + Duration::minutes(BURST_WINDOW_MINUTES) && burst_run != Some(index) && slot.heated_s <= 0.0;
+        let merged = burst_run.is_some_and(|run| run < index) && now >= burst_start(today, index);
+        if missed || merged || (now >= backstop && burst_run != Some(index)) {
+            slot.closed = true;
+        }
+    }
+    if let Some(slot) = memory.geyser.burst_run.and_then(|index| memory.geyser.bursts.get_mut(index)).filter(|_| now >= backstop) {
+        slot.closed = true;
+    }
+    if !memory.holds.is_empty() {
+        memory.geyser.burst_run = None;
+    }
+    for (index, slot) in memory.geyser.bursts.iter_mut().enumerate() {
+        if !memory.holds.is_empty() && now >= burst_start(today, index) {
+            slot.closed = true;
+        }
+    }
+    if memory.geyser.burst_run.is_some() {
+        let stopped = geyser_running.is_none() && memory.geyser.pending.is_none();
+        if stopped || (sun_up && due_today && !geyser_skipped) {
+            memory.geyser.burst_run = None;
+        }
+    }
+    let burst_owned_run = memory.geyser.burst_run.is_some() && geyser_running.is_some();
+    let rainy_plan = due_today && !geyser_skipped && !input.no_battery && !memory.geyser.on_now && !sun_up;
+    if rainy_plan {
+        memory.geyser.burst_day = true;
+    }
+    let start_why = if !due_today || burst_owned_run {
         None
     } else if geyser_running.is_some() && !input.no_battery {
         Some(StartWhy::Running)
@@ -2863,8 +3579,6 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         None
     } else if sun_up {
         Some(StartWhy::SunUp)
-    } else if now.hour() >= CLOUDY_START_HOUR {
-        Some(StartWhy::Noon)
     } else {
         None
     };
@@ -2875,10 +3589,10 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         StartWhy::SunUp => "The sun is up: the geyser runs now, the battery lends only what the sun can refill and the grid covers the rest.".to_string(),
         StartWhy::OnNow if input.no_battery => "You said On now: the geyser runs now and the grid covers what the sun doesn't.".to_string(),
         StartWhy::OnNow => "You said On now: the geyser runs now, the battery lends only what the sun can refill and the grid covers the rest.".to_string(),
-        StartWhy::Noon => format!("No answer by {CLOUDY_START_HOUR} PM: the geyser runs now, the battery lends only what the sun can refill and the grid covers the rest."),
         StartWhy::Running => "The geyser is on: the battery lends only what the sun can refill and the grid covers the rest.".to_string(),
     });
     let cloudy_waiting = due_today
+        && input.no_battery
         && !geyser_skipped
         && start_why.is_none()
         && !(input.no_battery && (sun_up || geyser_running.is_some()));
@@ -3028,7 +3742,8 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
 
     let remote = config.geyser_enabled && config.geyser_auto_control && input.remote_ready;
     let auto = remote && memory.geyser.failed_on != Some(today);
-    let watching = watch_geyser(&mut memory.geyser, geyser_running.as_ref(), input, sunset);
+    let run_owned = !memory.holds.is_empty() || memory.geyser.burst_run.is_some() || memory.geyser.topups.sun.since.is_some();
+    let watching = watch_geyser(&mut memory.geyser, geyser_running.as_ref(), input, sunset, run_owned);
     let reheat_from = geyser_until - Duration::hours(GEYSER_REHEAT_HOURS_BEFORE_END);
     let reheat_open = auto
         && geyser_season
@@ -3046,7 +3761,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         memory.geyser.night_done = Some(night_morning);
     }
     let evening = (!input.daytime || now >= sunset) && now.hour() >= 12;
-    if evening && config.geyser_enabled && geyser_season && !geyser_done && !geyser_skipped && memory.geyser_heated_at.is_none() && memory.geyser.night_for != Some(night_morning) {
+    if evening && config.geyser_enabled && geyser_season && !geyser_done && !geyser_skipped && !memory.geyser.burst_day && memory.geyser_heated_at.is_none() && memory.geyser.night_for != Some(night_morning) {
         memory.geyser.night_for = Some(night_morning);
     }
     let night_low_w = config.geyser_low_watts.min(config.geyser_high_watts).max(1.0);
@@ -3105,7 +3820,12 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
             }
             _ => "Marked done for today.".into(),
         };
-        Verdict { phase: LoadPhase::Done, note, watts: None, slot: None }
+        let late = if input.topups.sun && auto && !geyser_skipped {
+            topups::sun_hint(&memory.geyser.topups.sun, now, topups::sun_end(sunset)).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        Verdict { phase: LoadPhase::Done, note: format!("{note}{late}"), watts: None, slot: None }
     } else {
         let slot = slot_for(LoadKind::Geyser);
         let (phase, watts) = judge(slot.as_ref(), geyser_running.as_ref(), now);
@@ -3215,6 +3935,8 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         _ => geyser_verdict,
     };
     let after_sunset = !input.daytime || now >= sunset;
+    let night_run = memory.geyser.night_hold;
+    let night_run_due = night_run.is_some_and(|until| now >= until);
     let draining_w = input
         .battery_w
         .map(|watts| -watts)
@@ -3245,9 +3967,15 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
             watts: None,
             slot: geyser_verdict.slot,
         },
-        (Some(_), _) if memory.geyser.night_hold && after_sunset => Verdict {
+        (Some(_), _) if night_run_due => Verdict {
+            phase: LoadPhase::Stop,
+            note: "The 30 minutes you asked for are up: switching the geyser off.".into(),
+            watts: None,
+            slot: None,
+        },
+        _ if night_run.is_some_and(|until| now < until) => Verdict {
             phase: LoadPhase::Running,
-            note: "On by hand for the night: it stops by itself when the water is hot, or switch it off.".into(),
+            note: format!("On by hand until {}.", night_run.map_or_else(String::new, clock_time)),
             watts: None,
             slot: None,
         },
@@ -3308,15 +4036,146 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         }
         None if cloudy_waiting => Verdict {
             phase: if memory.geyser.cloudy_asked_at.is_some() { LoadPhase::Ask } else { LoadPhase::Waiting },
-            note: cloudy_note(sun_avg_w, memory.geyser.cloudy_asked_at, input.no_battery, config),
+            note: cloudy_note(sun_avg_w, memory.geyser.cloudy_asked_at, config),
             watts: None,
             slot: None,
         },
         _ => geyser_verdict,
     };
-    let geyser_room = geyser_room(input, &geyser_running, &water_running, &ev_running, hotplate_maybe_on, config);
+    let late_burst = memory.geyser.burst_day
+        && (!input.daytime || now >= sunset)
+        && !sun_up
+        && config.geyser_enabled
+        && geyser_season
+        && !geyser_skipped
+        && !geyser_done
+        && memory.geyser_heated_at.is_none()
+        && !input.no_battery
+        && !memory.geyser.on_now
+        && memory.geyser.night_hold.is_none()
+        && open_burst(&memory.geyser.bursts, now, backstop).is_some();
+    let burst_goes_on = rainy_plan || late_burst || (burst_owned_run && geyser_season && !geyser_skipped && !geyser_done && memory.geyser_heated_at.is_none() && !input.no_battery);
+    let next_burst_at = next_burst(&memory.geyser.bursts, now).filter(|_| rainy_plan);
+    let hold_ends = if memory.geyser.burst_day {
+        (backstop, "It's the hour the house moves to the battery")
+    } else {
+        (sunset, "The sun has set")
+    };
+    let hold_call = hold_verdict(&memory.holds, geyser_running.as_ref(), input.soc, grid_ok, now, Some(hold_ends), config);
+    let burst_call = if hold_call.is_some() {
+        None
+    } else if burst_owned_run && !burst_goes_on {
+        let note = "Rainy-day heating is cancelled for today: switching the geyser off.".to_string();
+        Some((Verdict { phase: LoadPhase::Stop, note, watts: None, slot: None }, None))
+    } else if burst_goes_on && (burst_owned_run || geyser_running.is_none()) {
+        let rule = Rainy { slots: &memory.geyser.bursts, run: memory.geyser.burst_run.filter(|_| burst_owned_run), now, grid_on: grid_ok, sun_w: sun_avg_w, end: backstop };
+        Some(rainy_verdict(&rule, config))
+    } else {
+        None
+    };
+    let burst_start_index = burst_call.as_ref().and_then(|(_, index)| *index);
+    let owned = hold_call.is_some() || burst_call.is_some();
+    let geyser_verdict = match (hold_call, burst_call) {
+        (Some(verdict), _) | (None, Some((verdict, _))) => verdict,
+        _ => geyser_verdict,
+    };
+    let stepped_down_lately = memory.geyser.stepped_down_at.is_some_and(|at| now - at < Duration::minutes(GEYSER_UP_AFTER_DOWN_MINUTES));
+    let sun_topup_call = if owned {
+        None
+    } else {
+        let sun_facts = topups::SunFacts {
+            spare: spare_now,
+            full: held_back,
+            explained: unknown_w <= GEYSER_UNKNOWN_LOAD_W,
+            draining: input.battery_w.is_some_and(|watts| watts < -GEYSER_SUN_DRAIN_W),
+            busy: hotplate_maybe_on || stepped_down_lately,
+        };
+        let call = topups::SunCall {
+            now,
+            end: topups::sun_end(sunset),
+            running: geyser_running.as_ref(),
+            pending: memory.geyser.pending.is_some(),
+            enabled: input.topups.sun && auto && geyser_season && daytime,
+            skipped: geyser_skipped,
+            hot,
+            reheat_open,
+            sun: sun_facts,
+            config,
+        };
+        topups::sun_topup(&mut memory.geyser.topups.sun, &call)
+    };
+    let esp32_ready = config.enabled && config.geyser_enabled && config.geyser_auto_control && !config.geyser_esp32_host.is_empty() && !config.dry_run;
+    let evening_enabled = input.topups.evening
+        && input.automatic
+        && esp32_ready
+        && geyser_season
+        && memory.geyser.failed_on != Some(today)
+        && !input.no_battery
+        && !geyser_skipped
+        && memory.geyser.night_hold.is_none()
+        && !owned;
+    let evening_was_done = memory.geyser.topups.evening.done;
+    let evening_call = {
+        let call = topups::EveningCall {
+            now,
+            enabled: evening_enabled,
+            running: geyser_running.as_ref(),
+            grid_on: input.grid_on,
+            solar_mode: input.solar_mode,
+            battery_w: input.battery_w,
+            mode_hold: input.topups.mode_hold,
+            mode_settling: input.topups.mode_settling,
+            level_sure: !memory.geyser.unknown
+                && !memory.elements.unsure
+                && memory.geyser.resolve.is_none_or(|(night, stage)| night != night_of(now) || stage != 1)
+                && memory.elements.selected.is_none_or(|(low, high)| !low && !high),
+            remote_ready: input.remote_ready,
+            config,
+        };
+        topups::evening_run(&mut memory.geyser.topups.evening, &call)
+    };
+    if memory.geyser.topups.evening.done && !evening_was_done {
+        memory.geyser.night_done = Some(night_of(now) + Duration::days(1));
+        memory.last_hot_at = Some(now);
+        memory.geyser.idle_elements = idle_selected(&memory.elements, config);
+        infos.push(Notice::info(
+            GEYSER_TITLE,
+            format!("Evening top-up done: the geyser stayed off after power came back, so its thermostat says the water is hot. Switching its elements off at {}.", clock_time(now)),
+        ));
+    }
+    memory.geyser.evening_stop = evening_call.as_ref().is_some_and(|call| call.stop_now);
+    let sun_ready = sun_topup_call.as_ref().is_some_and(|verdict| verdict.phase == LoadPhase::Ready);
+    let evening_ready = evening_call.as_ref().is_some_and(|call| call.verdict.phase == LoadPhase::Ready);
+    let (geyser_verdict, topup_owned) = match (evening_call, sun_topup_call) {
+        (Some(call), _) => {
+            let active = matches!(call.verdict.phase, LoadPhase::Ready | LoadPhase::Running | LoadPhase::Stop);
+            (call.verdict, active)
+        }
+        (None, Some(verdict)) => (verdict, true),
+        (None, None) => (geyser_verdict, false),
+    };
+    let owned = owned || topup_owned;
+    let unknown_level = memory.geyser.unknown && memory.geyser.in_day;
+    let assumed_running = if unknown_level {
+        geyser_levels(config)
+            .into_iter()
+            .find(|level| input.load_w.is_none_or(|load| *level <= load + JUDGE_MOVED_W))
+            .map(|watts| Running { watts, since: now })
+    } else {
+        geyser_running.clone()
+    };
+    let geyser_room = geyser_room(input, &assumed_running, &water_running, &ev_running, hotplate_maybe_on, config);
     memory.geyser.room_w = geyser_room;
-    memory.geyser.urgent = auto && geyser_running.as_ref().is_some_and(|running| running.watts > geyser_room + 1.0);
+    memory.geyser.urgent = auto && !unknown_level && geyser_running.as_ref().is_some_and(|running| running.watts > geyser_room + 1.0);
+    if unknown_level {
+        let over = input.load_w.is_some_and(|load| load > config.inverter_max_w * INVERTER_BUDGET);
+        if over && !memory.geyser.unknown_alerted {
+            memory.geyser.unknown_alerted = true;
+            infos.push(Notice::alert(GEYSER_TITLE, UNKNOWN_OVERLOAD_NOTE.into()));
+        } else if !over {
+            memory.geyser.unknown_alerted = false;
+        }
+    }
     let geyser_verdict = match &geyser_running {
         Some(running) if memory.geyser.urgent => keep_inverter_safe(running, geyser_room, hotplate_maybe_on, config),
         Some(running) if geyser_verdict.phase == LoadPhase::Running && geyser_verdict.watts.is_some_and(|watts| watts > geyser_room + 1.0) => {
@@ -3358,13 +4217,13 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         infos.push(Notice::info(GEYSER_TITLE, format!("{} Use gas or heat it later from the grid at 800 W if you need it.", geyser_verdict.note)));
     }
     let repeat = if daytime { day_repeat } else { night_repeat };
-    let geyser_verdict = sun_carries(geyser_verdict, geyser_running.as_ref().map(|r| r.watts), carried);
+    let geyser_verdict = if owned { geyser_verdict } else { sun_carries(geyser_verdict, geyser_running.as_ref().map(|r| r.watts), carried, grid) };
     let geyser_verdict = match &geyser_running {
-        _ if geyser_season || !config.geyser_enabled => geyser_verdict,
+        _ if geyser_season || !config.geyser_enabled || night_run_due => geyser_verdict,
         Some(r) => Verdict { phase: LoadPhase::Running, note: format!("On by hand at about {:.0} W; outside winter the app leaves it to you.", r.watts), watts: Some(r.watts), slot: None },
         None => Verdict { phase: LoadPhase::Off, note: OFF_SEASON_NOTE.into(), watts: None, slot: None },
     };
-    notices.track(LoadKind::Geyser, GEYSER_TITLE, geyser_verdict.phase, &geyser_verdict.note, auto, repeat);
+    notices.track(LoadKind::Geyser, GEYSER_TITLE, geyser_verdict.phase, &geyser_verdict.note, auto || owned, repeat);
 
     let ev_verdict = if !config.ev_enabled {
         Verdict { phase: LoadPhase::Off, note: "Scooter planning is off.".into(), watts: None, slot: None }
@@ -3421,7 +4280,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
     let ev_verdict = if ev_rule_skips { ev_verdict } else { ai_note(LoadKind::Ev, ev_verdict) };
     let ev_repeat = if daytime { Duration::minutes(i64::from(config.ev_remind_minutes)) } else { night_repeat };
     let ev_quiet = matches!(ev_rule, Some(EvToday::NotNeeded(_)));
-    let ev_verdict = sun_carries(ev_verdict, ev_running.as_ref().map(|r| r.watts), carried);
+    let ev_verdict = sun_carries(ev_verdict, ev_running.as_ref().map(|r| r.watts), carried, grid);
     let ev_verdict = sun_covers(ev_verdict, ev_running.as_ref().map(|r| r.watts), sun_fills_at, input.daytime && !soc_ready);
     notices.track(LoadKind::Ev, EV_TITLE, ev_verdict.phase, &ev_verdict.note, ev_quiet, ev_repeat);
 
@@ -3497,7 +4356,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
     }
     let hotplate_verdict = ai_note(LoadKind::Hotplate, hotplate_verdict);
     let quiet = hotplate_verdict.phase != LoadPhase::Stop;
-    let hotplate_verdict = sun_carries(hotplate_verdict, hotplate_w, carried);
+    let hotplate_verdict = sun_carries(hotplate_verdict, hotplate_w, carried, grid);
     notices.track(LoadKind::Hotplate, HOTPLATE_TITLE, hotplate_verdict.phase, &hotplate_verdict.note, quiet, repeat);
 
     let water_slot = slot_for(LoadKind::Water);
@@ -3518,7 +4377,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         };
         Verdict { phase, note, watts, slot: water_slot.clone() }
     };
-    let water_verdict = sun_carries(ai_note(LoadKind::Water, water_verdict), water_running.as_ref().map(|r| r.watts), carried);
+    let water_verdict = sun_carries(ai_note(LoadKind::Water, water_verdict), water_running.as_ref().map(|r| r.watts), carried, grid);
     let water_verdict = sun_covers(water_verdict, water_running.as_ref().map(|r| r.watts), sun_fills_at, input.daytime && !soc_ready);
     if ai_live {
         notices.track(LoadKind::Water, crate::automation::water::TITLE, water_verdict.phase, &water_verdict.note, false, repeat);
@@ -3532,7 +4391,12 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
     result.notify = out;
 
     let left_on = memory.elements.selected.filter(|&(low, high)| (low || high) && !memory.elements.unsure);
-    let idle_tonight = after_sunset && geyser_season && geyser_running.is_none() && memory.geyser.pending.is_none() && !memory.geyser.night_hold;
+    let idle_tonight = after_sunset
+        && geyser_season
+        && geyser_running.is_none()
+        && memory.geyser.pending.is_none()
+        && memory.geyser.night_hold.is_none()
+        && !topups::evening_valid(&memory.geyser.topups.evening, now, evening_enabled);
     if let Some(selected) = left_on.filter(|_| idle_tonight) {
         let tonight = night_of(now);
         let due = |done: Option<NaiveDate>| done != Some(tonight);
@@ -3561,6 +4425,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         memory.geyser.pending.map(|_| Control::VerifyOnly)
     };
     if input.load_w != memory.geyser.last_load_w {
+        memory.geyser.prev_load_w = memory.geyser.last_load_w;
         memory.geyser.last_load_w = input.load_w;
         memory.geyser.reading_at = Some(now);
         memory.geyser.readings_seen += 1;
@@ -3572,14 +4437,37 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         }
     } else if let Some(request) = input.geyser_request {
         result.geyser_command = match request {
-            GeyserRequest::Switch(intent) => manual_geyser(memory, intent, geyser_running.as_ref(), !after_sunset, config, &mut result.notify),
-            GeyserRequest::Toggle(button) => toggle_element(memory, button, geyser_running.as_ref(), !after_sunset, config, &mut result.notify),
+            GeyserRequest::Switch(intent) => manual_geyser(memory, intent, geyser_running.as_ref(), !after_sunset, now, config, &mut result.notify),
+            GeyserRequest::Toggle(button) => toggle_element(memory, button, geyser_running.as_ref(), !after_sunset, now, config, &mut result.notify),
         };
-    } else if let Some(control) = control.filter(|_| geyser_season || (input.press_on_load && memory.geyser.pending.is_some())) {
+    } else if let Some(control) = control.filter(|_| input.automatic && (geyser_season || night_run_due || (input.press_on_load && memory.geyser.pending.is_some()))) {
+        memory.geyser.owned_verdict = owned;
         result.geyser_command = geyser_command(memory, &geyser_verdict, geyser_running.as_ref(), control, now, config, &mut result.notify);
+        if let (Some(index), Some(command)) = (burst_start_index, result.geyser_command.as_ref()) {
+            if matches!(command.intent, GeyserIntent::On(_)) && geyser_running.is_none() {
+                memory.geyser.burst_run = Some(index);
+            }
+        }
         match result.geyser_command.as_ref().map(|command| command.intent) {
             Some(GeyserIntent::On(_)) if reheat_open && geyser_running.is_none() => memory.geyser.reheat_since = Some(now),
             Some(GeyserIntent::Off) => memory.geyser.reheat_since = None,
+            _ => {}
+        }
+        match result.geyser_command.as_ref().map(|command| command.intent) {
+            Some(GeyserIntent::On(_)) if geyser_running.is_none() && sun_ready => {
+                memory.geyser.topups.sun.since = Some(now);
+                memory.geyser.topups.sun.weak_since = None;
+            }
+            Some(GeyserIntent::On(_)) if geyser_running.is_none() && evening_ready => {
+                let evening = &mut memory.geyser.topups.evening;
+                evening.since = Some(now);
+                evening.back_since = None;
+                memory.geyser.night_off_at = None;
+                memory.geyser.night_warned_at = None;
+            }
+            Some(GeyserIntent::Off) => {
+                memory.geyser.topups.sun.since = None;
+            }
             _ => {}
         }
         if hotplate_maybe_on && geyser_running.is_none() && result.geyser_command.as_ref().is_some_and(|command| matches!(command.intent, GeyserIntent::On(_))) {
@@ -3593,13 +4481,41 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
         }
     }
 
+    let resolve_due = after_sunset && geyser_season && remote && input.automatic && settled_after_start && result.geyser_command.is_none() && input.geyser_request.is_none();
+    if resolve_due {
+        let tonight = night_of(now);
+        let stage = memory.geyser.resolve.filter(|(night, _)| *night == tonight).map_or(0, |(_, stage)| stage);
+        let idle = geyser_running.is_none()
+            && memory.geyser.pending.is_none()
+            && memory.geyser.night_hold.is_none()
+            && memory.geyser.check.as_ref().is_none_or(|check| check.state != CheckState::Checking);
+        let unsure_now = memory.geyser.unknown || memory.elements.unsure;
+        if idle && stage < 2 && (unsure_now || stage == 1) {
+            if !input.topups.night_probe {
+                memory.geyser.resolve = Some((tonight, topups::RESOLVE_ALERTED));
+                result.notify.push(Notice::alert(GEYSER_TITLE, UNSURE_NIGHT_NOTE.into()));
+            } else if memory.geyser.last_sent_at.is_none_or(|at| now - at >= Duration::minutes(GEYSER_COMMAND_GAP_MINUTES)) {
+                let button = if stage == 0 { Button::W800 } else { Button::W1200 };
+                memory.geyser.resolve = Some((tonight, stage + 1));
+                memory.geyser.resolving = true;
+                result.notify.push(Notice::info(
+                    GEYSER_TITLE,
+                    format!("The app isn't sure which of the geyser's elements are on. Pressing {} once to read the battery and undoing it if that switched an element on.", names(&[button])),
+                ));
+                result.geyser_command = Some(GeyserCommand { intent: GeyserIntent::Off, buttons: vec![button] });
+            }
+        } else if idle && stage == 2 {
+            memory.geyser.unknown = false;
+        }
+    }
+
     let check_at = today.and_time(chrono::NaiveTime::MIN) + Duration::minutes(i64::from(config.ev_check_minute));
     let checked_at = memory.ev.last_live.map(|(_, at)| at).filter(|at| *at >= check_at);
     let checked = input.ev_checked_on == Some(today) || checked_at.is_some();
     if memory.ev.check.day != Some(today) {
         memory.ev.check = EvCheck { day: Some(today), ..EvCheck::default() };
     }
-    if config.ev_enabled && !input.ev_reader_busy {
+    if config.ev_enabled && !input.ev_reader_busy && input.automatic {
         let since = |at: Option<NaiveDateTime>, minutes: i64| at.is_none_or(|at| now - at >= Duration::minutes(minutes));
         let live_due = charging && config.ev_power_cycle_reads && since(memory.ev.last_live_request, EV_LIVE_READ_MINUTES);
         let check_due = config.ev_daily_check
@@ -3633,7 +4549,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
     if drain_started || memory.geyser.watch.as_ref().is_some_and(|watch| watch.ended_at == Some(now) && !watch.announced) {
         memory.ai.next_at = Some(now);
     }
-    if input.ai_available && daytime && config.any_load_planned() && memory.ai.due(now, input.load_w, &ai_state) {
+    if input.automatic && input.ai_available && daytime && config.any_load_planned() && memory.ai.due(now, input.load_w, &ai_state) {
         let app_plan = plan(&sun, &needs_for(ev_charge, ev_need, ev_required, geyser_level));
         let required_kinds: Vec<LoadKind> = [(LoadKind::Geyser, geyser_required.is_some()), (LoadKind::Ev, ev_required)]
             .into_iter()
@@ -3699,7 +4615,19 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
     } else {
         IDLE_TICK_MINUTES
     };
-    result.next_at = Some(now + Duration::minutes(tick));
+    let mut next_at = next_burst_at.map_or(now + Duration::minutes(tick), |at| (now + Duration::minutes(tick)).min(at));
+    let (evening_from, evening_until) = topups::evening_window(today);
+    if input.topups.evening && geyser_season {
+        if now >= evening_from && now < evening_until && (evening_enabled || memory.geyser.topups.evening.since.is_some()) {
+            next_at = next_at.min(now + Duration::minutes(1));
+        } else if now < evening_from {
+            next_at = next_at.min(evening_from);
+        }
+    }
+    if input.topups.sun && geyser_season && now < topups::at(today, topups::SUN_FROM) {
+        next_at = next_at.min(topups::at(today, topups::SUN_FROM));
+    }
+    result.next_at = Some(next_at);
 
     memory.grid_now = planned.as_ref().filter(|p| daytime && p.grid_now).map(|p| {
         let names: Vec<String> = p
@@ -3708,8 +4636,11 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
             .filter(|slot| slot.start <= now + Duration::minutes(1) && slot.end > now)
             .map(|slot| format!("the {}", ai::load_name(slot.kind)))
             .collect();
-        if names.is_empty() { "the loads on now".to_string() } else { names.join(" and ") }
+        join_loads(names)
     });
+    if memory.grid_now.is_none() && daytime && !input.no_battery && geyser_running.is_some() && (memory.geyser.burst_run.is_some() || (memory.geyser.burst_day && !memory.holds.is_empty())) {
+        memory.grid_now = Some("the geyser".to_string());
+    }
     let own_press = |at: NaiveDateTime| memory.geyser.last_sent_at.is_some_and(|sent| (at - sent).num_seconds().abs() <= 30);
     let new_press = |at: NaiveDateTime| memory.elements.at.is_none_or(|seen| at > seen + Duration::seconds(HEARD_SAME_PRESS_SECONDS));
     if let Some(heard) = input.geyser_heard_at.filter(|at| !own_press(*at) && new_press(*at)) {
@@ -3732,7 +4663,16 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
             }
         }
     }
-    if let Some((running, selected)) = geyser_running.as_ref().and_then(|r| geyser_elements(r.watts, config).map(|selected| (r, selected))) {
+    let press_open = memory
+        .geyser
+        .check
+        .as_ref()
+        .is_some_and(|check| check.state == CheckState::Checking && memory.geyser.reading_at.is_none_or(|read| read < check.sent_at + Duration::seconds(GEYSER_SETTLE_SECONDS)));
+    if let Some((running, selected)) = geyser_running
+        .as_ref()
+        .and_then(|r| geyser_elements(r.watts, config).map(|selected| (r, selected)))
+        .filter(|_| !memory.geyser.unknown && !press_open && memory.elements.at != Some(now))
+    {
         if memory.elements.selected != Some(selected) || memory.elements.unsure {
             memory.elements.set(selected, now, format!("the load shows it drawing about {:.0} W", running.watts));
         }
@@ -3752,6 +4692,7 @@ pub fn step(memory: &mut LoadsMemory, input: &LoadsInput) -> LoadsStep {
             watch_until: watching,
             elements: geyser_elements_status(&memory.elements, geyser_running.is_some()),
             asking_since: memory.geyser.cloudy_asked_at.filter(|_| cloudy_waiting),
+            rainy_plan,
         },
         ev: EvStatus {
             row: row_from(&ev_verdict, ev_running.as_ref(), memory.rows.get(&LoadKind::Ev)),
@@ -3974,6 +4915,11 @@ fn elements_off(now_on: (bool, bool)) -> Option<Vec<Button>> {
 
 /// The evening a night started on, so a night that runs past midnight is
 /// still one night.
+fn idle_selected(elements: &ElementsBelief, config: &AutomationConfig) -> Option<(bool, bool)> {
+    let selected = elements.selected.filter(|&(low, high)| low || high);
+    selected.or_else(|| geyser_elements(config.geyser_low_watts.min(config.geyser_high_watts), config))
+}
+
 fn night_of(now: NaiveDateTime) -> NaiveDate {
     if now.hour() < 12 {
         now.date().pred_opt().unwrap_or(now.date())
@@ -3993,18 +4939,19 @@ fn level_matches(running: &Running, watts: f64, config: &AutomationConfig) -> bo
 /// A geyser run is watched for its first minutes; at the end the readings are
 /// summed up and the AI is asked again with them. Returns when the watch ends
 /// while it is still on.
-fn watch_geyser(control: &mut GeyserControl, running: Option<&Running>, input: &LoadsInput, sunset: NaiveDateTime) -> Option<NaiveDateTime> {
+fn watch_geyser(control: &mut GeyserControl, running: Option<&Running>, input: &LoadsInput, sunset: NaiveDateTime, owned: bool) -> Option<NaiveDateTime> {
     let now = input.now;
     let Some(running) = running else {
         control.watch = None;
-        if control.pending.is_none() {
-            control.night_hold = false;
+        let settling = control.last_sent_at.is_some_and(|sent| now - sent < Duration::minutes(GEYSER_FREE_MINUTES));
+        if control.pending.is_none() && control.night_hold.is_some_and(|until| now >= until || !settling) {
+            control.night_hold = None;
         }
         return None;
     };
     let until = running.since + Duration::minutes(GEYSER_WATCH_MINUTES);
     if control.watch.as_ref().is_none_or(|watch| watch.since != running.since) {
-        control.watch = (input.daytime && now < sunset && now < until).then_some(GeyserWatch {
+        control.watch = (input.daytime && now < sunset && now < until && !owned).then_some(GeyserWatch {
             since: running.since,
             watts: running.watts,
             started_at: running.since,
@@ -4076,6 +5023,46 @@ fn watch_decision(
     ))
 }
 
+fn start_night_run(control: &mut GeyserControl, now: NaiveDateTime) {
+    control.night_hold = control.night_hold.filter(|until| now < *until).or(Some(now + Duration::minutes(HOLD_HEAT_MINUTES)));
+    control.night_off_at = None;
+    control.night_warned_at = None;
+}
+
+fn end_night_run(control: &mut GeyserControl, now: NaiveDateTime, off: bool) {
+    let was_run = control.night_hold.take().is_some();
+    let (from, until) = topups::evening_window(now.date());
+    let evening = &mut control.topups.evening;
+    if off && (was_run || evening.since.is_some()) && now >= from && now < until {
+        evening.done = true;
+    }
+}
+
+/// Where an unsettled press is heading: its intent, when it went out, and the
+/// elements that will be on once it lands.
+fn heading(memory: &LoadsMemory, config: &AutomationConfig) -> Option<(GeyserIntent, NaiveDateTime, (bool, bool))> {
+    let (intent, sent_at, _) = memory.geyser.pending.filter(|_| !(memory.geyser.unknown && memory.geyser.in_day))?;
+    let unchanged = match (memory.geyser.sent_running, memory.detector.running(LoadKind::Geyser).map(|running| running.watts)) {
+        (None, None) => true,
+        (Some(before), Some(now)) => (now - before).abs() <= tolerance(before),
+        _ => false,
+    };
+    let open = unchanged && memory.geyser.check.as_ref().is_some_and(|check| check.sent_at == sent_at && check.state == CheckState::Checking);
+    let elements = match intent {
+        GeyserIntent::Off => (false, false),
+        GeyserIntent::On(target) => geyser_elements(target, config)?,
+    };
+    open.then_some((intent, sent_at, elements))
+}
+
+fn already_switching(sent_at: NaiveDateTime, on: bool, notify: &mut Vec<Notice>) {
+    let what = if on { "on" } else { "off" };
+    notify.push(Notice::info(
+        GEYSER_TITLE,
+        format!("Already switching it {what} (pressed at {}). Waiting for the next inverter reading.", clock_time(sent_at)),
+    ));
+}
+
 /// The family pressing On or Off in the app: worked out from the load the
 /// same way, then checked like any other press.
 fn manual_geyser(
@@ -4083,15 +5070,24 @@ fn manual_geyser(
     request: GeyserIntent,
     running: Option<&Running>,
     daytime: bool,
+    now: NaiveDateTime,
     config: &AutomationConfig,
     notify: &mut Vec<Notice>,
 ) -> Option<GeyserCommand> {
-    let control = &mut memory.geyser;
-    if matches!(request, GeyserIntent::On(_)) && !daytime {
-        notify.push(Notice::info(GEYSER_TITLE, NIGHT_REFUSAL.into()));
-        return None;
+    let ahead = heading(memory, config);
+    if let Some((intent, sent_at, _)) = ahead {
+        let same = match (request, intent) {
+            (GeyserIntent::Off, GeyserIntent::Off) => true,
+            (GeyserIntent::On(wanted), GeyserIntent::On(sent)) => geyser_elements(wanted, config) == geyser_elements(sent, config),
+            _ => false,
+        };
+        if same {
+            already_switching(sent_at, request != GeyserIntent::Off, notify);
+            return None;
+        }
     }
-    if matches!(request, GeyserIntent::On(_)) && running.is_none() && control.unknown_w > GEYSER_UNKNOWN_LOAD_W {
+    let control = &mut memory.geyser;
+    if ahead.is_none() && matches!(request, GeyserIntent::On(_)) && running.is_none() && control.unknown_w > GEYSER_UNKNOWN_LOAD_W {
         notify.push(Notice::info(
             GEYSER_TITLE,
             format!(
@@ -4119,28 +5115,59 @@ fn manual_geyser(
     control.pending = None;
     control.failed_on = None;
     control.idle_off = false;
-    let buttons = match (request, running) {
-        (GeyserIntent::On(target), None) => geyser_toggles((false, false), target, config),
-        (GeyserIntent::On(target), Some(r)) => geyser_elements(r.watts, config).and_then(|on| geyser_toggles(on, target, config)),
-        (GeyserIntent::Off, Some(r)) => geyser_elements(r.watts, config).and_then(elements_off),
-        (GeyserIntent::Off, None) => None,
+    let buttons = match (request, ahead, running) {
+        (GeyserIntent::On(target), Some((_, _, on)), _) => geyser_toggles(on, target, config),
+        (GeyserIntent::Off, Some((_, _, on)), _) => elements_off(on),
+        (GeyserIntent::On(target), None, None) => geyser_toggles((false, false), target, config),
+        (GeyserIntent::On(target), None, Some(r)) => geyser_elements(r.watts, config).and_then(|on| geyser_toggles(on, target, config)),
+        (GeyserIntent::Off, None, Some(r)) => geyser_elements(r.watts, config).and_then(elements_off),
+        (GeyserIntent::Off, None, None) => None,
     };
+    control.press_from = ahead.map(|(_, _, on)| element_watts(on, config));
     let Some(buttons) = buttons else {
         let message = match (request, running) {
             (GeyserIntent::On(target), Some(r)) if level_matches(r, target, config) => format!("The geyser is already on at {target:.0} W."),
             (_, Some(r)) => format!("The geyser draws {:.0} W, which isn't a level the app knows. Set it on the panel.", r.watts),
-            _ => "The geyser isn't drawing anything, so its elements are already off. Nothing pressed.".to_string(),
+            _ => "The geyser is already off: it isn't drawing anything, so nothing was pressed.".to_string(),
         };
         notify.push(Notice::info(GEYSER_TITLE, message));
         return None;
     };
-    control.night_hold = matches!(request, GeyserIntent::On(_)) && !daytime;
+    let night_on = matches!(request, GeyserIntent::On(_)) && !daytime;
+    if night_on {
+        start_night_run(control, now);
+    } else {
+        end_night_run(control, now, request == GeyserIntent::Off);
+    }
+    control.quick = true;
+    if request == GeyserIntent::Off || night_on {
+        if request == GeyserIntent::Off {
+            memory.holds.clear();
+        }
+        if let Some(slot) = control.burst_run.take().and_then(|index| control.bursts.get_mut(index)) {
+            slot.closed = true;
+        }
+    }
+    let added = match request {
+        GeyserIntent::On(_) if night_on => Vec::new(),
+        GeyserIntent::On(target) => geyser_elements(target, config)
+            .map(|wanted| buttons.iter().copied().filter(|button| if *button == Button::W800 { wanted.0 } else { wanted.1 }).collect())
+            .unwrap_or_default(),
+        GeyserIntent::Off => Vec::new(),
+    };
+    control.manual = Some(ManualPress { pressed: buttons.clone(), added });
+    if control.unknown && control.in_day {
+        control.blind_press = true;
+        notify.push(Notice::info(GEYSER_TITLE, format!("Pressed {}; checking whether it went on or off.", names(&buttons))));
+        return Some(GeyserCommand { intent: request, buttons });
+    }
+    let until = control.night_hold.map_or_else(String::new, clock_time);
     let after = match request {
         GeyserIntent::On(_) if daytime => format!(" Then it watches the sun and battery for {GEYSER_WATCH_MINUTES} minutes and decides."),
-        GeyserIntent::On(watts) if watts > config.geyser_low_watts.min(config.geyser_high_watts) + 1.0 => {
-            " It stays on tonight until the water is hot or you switch it off; above 800 W it can trip the oven boost.".to_string()
-        }
-        GeyserIntent::On(_) => " It stays on tonight until the water is hot or you switch it off.".to_string(),
+        GeyserIntent::On(watts) if watts > config.geyser_low_watts.min(config.geyser_high_watts) + 1.0 => format!(
+            " It switches itself off at {until}, or when the water is hot; switch it off sooner any time. Above 800 W it can trip the oven boost."
+        ),
+        GeyserIntent::On(_) => format!(" It switches itself off at {until}, or when the water is hot; switch it off sooner any time."),
         GeyserIntent::Off => String::new(),
     };
     let what = match request {
@@ -4159,6 +5186,7 @@ fn toggle_element(
     button: Button,
     running: Option<&Running>,
     daytime: bool,
+    now: NaiveDateTime,
     config: &AutomationConfig,
     notify: &mut Vec<Notice>,
 ) -> Option<GeyserCommand> {
@@ -4167,29 +5195,59 @@ fn toggle_element(
         Button::W1200 => (false, true),
         _ => return None,
     };
-    let now_on = running
-        .and_then(|r| geyser_elements(r.watts, config))
-        .or(memory.elements.selected)
-        .unwrap_or((false, false));
+    let believed_on = match running {
+        Some(r) => geyser_elements(r.watts, config).or(memory.elements.selected).unwrap_or((false, false)),
+        None if daytime => (false, false),
+        None => memory.elements.selected.unwrap_or((false, false)),
+    };
+    let ahead = heading(memory, config);
+    if let Some((_, sent_at, head)) = ahead {
+        if (believed_on.0 ^ flip.0, believed_on.1 ^ flip.1) == head {
+            already_switching(sent_at, head.0 | head.1, notify);
+            return None;
+        }
+    }
+    let now_on = ahead.map_or(believed_on, |(_, _, head)| head);
     let after = (now_on.0 ^ flip.0, now_on.1 ^ flip.1);
     let level: f64 = [(after.0, config.geyser_low_watts), (after.1, config.geyser_high_watts)].iter().filter(|(on, _)| *on).map(|(_, watts)| watts).sum();
     let intent = if level > 0.0 { GeyserIntent::On(level) } else { GeyserIntent::Off };
     let control = &mut memory.geyser;
     let adding = (flip.0 && after.0) || (flip.1 && after.1);
-    if adding && !daytime {
-        notify.push(Notice::info(GEYSER_TITLE, NIGHT_REFUSAL.into()));
-        return None;
-    }
-    if adding && level > control.room_w + 1.0 {
+    let blind = control.unknown && control.in_day;
+    if adding && !blind && level > control.room_w + 1.0 {
         notify.push(Notice::info(GEYSER_TITLE, format!("Nothing pressed: {level:.0} W would overload the inverter with what else is on.")));
         return None;
     }
     control.pending = None;
     control.failed_on = None;
-    control.idle_off = intent == GeyserIntent::Off && running.is_none();
+    control.press_from = ahead.map(|(_, _, head)| element_watts(head, config));
+    control.idle_off = intent == GeyserIntent::Off && running.is_none() && ahead.is_none();
     control.card_press = true;
+    control.quick = true;
+    let night_on = adding && !daytime;
+    if night_on {
+        start_night_run(control, now);
+        if let Some(slot) = control.burst_run.take().and_then(|index| control.bursts.get_mut(index)) {
+            slot.closed = true;
+        }
+    } else if intent == GeyserIntent::Off || adding {
+        end_night_run(control, now, intent == GeyserIntent::Off);
+    }
+    if !adding && !blind {
+        memory.holds.retain(|hold| hold.button != button);
+    }
+    control.manual = Some(ManualPress { pressed: vec![button], added: if adding && !blind && !night_on { vec![button] } else { Vec::new() } });
+    if blind {
+        control.blind_press = true;
+        notify.push(Notice::info(GEYSER_TITLE, format!("Pressed {}; checking whether it went on or off.", button.label())));
+        return Some(GeyserCommand { intent, buttons: vec![button] });
+    }
     let what = if adding { "on" } else { "off" };
-    notify.push(Notice::info(GEYSER_TITLE, format!("You pressed {}: switching that element {what}.", button.label())));
+    let after = match control.night_hold.filter(|_| night_on) {
+        Some(until) => format!(" It switches itself off at {}, or when the water is hot; switch it off sooner any time.", clock_time(until)),
+        None => String::new(),
+    };
+    notify.push(Notice::info(GEYSER_TITLE, format!("You pressed {}: switching that element {what}.{after}", button.label())));
     Some(GeyserCommand { intent, buttons: vec![button] })
 }
 
@@ -4328,6 +5386,199 @@ fn name_load(
     learned.push(appliance);
 }
 
+fn element_watts(state: (bool, bool), config: &AutomationConfig) -> f64 {
+    (if state.0 { config.geyser_low_watts } else { 0.0 }) + (if state.1 { config.geyser_high_watts } else { 0.0 })
+}
+
+fn press_labels(pressed: (bool, bool)) -> String {
+    let buttons: Vec<Button> = [(pressed.0, Button::W800), (pressed.1, Button::W1200)].into_iter().filter_map(|(on, button)| on.then_some(button)).collect();
+    names(&buttons)
+}
+
+fn believed_elements(judge: &PressJudge, config: &AutomationConfig) -> (bool, bool) {
+    judge.believed_w.and_then(|watts| geyser_elements(watts, config)).unwrap_or((false, false))
+}
+
+fn step_fits(change: f64, expected: f64) -> bool {
+    (change - expected).abs() <= tolerance(expected)
+        || (change.signum() == expected.signum() && change.abs() >= expected.abs() * ELEMENT_DRAW_SHARE && change.abs() <= expected.abs() * 1.2)
+}
+
+fn press_candidates(judge: &PressJudge, config: &AutomationConfig) -> Vec<PressCandidate> {
+    let believed = believed_elements(judge, config);
+    let options = |pressed: bool, believed: bool| if pressed { vec![false, true] } else { vec![believed] };
+    let slack = |watts: f64| (watts * 0.15).max(150.0);
+    let mut candidates = Vec::new();
+    for low in options(judge.pressed.0, believed.0) {
+        for high in options(judge.pressed.1, believed.1) {
+            let prior = (low, high);
+            let after = (low ^ judge.pressed.0, high ^ judge.pressed.1);
+            let (was_w, now_w) = (element_watts(prior, config), element_watts(after, config));
+            if judge.before_w + slack(was_w) < was_w || judge.readings.iter().any(|load| load + slack(now_w) < now_w) {
+                continue;
+            }
+            let expected = now_w - was_w;
+            let mut candidate = PressCandidate { prior, after, expected, matches: 0, first_match: None };
+            for load in &judge.readings {
+                let change = load - judge.before_w;
+                if step_fits(change, expected) {
+                    candidate.matches += 1;
+                    candidate.first_match.get_or_insert(change);
+                }
+            }
+            candidates.push(candidate);
+        }
+    }
+    candidates
+}
+
+/// The one state the readings settle on. A belief the load could still hold is overturned only when the load was calm before the press and every reading since fits the other state.
+fn judge_outcome(judge: &PressJudge, config: &AutomationConfig) -> Option<PressCandidate> {
+    if judge.readings.is_empty() {
+        return None;
+    }
+    let candidates = press_candidates(judge, config);
+    let best = candidates.iter().filter(|candidate| candidate.matches > 0).max_by_key(|candidate| candidate.matches)?;
+    if candidates.iter().any(|other| other.prior != best.prior && other.matches >= best.matches) {
+        return None;
+    }
+    let believed = believed_elements(judge, config);
+    let belief_stands = !judge.blind && candidates.iter().any(|candidate| candidate.prior == believed);
+    if belief_stands && best.prior != believed && !(judge.calm && best.matches == judge.readings.len() && best.matches >= JUDGE_NEED_MATCHES) {
+        return None;
+    }
+    let need = if judge.readings.len() == 1 { 1 } else { JUDGE_NEED_MATCHES };
+    (best.matches >= need).then_some(*best)
+}
+
+fn press_explains(memory: &LoadsMemory, load: f64, config: &AutomationConfig) -> bool {
+    let Some(judge) = memory.geyser.judge.as_ref().filter(|judge| !judge.late) else { return false };
+    let open = memory.geyser.check.as_ref().is_some_and(|check| check.sent_at == judge.sent_at && check.state == CheckState::Checking);
+    open && press_candidates(&PressJudge { readings: vec![load], ..judge.clone() }, config).iter().any(|candidate| candidate.matches > 0)
+}
+
+fn judge_holds(control: &GeyserControl, running: Option<&Running>, sent_at: NaiveDateTime) -> bool {
+    control
+        .judge
+        .as_ref()
+        .is_some_and(|judge| !judge.late && judge.sent_at == sent_at && judge.moved && running.map(|r| r.watts) == judge.believed_w)
+}
+
+fn abandon_press(memory: &mut LoadsMemory, now: NaiveDateTime, what: &str) {
+    let sent_at = memory.geyser.check.as_ref().map(|check| check.sent_at);
+    memory.geyser.pending = None;
+    if memory.geyser.check.as_ref().is_some_and(|check| check.state == CheckState::Checking) {
+        memory.geyser.checked(now, CheckState::NotConfirmed, "The load never showed clearly what the press did.".into());
+    }
+    if let Some(judge) = memory.geyser.judge.as_mut().filter(|judge| Some(judge.sent_at) == sent_at) {
+        judge.late = true;
+    }
+    memory.geyser.unknown = true;
+    memory.elements.unsure = true;
+    memory.elements.at = Some(now);
+    memory.elements.why = format!("{what} and the load never showed clearly what it did");
+}
+
+fn settle_press(memory: &mut LoadsMemory, judge: &PressJudge, best: PressCandidate, now: NaiveDateTime, config: &AutomationConfig, infos: &mut Vec<Notice>) {
+    let watts = element_watts(best.after, config);
+    let change = best.first_match.unwrap_or(best.expected);
+    let believed = believed_elements(judge, config);
+    if watts > 0.0 {
+        let since = memory.detector.running(LoadKind::Geyser).map_or(now, |running| running.since);
+        memory.detector.running.insert(LoadKind::Geyser, Running { watts, since });
+    } else {
+        memory.detector.running.remove(&LoadKind::Geyser);
+    }
+    let pressed = press_labels(judge.pressed);
+    memory.elements.set(best.after, now, format!("the load changed by {change:+.0} W after pressing {pressed}"));
+    memory.geyser.unknown = false;
+    memory.geyser.unknown_alerted = false;
+    let wanted = match judge.intent {
+        GeyserIntent::On(target) => geyser_elements(target, config),
+        GeyserIntent::Off => Some((false, false)),
+    };
+    let landed = !judge.blind && wanted == Some(best.after);
+    let corrected = !judge.blind && best.prior != believed;
+    let state = if watts > 0.0 { format!("on at {watts:.0} W") } else { "off".to_string() };
+    tracing::info!("loads: the load changed by {change:+.0} W after pressing {pressed}: the geyser is {state}");
+    if judge.blind {
+        let word = if change > 0.0 { "rose" } else { "fell" };
+        memory.geyser.checked(now, CheckState::Confirmed, format!("The load {word} {:.0} W after the press: the geyser is {state}.", change.abs()));
+        infos.push(Notice::info(GEYSER_TITLE, format!("The load {word} {:.0} W after pressing {pressed}: the geyser is {state}.", change.abs())));
+    } else if landed {
+        if memory.geyser.pending.is_some_and(|(_, at, _)| at == judge.sent_at) {
+            memory.geyser.pending = None;
+        }
+        let note = if watts > 0.0 { format!("The load shows it drawing {watts:.0} W.") } else { "Nothing is drawing on the load: its elements are off.".to_string() };
+        let note = if corrected { format!("{note} The app had it wrong before the press; the load's change ({change:+.0} W) corrected that.") } else { note };
+        memory.geyser.checked(now, CheckState::Confirmed, note);
+        let message = match judge.intent {
+            GeyserIntent::On(target) => format!("Confirmed: the geyser is on at {target:.0} W (drawing {watts:.0} W)."),
+            GeyserIntent::Off => "Confirmed: the geyser's elements are off.".to_string(),
+        };
+        let message = if corrected { format!("{message} The app had it wrong before the press; it is corrected.") } else { message };
+        infos.push(Notice::info(GEYSER_TITLE, message));
+    } else {
+        infos.push(Notice::info(
+            GEYSER_TITLE,
+            format!("The load changed by {change:+.0} W after pressing {pressed}: the geyser is {state}, not what was asked. The app works from that now."),
+        ));
+    }
+}
+
+fn judge_press(memory: &mut LoadsMemory, now: NaiveDateTime, fresh: Option<f64>, config: &AutomationConfig, infos: &mut Vec<Notice>) {
+    let Some(mut judge) = memory.geyser.judge.take() else {
+        let stuck = memory.geyser.in_day
+            && memory
+                .geyser
+                .check
+                .as_ref()
+                .is_some_and(|check| check.state == CheckState::Checking && now >= check.sent_at + Duration::minutes(JUDGE_DEADLINE_MINUTES));
+        if stuck {
+            let sent_at = memory.geyser.check.as_ref().map_or(now, |check| check.sent_at);
+            abandon_press(memory, now, &format!("a press at {} was never shown on the load", clock_time(sent_at)));
+        }
+        return;
+    };
+    let ours = memory.geyser.check.as_ref().filter(|check| check.sent_at == judge.sent_at).map(|check| check.state);
+    let open = if judge.late { ours.is_some() } else { ours == Some(CheckState::Checking) };
+    if !open {
+        return;
+    }
+    let early = now < judge.sent_at + Duration::seconds(GEYSER_SETTLE_SECONDS);
+    let shows_the_step = |judge: &PressJudge, load: f64| {
+        let probe = PressJudge { readings: vec![load], ..judge.clone() };
+        press_candidates(&probe, config).iter().any(|candidate| candidate.matches > 0)
+    };
+    if let Some(load) = fresh.filter(|load| !early || shows_the_step(&judge, *load)) {
+        judge.readings.push(load);
+        if judge.readings.len() > JUDGE_MAX_READINGS {
+            judge.readings.remove(0);
+        }
+    }
+    judge.moved = judge.readings.iter().any(|load| (load - judge.before_w).abs() > JUDGE_MOVED_W);
+    if let Some(best) = judge_outcome(&judge, config) {
+        settle_press(memory, &judge, best, now, config, infos);
+        return;
+    }
+    if !judge.late && now >= judge.sent_at + Duration::minutes(JUDGE_DEADLINE_MINUTES) {
+        memory.geyser.judge = Some(judge.clone());
+        abandon_press(memory, now, &format!("pressed {} at {}", press_labels(judge.pressed), clock_time(judge.sent_at)));
+        infos.push(Notice::info(
+            GEYSER_TITLE,
+            format!(
+                "The load never showed clearly what pressing {} did (another load was changing too), so the app doesn't know which of the geyser's elements are on. It presses nothing on its own until the load shows it; the buttons on the card still work.",
+                press_labels(judge.pressed)
+            ),
+        ));
+        return;
+    }
+    if judge.late && now >= judge.sent_at + Duration::minutes(JUDGE_LATE_MINUTES) {
+        return;
+    }
+    memory.geyser.judge = Some(judge);
+}
+
 fn geyser_command(
     memory: &mut LoadsMemory,
     verdict: &Verdict,
@@ -4339,17 +5590,25 @@ fn geyser_command(
 ) -> Option<GeyserCommand> {
     let hot_plausible = memory.hot_plausible(now, config);
     let not_hot_yet = memory.not_hot_yet(now, config);
-    let control = &mut memory.geyser;
-    let read_since_press = control
+    let read_since_press = memory
+        .geyser
         .last_sent_at
-        .is_none_or(|sent| control.reading_at.is_some_and(|read| read >= sent + Duration::seconds(GEYSER_SETTLE_SECONDS)));
-    if control.urgent && read_since_press {
-        control.pending = None;
-        control.last_sent_at = None;
+        .is_none_or(|sent| memory.geyser.reading_at.is_some_and(|read| read >= sent + Duration::seconds(GEYSER_SETTLE_SECONDS)));
+    if memory.geyser.evening_stop || (memory.geyser.urgent && read_since_press) {
+        if memory.geyser.pending.is_some() && memory.geyser.in_day {
+            let sent = memory.geyser.last_sent_at.map_or_else(String::new, |at| format!(" at {}", clock_time(at)));
+            abandon_press(memory, now, &format!("the house load came near the inverter's limit with a press{sent} not yet shown"));
+            notify.push(Notice::alert(GEYSER_TITLE, UNKNOWN_OVERLOAD_NOTE.into()));
+            memory.geyser.unknown_alerted = true;
+            return None;
+        }
+        memory.geyser.pending = None;
+        memory.geyser.last_sent_at = None;
     }
+    let control = &mut memory.geyser;
     if let Some((intent, sent_at, attempts)) = control.pending {
         let fresh = control.reading_at.unwrap_or(now) >= sent_at + Duration::seconds(GEYSER_SETTLE_SECONDS);
-        let waited = fresh && now - sent_at >= Duration::minutes(GEYSER_COMMAND_WAIT_MINUTES);
+        let waited = fresh && (control.quick || now - sent_at >= Duration::minutes(GEYSER_COMMAND_WAIT_MINUTES));
         match (intent, running) {
             (GeyserIntent::Off, None) if fresh && control.idle_off && memory.elements.unsure => {
                 control.pending = None;
@@ -4367,7 +5626,7 @@ fn geyser_command(
                 control.pending = None;
                 control.checked(now, CheckState::Confirmed, "Nothing is drawing on the load: its elements are off.".into());
                 notify.push(Notice::info(GEYSER_TITLE, "Confirmed: the geyser's elements are off.".into()));
-                if memory.elements.unsure && !control.idle_off {
+                if !control.idle_off {
                     memory.elements.set((false, false), now, format!("the load stopped after pressing off at {}", clock_time(sent_at)));
                 }
             }
@@ -4376,7 +5635,28 @@ fn geyser_command(
                 control.checked(now, CheckState::Confirmed, format!("The load shows it drawing {:.0} W.", r.watts));
                 notify.push(Notice::info(GEYSER_TITLE, format!("Confirmed: the geyser is on at {target:.0} W (drawing {:.0} W).", r.watts)));
             }
+            (GeyserIntent::Off, Some(r)) if fresh && !control.drawing_before_press && control.manual_sent.is_some() => {
+                control.pending = None;
+                control.idle_off = false;
+                control.checked(now, CheckState::Confirmed, format!("The load rose to {:.0} W after the press: it switched an element on.", r.watts));
+                notify.push(Notice::info(
+                    GEYSER_TITLE,
+                    format!(
+                        "The geyser wasn't drawing before the press and draws {:.0} W after it, so the press switched an element on, not off. The app takes it as on and doesn't press again.",
+                        r.watts
+                    ),
+                ));
+                if let Some(selected) = geyser_elements(r.watts, config) {
+                    memory.elements.set(selected, now, format!("the load rose to {:.0} W after pressing", r.watts));
+                }
+                for button in control.manual_sent.take().map(|manual| manual.pressed).unwrap_or_default() {
+                    memory.holds.retain(|hold| hold.button != button);
+                    memory.holds.push(Hold { button, since: now, heated_s: 0.0, day: memory.geyser.in_day });
+                }
+                return None;
+            }
             _ if !waited => return None,
+            _ if judge_holds(control, running, sent_at) => return None,
             (GeyserIntent::Off, Some(r)) if attempts < 2 => {
                 if let Some(buttons) = geyser_elements(r.watts, config).and_then(elements_off) {
                     control.idle_off = false;
@@ -4392,15 +5672,32 @@ fn geyser_command(
                 control.pending = None;
                 control.checked(now, CheckState::Confirmed, format!("On, drawing {:.0} W; that isn't a level the app knows.", r.watts));
             }
-            (GeyserIntent::On(target), None) if control.reheat_since.is_some() => {
+            (GeyserIntent::On(target), None) if control.reheat_since.is_some() || control.topups.sun.since.is_some() => {
+                let late = control.reheat_since.is_none();
                 control.pending = None;
                 control.reheat_since = None;
-                control.reheated_at = Some(now);
+                if late {
+                    control.topups.sun.since = None;
+                    control.topups.sun.ended = true;
+                } else {
+                    control.reheated_at = Some(now);
+                }
                 control.idle_elements = geyser_elements(target, config);
                 control.checked(now, CheckState::NotConfirmed, "No draw: its thermostat isn't calling for heat, so the water is still hot.".into());
                 notify.push(Notice::info(
                     GEYSER_TITLE,
                     "The geyser didn't draw after the top-up press: its thermostat says the water is still hot. Switching the elements back off so it doesn't heat tonight.".into(),
+                ));
+                return None;
+            }
+            (GeyserIntent::On(target), None) if control.topups.evening.since.is_some() && !control.topups.evening.done && hot_plausible => {
+                control.pending = None;
+                control.topups.evening.done = true;
+                control.idle_elements = geyser_elements(target, config);
+                control.checked(now, CheckState::Confirmed, "No draw: its thermostat isn't calling for heat, so the water is still hot.".into());
+                notify.push(Notice::info(
+                    GEYSER_TITLE,
+                    "Evening top-up done: the geyser didn't draw after the press, so its thermostat says the water is already hot. Switching the elements back off.".into(),
                 ));
                 return None;
             }
@@ -4475,7 +5772,12 @@ fn geyser_command(
             return None;
         }
     }
-    if control_by == Control::VerifyOnly || control.last_sent_at.is_some_and(|at| now - at < Duration::minutes(GEYSER_COMMAND_GAP_MINUTES)) {
+    if control_by == Control::VerifyOnly
+        || (!control.evening_stop && control.last_sent_at.is_some_and(|at| now - at < Duration::minutes(GEYSER_COMMAND_GAP_MINUTES)))
+    {
+        return None;
+    }
+    if control.unknown && control.in_day {
         return None;
     }
     let full = control_by == Control::Full;
@@ -4484,6 +5786,7 @@ fn geyser_command(
         let level = [(selected.0, config.geyser_low_watts), (selected.1, config.geyser_high_watts)].iter().filter(|(on, _)| *on).map(|(_, w)| w).sum();
         control.idle_check = control.last_load_w.map(|load| (load, level));
         control.idle_off = true;
+        control.quiet_press = control.topups.evening.since.is_some();
         notify.push(Notice::info(
             GEYSER_TITLE,
             format!("The thermostat cut the geyser out, so the water is hot: pressing {} so it doesn't heat again on its own.", names(&buttons)),
@@ -4511,15 +5814,17 @@ fn geyser_command(
         }
         _ => return None,
     };
+    let owned = control.owned_verdict;
     if let (GeyserIntent::On(level), Some(r)) = (command.intent, running) {
-        if level < r.watts - 1.0 {
+        if level < r.watts - 1.0 && !owned {
             control.stepped_down_at = Some(now);
         }
     }
-    if matches!((command.intent, running), (GeyserIntent::Off, Some(_))) {
+    if matches!((command.intent, running), (GeyserIntent::Off, Some(_))) && !owned {
         control.stepped_down_at = Some(now);
     }
     control.idle_off = false;
+    control.quick = false;
     let message = match (command.intent, running) {
         (GeyserIntent::On(watts), None) => format!("Switching the geyser on at {watts:.0} W ({}). {}", names(&command.buttons), verdict.note),
         (GeyserIntent::On(watts), Some(r)) if watts > r.watts => format!("Turning the geyser up to {watts:.0} W ({}). {}", names(&command.buttons), verdict.note),
@@ -4574,7 +5879,7 @@ mod tests {
             })
             .collect();
         let today = DayWeather { date: at(0, 0).date(), radiation_kwh_m2: None, sunshine_h: None, rain_prob_pct: None, temp_min_c: Some(24.0), sunrise: None, sunset: None };
-        Forecast { hourly, daily: vec![today] }
+        Forecast { hourly, daily: vec![today], ..Forecast::default() }
     }
 
     fn input<'a>(now: NaiveDateTime, soc: f64, pv: f64, load: f64, forecast: Option<&'a Forecast>, config: &'a AutomationConfig) -> LoadsInput<'a> {
@@ -4621,6 +5926,9 @@ mod tests {
             battery_w: None,
             no_battery: false,
             press_on_load: false,
+            automatic: true,
+            topups: TopUpInput::default(),
+            auto_off: None,
         }
     }
 
@@ -4652,11 +5960,11 @@ mod tests {
         let config = config();
         let sky = sunny(120.0);
         let mut memory = LoadsMemory::default();
-        let first = step(&mut memory, &input(at(10, 30), 55.0, 150.0, 300.0, Some(&sky), &config));
+        let first = step(&mut memory, &LoadsInput { no_battery: true, ..input(at(10, 30), 55.0, 150.0, 300.0, Some(&sky), &config) });
         assert_eq!(first.status.geyser.row.phase, LoadPhase::Ask);
         assert!(first.status.geyser.row.note.as_deref().unwrap().contains("Cloudy: asked you at 10:30"), "{:?}", first.status.geyser.row.note);
         assert_eq!(first.asks.iter().filter(|ask| ask.about == AskAbout::Geyser).count(), 1);
-        let again = step(&mut memory, &input(at(10, 35), 55.0, 150.0, 300.0, Some(&sky), &config));
+        let again = step(&mut memory, &LoadsInput { no_battery: true, ..input(at(10, 35), 55.0, 150.0, 300.0, Some(&sky), &config) });
         assert!(again.notify.is_empty());
         assert!(again.asks.is_empty());
     }
@@ -4804,6 +6112,79 @@ mod tests {
         assert_eq!(level_up.status.hotplate.row.running_w, Some(2800.0));
     }
 
+    fn cooking_on_a_full_battery(pv: f64, load: f64, battery_w: Option<f64>, pv_known: bool) -> (LoadsStep, LoadsMemory) {
+        let config = AutomationConfig { geyser_enabled: false, ..cooking() };
+        let sun = sunny(500.0);
+        let mut memory = LoadsMemory::default();
+        step(&mut memory, &input(at(11, 0), 100.0, 400.0, 300.0, Some(&sun), &config));
+        step(&mut memory, &input(at(11, 2), 100.0, 2500.0, 2500.0, Some(&sun), &config));
+        let mut answer = input(at(11, 4), 100.0, pv, load, Some(&sun), &config);
+        answer.answer = Some(LoadsAnswer::Yes);
+        answer.hotplate_on = Some(at(11, 4).date());
+        answer.battery_w = battery_w;
+        if !pv_known {
+            answer.pv_w = None;
+        }
+        (step(&mut memory, &answer), memory)
+    }
+
+    #[test]
+    fn grid_power_is_not_called_the_sun_carrying_the_hotplate() {
+        let (grid, _) = cooking_on_a_full_battery(905.0, 2176.0, Some(0.0), true);
+        let row = &grid.status.hotplate.row;
+        assert_eq!(row.phase, LoadPhase::Running);
+        assert_eq!(
+            row.note.as_deref(),
+            Some("Mostly on the grid: the panels give 905 W and the house uses 2176 W, so about 1270 W comes from the grid.")
+        );
+        assert!(grid.notify.iter().all(|notice| notice.importance == Importance::Info), "{:?}", grid.notify.iter().map(|n| &n.body).collect::<Vec<_>>());
+
+        let (sun, _) = cooking_on_a_full_battery(2100.0, 2176.0, Some(0.0), true);
+        assert_eq!(sun.status.hotplate.row.phase, LoadPhase::Running);
+        assert!(sun.status.hotplate.row.note.as_deref().unwrap().contains("the sun is carrying it"), "{:?}", sun.status.hotplate.row.note);
+
+        let (partly, _) = cooking_on_a_full_battery(1500.0, 2176.0, Some(0.0), true);
+        assert!(partly.status.hotplate.row.note.as_deref().unwrap().starts_with("Partly on the grid"), "{:?}", partly.status.hotplate.row.note);
+
+        let (draining, _) = cooking_on_a_full_battery(905.0, 2176.0, Some(-1270.0), true);
+        assert!(draining.status.hotplate.row.note.as_deref().unwrap().contains("the sun is carrying it") || draining.status.hotplate.row.phase != LoadPhase::Running);
+
+        let (unknown, _) = cooking_on_a_full_battery(905.0, 2176.0, Some(0.0), false);
+        let note = unknown.status.hotplate.row.note.as_deref().unwrap_or_default();
+        assert!(!note.contains("the sun is carrying it"), "{note}");
+    }
+
+    #[test]
+    fn the_loads_the_grid_tops_up_are_named_once_each() {
+        let names = |list: &[&str]| join_loads(list.iter().map(|name| name.to_string()).collect());
+        assert_eq!(names(&["the geyser", "the geyser"]), "the geyser");
+        assert_eq!(names(&["the geyser", "the scooter", "the geyser"]), "the geyser and the scooter");
+        assert_eq!(names(&["the geyser", "the scooter", "the motor", "the scooter"]), "the geyser, the scooter and the motor");
+        assert_eq!(names(&[]), "the loads on now");
+    }
+
+    #[test]
+    fn the_grid_share_is_the_house_load_the_panels_and_the_battery_leave() {
+        assert_eq!(grid_share(Some(905.0), Some(2176.0), Some(0.0), false), GridShare::Grid { pv: 905.0, load: 2176.0, share: 1271.0 });
+        assert_eq!(grid_share(Some(2100.0), Some(2176.0), Some(0.0), false), GridShare::Sun);
+        assert_eq!(grid_share(Some(905.0), Some(2176.0), Some(-1271.0), false), GridShare::Sun);
+        assert_eq!(grid_share(Some(905.0), Some(2176.0), Some(500.0), false), GridShare::Grid { pv: 905.0, load: 2176.0, share: 1271.0 });
+        assert_eq!(grid_share(None, Some(2176.0), Some(0.0), false), GridShare::Unknown);
+        assert_eq!(grid_share(Some(905.0), None, Some(0.0), false), GridShare::Unknown);
+        assert_eq!(grid_share(Some(905.0), Some(2176.0), None, false), GridShare::Unknown);
+        assert_eq!(grid_share(Some(905.0), Some(2176.0), None, true), GridShare::Grid { pv: 905.0, load: 2176.0, share: 1271.0 });
+    }
+
+    #[test]
+    fn a_due_load_is_not_promised_more_sun_while_the_grid_feeds_the_house() {
+        let slot = Slot { kind: LoadKind::Ev, start: at(11, 0), end: at(12, 0), watts: 1000.0, partial: false, topped_up: true };
+        let ready = || Verdict { phase: LoadPhase::Ready, note: "Plug in the scooter.".into(), watts: Some(1000.0), slot: Some(slot.clone()) };
+        let on_grid = GridShare::Grid { pv: 905.0, load: 2176.0, share: 1271.0 };
+        assert_eq!(sun_carries(ready(), None, true, on_grid).note, "Plug in the scooter.");
+        assert_eq!(sun_carries(ready(), None, true, GridShare::Unknown).note, "Plug in the scooter.");
+        assert!(sun_carries(ready(), None, true, GridShare::Sun).note.contains("switch it on now"));
+    }
+
     #[test]
     fn the_session_ends_once_the_hotplate_has_been_off_a_while() {
         let config = cooking();
@@ -4867,6 +6248,19 @@ mod tests {
         }));
         let chilly = input(at(9, 30), 100.0, 1500.0, 300.0, Some(&cold), &config);
         assert!(geyser_first_reason(&chilly).unwrap().contains("7°C"));
+    }
+
+    #[test]
+    fn with_no_provider_the_loads_never_ask_the_ai_or_read_the_scooter() {
+        let config = config();
+        let sun = sunny(800.0);
+        let mut memory = LoadsMemory::default();
+        let step_off = |memory: &mut LoadsMemory| {
+            step(memory, &LoadsInput { automatic: false, ..ai_step(at(11, 25), 1370.0, &sun, &config) })
+        };
+        let result = step_off(&mut memory);
+        assert!(result.ai_request.is_none() && result.ev_read.is_none() && result.geyser_command.is_none());
+        assert!(step(&mut memory, &ai_step(at(11, 26), 1370.0, &sun, &config)).ai_request.is_some());
     }
 
     #[test]
@@ -5582,7 +6976,7 @@ mod tests {
         let mut click = auto_input(at(11, 0), 300.0, &sun, &config);
         click.geyser_request = Some(GeyserRequest::Toggle(Button::W800));
         let add = step(&mut memory, &click).geyser_command.unwrap();
-        assert_eq!(add, GeyserCommand { intent: GeyserIntent::On(2000.0), buttons: vec![Button::W800] });
+        assert_eq!(add, GeyserCommand { intent: GeyserIntent::On(800.0), buttons: vec![Button::W800] }, "nothing is drawing, so the press is an On");
         memory.geyser_sent(&add, at(11, 0), Sent::Pressed);
         assert!(memory.elements.unsure, "the light waits for the load");
         assert_eq!(memory.elements.selected, Some((false, true)));
@@ -5602,12 +6996,18 @@ mod tests {
         let sun = sunny(800.0);
         let mut click = auto_input(at(11, 0), 300.0, &sun, &config);
         click.geyser_request = Some(GeyserRequest::Toggle(Button::W1200));
-        let off = step(&mut memory, &click).geyser_command.unwrap();
+        let press = step(&mut memory, &click).geyser_command.unwrap();
+        assert_eq!(press, GeyserCommand { intent: GeyserIntent::On(1200.0), buttons: vec![Button::W1200] }, "by day a belief that nothing draws on is not trusted");
+        assert!(!memory.geyser.idle_off);
+
+        let mut night = night_input(at(19, 0), 200.0, true, &config);
+        night.geyser_request = Some(GeyserRequest::Toggle(Button::W1200));
+        let off = step(&mut memory, &night).geyser_command.unwrap();
         assert_eq!(off, GeyserCommand { intent: GeyserIntent::Off, buttons: vec![Button::W1200] });
         assert!(memory.geyser.idle_off);
-        memory.geyser_sent(&off, at(11, 0), Sent::Pressed);
+        memory.geyser_sent(&off, at(19, 0), Sent::Pressed);
         assert!(memory.elements.unsure, "nothing was drawing, so the light can't be decided yet");
-        let after = step(&mut memory, &auto_input(at(11, 3), 310.0, &sun, &config));
+        let after = step(&mut memory, &night_input(at(19, 3), 210.0, true, &config));
         assert!(after.notify.iter().any(|Notice { body, .. }| body.contains("Check the panel")));
     }
 
@@ -5636,10 +7036,18 @@ mod tests {
     }
 
     fn cloudy_morning(config: &'static AutomationConfig, sky: &'static Forecast, memory: &mut LoadsMemory, from: (u32, u32), to: (u32, u32)) -> Vec<LoadsStep> {
+        morning(config, sky, memory, from, to, false)
+    }
+
+    fn cloudy_morning_without_battery(config: &'static AutomationConfig, sky: &'static Forecast, memory: &mut LoadsMemory, from: (u32, u32), to: (u32, u32)) -> Vec<LoadsStep> {
+        morning(config, sky, memory, from, to, true)
+    }
+
+    fn morning(config: &'static AutomationConfig, sky: &'static Forecast, memory: &mut LoadsMemory, from: (u32, u32), to: (u32, u32), no_battery: bool) -> Vec<LoadsStep> {
         let mut now = at(from.0, from.1);
         let mut steps = Vec::new();
         while now <= at(to.0, to.1) {
-            steps.push(step(memory, &day_at(now, 55.0, 150.0, 300.0, sky, config)));
+            steps.push(step(memory, &LoadsInput { no_battery, ..day_at(now, 55.0, 150.0, 300.0, sky, config) }));
             now += Duration::minutes(5);
         }
         steps
@@ -5745,17 +7153,17 @@ mod tests {
     }
 
     #[test]
-    fn on_a_cloudy_morning_the_family_is_asked_three_times_and_nothing_goes_on_before_noon() {
+    fn with_no_battery_the_family_is_asked_three_times_on_a_cloudy_morning_and_nothing_goes_on() {
         let (config, sky) = (leak(rules_config()), leak(sunny(120.0)));
         let mut memory = running_app();
-        let steps = cloudy_morning(config, sky, &mut memory, (8, 0), (11, 55));
+        let steps = cloudy_morning_without_battery(config, sky, &mut memory, (8, 0), (11, 55));
         assert_eq!(asks_about_geyser(&steps), 3);
         assert!(steps.iter().all(|step| step.geyser_command.is_none()));
         let asked: Vec<_> = steps.iter().enumerate().filter(|(_, step)| !step.asks.is_empty()).map(|(index, _)| 8 * 60 + index as i64 * 5).collect();
         assert_eq!(asked, vec![9 * 60 + 30, 10 * 60 + 30, 11 * 60 + 30]);
         let last = steps.last().unwrap();
         assert_eq!(last.status.geyser.row.phase, LoadPhase::Ask);
-        assert_eq!(last.status.geyser.row.note.as_deref(), Some("Cloudy: asked you at 11:30. Switching on at 12 PM unless you say Not today."));
+        assert_eq!(last.status.geyser.row.note.as_deref(), Some("Cloudy: asked you at 11:30. It heats once the sun has 800 W to spare, or when you say On now."));
         assert!(last.status.geyser.asking_since.is_some());
         assert_eq!(steps[0].status.geyser.row.phase, LoadPhase::Waiting);
     }
@@ -5764,7 +7172,7 @@ mod tests {
     fn a_restart_continues_the_ask_count_instead_of_starting_over() {
         let (config, sky) = (leak(rules_config()), leak(sunny(120.0)));
         let mut memory = running_app();
-        let first = cloudy_morning(config, sky, &mut memory, (9, 30), (10, 35));
+        let first = cloudy_morning_without_battery(config, sky, &mut memory, (9, 30), (10, 35));
         assert_eq!(asks_about_geyser(&first), 2);
         let saved = memory.geyser_asks().unwrap();
         assert_eq!(saved.count, 2);
@@ -5773,7 +7181,7 @@ mod tests {
         let mut asks = 0;
         let mut now = at(10, 40);
         while now <= at(11, 55) {
-            let mut input = day_at(now, 55.0, 150.0, 300.0, sky, config);
+            let mut input = LoadsInput { no_battery: true, ..day_at(now, 55.0, 150.0, 300.0, sky, config) };
             input.geyser_asks = Some(saved);
             asks += asks_about_geyser(&[step(&mut restarted, &input)]);
             now += Duration::minutes(5);
@@ -5785,7 +7193,7 @@ mod tests {
     fn asks_saved_on_another_day_do_not_count() {
         let (config, sky) = (leak(rules_config()), leak(sunny(120.0)));
         let mut memory = running_app();
-        let mut input = day_at(at(9, 30), 55.0, 150.0, 300.0, sky, config);
+        let mut input = LoadsInput { no_battery: true, ..day_at(at(9, 30), 55.0, 150.0, 300.0, sky, config) };
         input.geyser_asks = Some(GeyserAsks { day: at(9, 30).date() - Duration::days(1), count: 3, last_at: at(11, 30) - Duration::days(1) });
         assert_eq!(asks_about_geyser(&[step(&mut memory, &input)]), 1);
     }
@@ -5794,7 +7202,7 @@ mod tests {
     fn the_cloudy_question_has_the_agreed_words() {
         let (config, sky) = (leak(rules_config()), leak(sunny(120.0)));
         let mut memory = running_app();
-        let steps = cloudy_morning(config, sky, &mut memory, (9, 30), (9, 30));
+        let steps = cloudy_morning_without_battery(config, sky, &mut memory, (9, 30), (9, 30));
         let ask = steps[0].asks.first().unwrap();
         assert_eq!((ask.title, ask.body.as_str()), (GEYSER_TITLE, "Cloudy today: do you need the geyser?"));
         assert_eq!(ask.about.buttons(), ("On now", "Not today"));
@@ -5842,23 +7250,26 @@ mod tests {
     }
 
     #[test]
-    fn without_an_answer_the_geyser_goes_on_at_800_at_noon() {
+    fn on_a_cloudy_day_with_a_battery_nobody_is_asked_and_the_first_burst_starts_at_noon() {
         let (config, sky) = (leak(rules_config()), leak(sunny(120.0)));
         let mut memory = running_app();
         let before = cloudy_morning(config, sky, &mut memory, (9, 0), (11, 55));
-        assert!(before.iter().all(|step| step.geyser_command.is_none()));
+        assert!(before.iter().all(|step| step.geyser_command.is_none() && step.asks.is_empty()));
+        assert!(before.iter().all(|step| step.notify.iter().all(|notice| notice.importance == Importance::Info)));
+        let note = before.last().unwrap().status.geyser.row.note.clone().unwrap();
+        assert_eq!(note, "Rainy day: heating on the grid from 12, 3 and 5 PM until the thermostat cuts out. Next: 12:00 PM.");
+        assert!(before.last().unwrap().status.geyser.rainy_plan);
         let noon = step(&mut memory, &day_at(at(12, 0), 55.0, 150.0, 300.0, sky, config));
         assert_eq!(noon.geyser_command.map(|c| c.intent), Some(GeyserIntent::On(800.0)), "{:?}", noon.status.geyser.row.note);
-        assert!(noon.status.geyser.row.note.as_deref().unwrap().starts_with("No answer by 12 PM"));
-        assert!(noon.status.geyser_required.is_some());
+        assert!(noon.status.geyser_required.is_none());
     }
 
     #[test]
-    fn when_the_sun_comes_out_before_an_answer_the_geyser_goes_on_and_the_asking_stops() {
+    fn when_the_sun_comes_out_on_a_cloudy_morning_the_geyser_goes_on_at_once() {
         let (config, sky) = (leak(rules_config()), leak(sunny(120.0)));
         let mut memory = running_app();
         let cloudy = cloudy_morning(config, sky, &mut memory, (9, 30), (10, 0));
-        assert_eq!(asks_about_geyser(&cloudy), 1);
+        assert_eq!(asks_about_geyser(&cloudy), 0);
         let mut command = None;
         let mut asks = 0;
         for minute in [5, 10, 15, 20, 25, 30, 35] {
@@ -5976,9 +7387,11 @@ mod tests {
         step(&mut memory, &day_at(at(11, 50), 100.0, 300.0, 300.0, sky, config));
         memory.geyser.stepped_down_at = Some(at(12, 0));
         memory.geyser.last_sent_at = None;
+        sun_up(&mut memory, at(12, 5), 1500.0);
         let charging = step(&mut memory, &day_at(at(12, 5), 100.0, 1400.0, 300.0, sky, config));
         assert!(charging.geyser_command.is_none(), "{:?}", charging.status.geyser.row.note);
         assert!(charging.status.geyser.row.note.as_deref().unwrap().contains("tries again at 12:30 PM"), "{:?}", charging.status.geyser.row.note);
+        sun_up(&mut memory, at(12, 31), 1500.0);
         let later = step(&mut memory, &day_at(at(12, 31), 100.0, 1400.0, 300.0, sky, config));
         assert!(later.geyser_command.is_some(), "{:?}", later.status.geyser.row.note);
     }
@@ -6124,18 +7537,23 @@ mod tests {
     }
 
     #[test]
-    fn at_night_the_geyser_is_never_switched_on_by_hand() {
+    fn at_night_a_manual_on_is_accepted_and_the_deadline_is_30_minutes_from_the_press() {
         let (config, mut memory) = left_on_tonight();
         memory.elements.set((false, false), at(18, 0), "you said it's off".into());
         let mut click = night_input(at(19, 0), 200.0, true, &config);
         click.geyser_request = Some(GeyserRequest::Toggle(Button::W800));
         let result = step(&mut memory, &click);
-        assert!(result.geyser_command.is_none());
-        assert!(result.notify.iter().any(|Notice { body, .. }| body.contains("doesn't run at night")));
+        assert_eq!(result.geyser_command, Some(GeyserCommand { intent: GeyserIntent::On(800.0), buttons: vec![Button::W800] }));
+        assert!(result.notify.iter().all(|Notice { body, .. }| !body.contains("doesn't run at night")));
+        assert!(result.notify.iter().any(|Notice { body, .. }| body.contains("switches itself off at 7:30 PM")), "{:?}", result.notify);
+        assert_eq!(memory.geyser.night_hold, Some(at(19, 30)));
+        memory.geyser_sent(result.geyser_command.as_ref().unwrap(), at(19, 0), Sent::Pressed);
 
-        let mut ask = night_input(at(19, 5), 210.0, true, &config);
-        ask.geyser_request = Some(GeyserRequest::Switch(GeyserIntent::On(800.0)));
-        assert!(step(&mut memory, &ask).geyser_command.is_none());
+        let mut ask = night_input(at(19, 10), 1010.0, true, &config);
+        ask.geyser_request = Some(GeyserRequest::Switch(GeyserIntent::On(2000.0)));
+        let more = step(&mut memory, &ask);
+        assert_eq!(more.geyser_command.map(|command| command.buttons), Some(vec![Button::W1200]));
+        assert_eq!(memory.geyser.night_hold, Some(at(19, 30)), "a second element doesn't extend the run");
     }
 
     fn off_1200() -> GeyserCommand {
@@ -6342,6 +7760,63 @@ mod tests {
     }
 
     #[test]
+    fn cloud_readings_level_with_the_house_never_move_a_learned_ratio() {
+        let sun = sunny(800.0);
+        let radiation = sun.radiation_during(at(12, 0)).unwrap();
+        let local = |i: u32| Sample {
+            at: at(12, i),
+            soc: Some(70.0),
+            load_w: Some(300.0),
+            pv_w: Some(radiation * 4.0 * 0.6),
+            battery_a: Some(20.0),
+            battery_v: Some(26.5),
+            grid_on: Some(false),
+            grid_basis: String::new(),
+            mode: Some("SBG".into()),
+            source: "inverter+bms".into(),
+        };
+        let held = |i: u32| Sample {
+            at: at(13, i),
+            soc: None,
+            load_w: Some(radiation * 4.0 * 0.3),
+            pv_w: Some(radiation * 4.0 * 0.3),
+            battery_a: None,
+            battery_v: Some(27.0),
+            grid_on: Some(true),
+            grid_basis: String::new(),
+            mode: None,
+            source: CLOUD_SOURCE.into(),
+        };
+        let mut samples: Vec<Sample> = (0..14).map(local).collect();
+        let before = pv_ratio(&crate::automation::history::panel_samples(&samples, at(0, 0)), &sun, 4000.0, at(0, 0)).unwrap();
+        samples.extend((0..30).map(held));
+        let after = pv_ratio(&crate::automation::history::panel_samples(&samples, at(0, 0)), &sun, 4000.0, at(0, 0)).unwrap();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn cloud_readings_under_the_house_load_count_as_free_panel_output() {
+        let sun = sunny(800.0);
+        let radiation = sun.radiation_during(at(12, 0)).unwrap();
+        let draw = |i: u32| Sample {
+            at: at(12, i),
+            soc: None,
+            load_w: Some(radiation * 4.0 * 0.9),
+            pv_w: Some(radiation * 4.0 * 0.55),
+            battery_a: None,
+            battery_v: Some(27.0),
+            grid_on: Some(true),
+            grid_basis: String::new(),
+            mode: None,
+            source: CLOUD_SOURCE.into(),
+        };
+        let samples: Vec<Sample> = (0..14).map(draw).collect();
+        assert_eq!(pv_ratio(&samples, &sun, 4000.0, at(0, 0)), None);
+        let ratio = pv_ratio(&crate::automation::history::panel_samples(&samples, at(0, 0)), &sun, 4000.0, at(0, 0)).unwrap();
+        assert!((ratio - 0.55).abs() < 0.01, "{ratio}");
+    }
+
+    #[test]
     fn readings_at_the_charge_limit_or_full_only_set_a_floor() {
         let sun = sunny(800.0);
         let radiation = sun.radiation_during(at(12, 0)).unwrap();
@@ -6427,7 +7902,7 @@ mod tests {
     }
 
     #[test]
-    fn a_manual_switch_on_is_checked_watched_and_then_decided() {
+    fn a_manual_switch_on_is_checked_and_then_held_until_the_water_is_hot() {
         let config = AutomationConfig { geyser_esp32_host: "geyser".into(), ..config() };
         let sun = sunny(800.0);
         let mut memory = running_app();
@@ -6442,17 +7917,11 @@ mod tests {
         let on = step(&mut memory, &input(at(11, 2), 100.0, 400.0, 1500.0, Some(&sun), &config));
         assert!(on.geyser_command.is_none());
         assert_eq!(on.status.geyser.check.as_ref().map(|check| check.state), Some(CheckState::Confirmed));
-        let until = on.status.geyser.watch_until.expect("watched after it comes on");
-        assert!(on.status.geyser.row.note.as_deref().is_some_and(|note| note.contains("watching")));
-
-        let during = step(&mut memory, &input(until - Duration::minutes(1), 100.0, 400.0, 1500.0, Some(&sun), &config));
-        assert!(!during.notify.iter().any(|Notice { body, .. }| body.starts_with("Watched")));
-        let after = step(&mut memory, &input(until, 100.0, 400.0, 1500.0, Some(&sun), &config));
-        assert_eq!(after.status.geyser.watch_until, None);
-        let decided = after.notify.iter().find(|Notice { body, .. }| body.starts_with("Watched 10 min at 1200 W")).expect("the watch is summed up");
-        assert!(decided.body.contains("Suggestion:"), "{}", decided.body);
-        let later = step(&mut memory, &input(until + Duration::minutes(1), 100.0, 400.0, 1500.0, Some(&sun), &config));
-        assert!(!later.notify.iter().any(|Notice { body, .. }| body.starts_with("Watched")), "told once");
+        assert_eq!(on.status.geyser.watch_until, None, "a switch-on by hand isn't second-guessed");
+        let note = on.status.geyser.row.note.as_deref().unwrap();
+        assert_eq!(note, "On by hand until the water is hot.");
+        let later = step(&mut memory, &input(at(11, 20), 100.0, 400.0, 1500.0, Some(&sun), &config));
+        assert!(!later.notify.iter().any(|Notice { body, .. }| body.starts_with("Watched")));
     }
 
     fn importance_of(notify: &[Notice], text: &str) -> Importance {
@@ -6491,7 +7960,7 @@ mod tests {
     fn the_family_answering_a_cloudy_morning_question_is_a_question_not_a_notice() {
         let (config, sky) = (leak(rules_config()), leak(sunny(120.0)));
         let mut memory = running_app();
-        let steps = cloudy_morning(config, sky, &mut memory, (9, 30), (9, 30));
+        let steps = cloudy_morning_without_battery(config, sky, &mut memory, (9, 30), (9, 30));
         assert_eq!(steps[0].asks.len(), 1);
         assert!(steps[0].notify.iter().all(|notice| notice.importance == Importance::Info));
     }
@@ -6572,6 +8041,120 @@ mod tests {
         }
     }
 
+    fn drawing(watts: f64) -> Running {
+        Running { watts, since: at(11, 0) }
+    }
+
+    fn manual(memory: &mut LoadsMemory, intent: GeyserIntent, running: Option<&Running>) -> (Option<GeyserCommand>, Vec<Notice>) {
+        memory.geyser.room_w = 5000.0;
+        let mut notify = Vec::new();
+        let command = manual_geyser(memory, intent, running, true, at(11, 0), &config(), &mut notify);
+        (command, notify)
+    }
+
+    #[test]
+    fn off_presses_only_the_elements_that_draw() {
+        for (watts, buttons) in [(800.0, vec![Button::W800]), (1200.0, vec![Button::W1200]), (2000.0, vec![Button::W800, Button::W1200])] {
+            let mut memory = LoadsMemory::default();
+            let running = drawing(watts);
+            memory.detector.running.insert(LoadKind::Geyser, running.clone());
+            let (command, _) = manual(&mut memory, GeyserIntent::Off, Some(&running));
+            assert_eq!(command, Some(GeyserCommand { intent: GeyserIntent::Off, buttons }), "{watts} W");
+            assert!(memory.geyser.quick);
+        }
+    }
+
+    #[test]
+    fn off_when_nothing_draws_says_already_off_and_presses_nothing() {
+        let mut memory = LoadsMemory::default();
+        let (command, notify) = manual(&mut memory, GeyserIntent::Off, None);
+        assert!(command.is_none());
+        assert!(notify.iter().any(|Notice { body, .. }| body.contains("already off")), "{notify:?}");
+    }
+
+    #[test]
+    fn off_where_the_first_press_does_not_land_presses_again_once_the_load_has_been_read() {
+        let config = config();
+        let off = Verdict { phase: LoadPhase::Stop, note: String::new(), watts: None, slot: None };
+        let mut memory = LoadsMemory::default();
+        let running = drawing(1200.0);
+        memory.detector.running.insert(LoadKind::Geyser, running.clone());
+        let (command, _) = manual(&mut memory, GeyserIntent::Off, Some(&running));
+        let command = command.unwrap();
+        memory.geyser_sent(&command, at(11, 0), Sent::Pressed);
+        let mut notify = Vec::new();
+
+        memory.geyser.reading_at = Some(at(11, 1));
+        assert!(geyser_command(&mut memory, &off, Some(&running), Control::VerifyOnly, at(11, 1), &config, &mut notify).is_none(), "the load hasn't had its say yet");
+        memory.geyser.reading_at = Some(at(11, 2));
+        let again = geyser_command(&mut memory, &off, Some(&running), Control::VerifyOnly, at(11, 2), &config, &mut notify).expect("still drawing after the load settled: pressed again");
+        assert_eq!(again.buttons, vec![Button::W1200]);
+        memory.geyser_sent(&again, at(11, 2), Sent::Pressed);
+
+        memory.geyser.reading_at = Some(at(11, 4));
+        assert!(geyser_command(&mut memory, &off, None, Control::VerifyOnly, at(11, 4), &config, &mut notify).is_none());
+        assert_eq!(memory.geyser.check.as_ref().map(|check| check.state), Some(CheckState::Confirmed));
+    }
+
+    #[test]
+    fn a_press_that_stays_unconfirmed_ends_as_not_confirmed_after_the_retries() {
+        let config = config();
+        let off = Verdict { phase: LoadPhase::Stop, note: String::new(), watts: None, slot: None };
+        let mut memory = LoadsMemory::default();
+        let running = drawing(800.0);
+        memory.detector.running.insert(LoadKind::Geyser, running.clone());
+        let (command, _) = manual(&mut memory, GeyserIntent::Off, Some(&running));
+        memory.geyser_sent(&command.unwrap(), at(11, 0), Sent::Pressed);
+        let mut notify = Vec::new();
+        memory.geyser.reading_at = Some(at(11, 2));
+        let again = geyser_command(&mut memory, &off, Some(&running), Control::VerifyOnly, at(11, 2), &config, &mut notify).unwrap();
+        memory.geyser_sent(&again, at(11, 2), Sent::Pressed);
+        memory.geyser.reading_at = Some(at(11, 4));
+        assert!(geyser_command(&mut memory, &off, Some(&running), Control::VerifyOnly, at(11, 4), &config, &mut notify).is_none());
+        assert!(memory.geyser_check_failed());
+    }
+
+    #[test]
+    fn on_from_nothing_presses_800_and_holds_it_for_one_burst() {
+        let mut memory = LoadsMemory::default();
+        let (command, _) = manual(&mut memory, GeyserIntent::On(800.0), None);
+        let command = command.unwrap();
+        assert_eq!(command, GeyserCommand { intent: GeyserIntent::On(800.0), buttons: vec![Button::W800] });
+        memory.geyser_sent(&command, at(11, 0), Sent::Pressed);
+        assert!(memory.holds.iter().any(|hold| hold.button == Button::W800));
+    }
+
+    #[test]
+    fn an_unanswered_press_is_remembered_and_never_repeated_before_the_load_is_read() {
+        let config = config();
+        let on = Verdict { phase: LoadPhase::Ready, note: String::new(), watts: Some(800.0), slot: None };
+        let mut memory = LoadsMemory::default();
+        let (command, _) = manual(&mut memory, GeyserIntent::On(800.0), None);
+        let command = command.unwrap();
+        memory.geyser_sent(&command, at(11, 0), Sent::Unsure);
+        assert_eq!(memory.unsure_press().map(|(sent, at)| (sent.buttons, at)), Some((vec![Button::W800], at(11, 0))));
+        let mut notify = Vec::new();
+        memory.geyser.reading_at = Some(at(11, 1));
+        assert!(geyser_command(&mut memory, &on, None, Control::Full, at(11, 1), &config, &mut notify).is_none());
+        memory.geyser_sent(&command, at(11, 1), Sent::Pressed);
+        assert!(memory.unsure_press().is_none());
+    }
+
+    #[test]
+    fn off_clears_the_hold_and_only_the_current_burst() {
+        let mut memory = LoadsMemory::default();
+        let running = drawing(800.0);
+        memory.detector.running.insert(LoadKind::Geyser, running.clone());
+        memory.holds.push(Hold { button: Button::W800, since: at(11, 0), heated_s: 0.0, day: false });
+        memory.geyser.burst_run = Some(0);
+        let (command, _) = manual(&mut memory, GeyserIntent::Off, Some(&running));
+        assert!(command.is_some());
+        assert!(memory.holds.is_empty());
+        assert!(memory.geyser.burst_run.is_none());
+        assert!(memory.geyser.bursts[0].closed);
+        assert!(!memory.geyser.bursts[1].closed && !memory.geyser.bursts[2].closed);
+    }
+
     #[test]
     fn switching_off_toggles_the_elements_that_are_on() {
         let config = config();
@@ -6581,6 +8164,7 @@ mod tests {
         assert!(geyser_command(&mut memory, &off, None, Control::Full, at(17, 30), &config, &mut notify).is_none());
 
         let both = Running { watts: 2000.0, since: at(17, 0) };
+        memory.detector.running.insert(LoadKind::Geyser, both.clone());
         let command = geyser_command(&mut memory, &off, Some(&both), Control::Full, at(17, 30), &config, &mut notify).unwrap();
         assert_eq!(command, GeyserCommand { intent: GeyserIntent::Off, buttons: vec![Button::W800, Button::W1200] });
         memory.geyser_sent(&command, at(17, 30), Sent::Pressed);
@@ -6619,16 +8203,16 @@ mod tests {
         let mut notify = Vec::new();
         let mut memory = LoadsMemory::default();
         memory.geyser.room_w = 3000.0;
-        assert!(manual_geyser(&mut memory, GeyserIntent::Off, None, true, &config, &mut notify).is_none());
+        assert!(manual_geyser(&mut memory, GeyserIntent::Off, None, true, at(11, 0), &config, &mut notify).is_none());
         assert!(notify[0].body.contains("already off"));
-        assert_eq!(manual_geyser(&mut memory, GeyserIntent::Off, Some(&high), true, &config, &mut notify).unwrap().buttons, vec![Button::W1200]);
-        assert_eq!(manual_geyser(&mut memory, GeyserIntent::On(800.0), Some(&high), true, &config, &mut notify).unwrap().buttons, vec![Button::W800, Button::W1200]);
-        assert_eq!(manual_geyser(&mut memory, GeyserIntent::On(2000.0), None, true, &config, &mut notify).unwrap().buttons, vec![Button::W800, Button::W1200]);
-        assert!(manual_geyser(&mut memory, GeyserIntent::On(1200.0), Some(&high), true, &config, &mut notify).is_none());
+        assert_eq!(manual_geyser(&mut memory, GeyserIntent::Off, Some(&high), true, at(11, 0), &config, &mut notify).unwrap().buttons, vec![Button::W1200]);
+        assert_eq!(manual_geyser(&mut memory, GeyserIntent::On(800.0), Some(&high), true, at(11, 0), &config, &mut notify).unwrap().buttons, vec![Button::W800, Button::W1200]);
+        assert_eq!(manual_geyser(&mut memory, GeyserIntent::On(2000.0), None, true, at(11, 0), &config, &mut notify).unwrap().buttons, vec![Button::W800, Button::W1200]);
+        assert!(manual_geyser(&mut memory, GeyserIntent::On(1200.0), Some(&high), true, at(11, 0), &config, &mut notify).is_none());
         assert!(notify.last().unwrap().body.contains("already on at 1200 W"));
 
         memory.geyser.unknown_w = 1900.0;
-        assert!(manual_geyser(&mut memory, GeyserIntent::On(2000.0), None, true, &config, &mut notify).is_none());
+        assert!(manual_geyser(&mut memory, GeyserIntent::On(2000.0), None, true, at(11, 0), &config, &mut notify).is_none());
         assert!(notify.last().unwrap().body.contains("can't place"));
     }
 
@@ -6721,10 +8305,10 @@ mod tests {
         let mut memory = LoadsMemory::default();
         memory.geyser.room_w = 1000.0;
         let mut notify = Vec::new();
-        let capped = manual_geyser(&mut memory, GeyserIntent::On(2000.0), None, true, &config, &mut notify).unwrap();
+        let capped = manual_geyser(&mut memory, GeyserIntent::On(2000.0), None, true, at(11, 0), &config, &mut notify).unwrap();
         assert_eq!(capped.intent, GeyserIntent::On(800.0));
         memory.geyser.room_w = 0.0;
-        assert!(manual_geyser(&mut memory, GeyserIntent::On(800.0), None, true, &config, &mut notify).is_none());
+        assert!(manual_geyser(&mut memory, GeyserIntent::On(800.0), None, true, at(11, 0), &config, &mut notify).is_none());
     }
 
     #[test]
@@ -6807,7 +8391,7 @@ mod tests {
     }
 
     #[test]
-    fn a_manual_2000_w_drain_turns_the_geyser_down_to_800() {
+    fn a_manual_2000_w_is_not_turned_down_for_a_drain() {
         let config = AutomationConfig { geyser_auto_control: true, geyser_esp32_host: "geyser".into(), ..config() };
         let sky = sunny(150.0);
         let mut memory = running_app();
@@ -6818,20 +8402,14 @@ mod tests {
         let on = step(&mut memory, &auto_input(at(11, 2), 2300.0, &sky, &config));
         assert_eq!(on.status.geyser.row.running_w, Some(2000.0));
 
-        let draining = |minute: u32, memory: &mut LoadsMemory| {
+        for minute in 3..=20 {
             let mut input = auto_input(at(11, minute), 2300.0, &sky, &config);
             input.soc = Some(70.0);
             input.battery_w = Some(-900.0);
-            step(memory, &input)
-        };
-        let first = draining(3, &mut memory);
-        assert!(first.geyser_command.is_none(), "a short drain gets a few minutes");
-        assert_eq!(first.status.geyser.watch_until, None, "a drain ends the watch");
-
-        let later = draining(6, &mut memory);
-        let down = later.geyser_command.expect("the app turns it down itself");
-        assert_eq!(down, GeyserCommand { intent: GeyserIntent::On(800.0), buttons: vec![Button::W1200] });
-        assert!(later.status.geyser.row.note.as_deref().unwrap().starts_with("The battery is draining"), "{:?}", later.status.geyser.row.note);
+            let result = step(&mut memory, &input);
+            assert!(result.geyser_command.is_none(), "minute {minute}: {:?}", result.status.geyser.row.note);
+            assert_eq!(result.status.geyser.row.running_w, Some(2000.0));
+        }
     }
 
     #[test]
@@ -6900,10 +8478,10 @@ mod tests {
     #[test]
     fn a_full_battery_that_isnt_draining_keeps_running_loads_on() {
         let stop = || Verdict { phase: LoadPhase::Stop, note: "Unplug the scooter — the sun can't carry the charger right now.".into(), watts: None, slot: None };
-        let kept = sun_carries(stop(), Some(600.0), true);
+        let kept = sun_carries(stop(), Some(600.0), true, GridShare::Sun);
         assert_eq!((kept.phase, kept.watts), (LoadPhase::Running, Some(600.0)));
-        assert_eq!(sun_carries(stop(), Some(600.0), false).phase, LoadPhase::Stop);
-        assert_eq!(sun_carries(stop(), None, true).phase, LoadPhase::Stop);
+        assert_eq!(sun_carries(stop(), Some(600.0), false, GridShare::Sun).phase, LoadPhase::Stop);
+        assert_eq!(sun_carries(stop(), None, true, GridShare::Sun).phase, LoadPhase::Stop);
 
         let charging = sun_covers(stop(), Some(600.0), Some(at(10, 0)), false);
         assert_eq!(charging.phase, LoadPhase::Running);
@@ -7268,4 +8846,905 @@ mod tests {
         assert!(!pressed(false), "the battery check would have cleared it; out of season nothing else does");
         assert!(pressed(true), "the load confirms the press");
     }
+
+    struct Home {
+        memory: LoadsMemory,
+        config: &'static AutomationConfig,
+        sky: &'static Forecast,
+        on: (bool, bool),
+        grid: bool,
+        soc: f64,
+        battery_w: Option<f64>,
+        skip: bool,
+        done: bool,
+        sunset: Option<NaiveDateTime>,
+        cuts: Vec<(NaiveDateTime, NaiveDateTime)>,
+        pv: f64,
+        presses: Vec<(NaiveDateTime, GeyserIntent, Vec<Button>)>,
+    }
+
+    impl Home {
+        fn rainy() -> Home {
+            Home {
+                memory: running_app(),
+                config: leak(rules_config()),
+                sky: leak(sunny(120.0)),
+                on: (false, false),
+                grid: true,
+                soc: 90.0,
+                battery_w: None,
+                skip: false,
+                done: false,
+                sunset: None,
+                cuts: Vec::new(),
+                pv: 150.0,
+                presses: Vec::new(),
+            }
+        }
+
+        fn cut(mut self, from: (u32, u32), until: (u32, u32)) -> Home {
+            self.cuts.push((at(from.0, from.1), at(until.0, until.1)));
+            self
+        }
+
+        fn load(&self, now: NaiveDateTime) -> f64 {
+            let hot = self.cuts.iter().any(|(from, until)| now >= *from && now < *until);
+            300.0
+                + f64::from(now.minute() % 7)
+                + if self.on.0 && !hot { 800.0 } else { 0.0 }
+                + if self.on.1 && !hot { 1200.0 } else { 0.0 }
+        }
+
+        fn tick(&mut self, now: NaiveDateTime, request: Option<GeyserRequest>) -> LoadsStep {
+            if !self.cuts.is_empty() && self.memory.day != Some(now.date()) {
+                self.memory.new_day(now.date());
+                self.memory.geyser_delivered_wh = 3000.0;
+            }
+            let mut input = day_at(now, self.soc, self.pv, self.load(now), self.sky, self.config);
+            input.grid_on = Some(self.grid);
+            input.battery_w = self.battery_w;
+            if let Some(sunset) = self.sunset {
+                input.sunset = sunset;
+                input.daytime = now < sunset;
+            }
+            input.geyser_request = request;
+            if self.skip {
+                input.geyser_skip_on = Some(now.date());
+            }
+            if self.done {
+                input.geyser_done_on = Some(now.date());
+            }
+            let result = step(&mut self.memory, &input);
+            if let Some(command) = &result.geyser_command {
+                for button in &command.buttons {
+                    match button {
+                        Button::W800 => self.on.0 = !self.on.0,
+                        Button::W1200 => self.on.1 = !self.on.1,
+                        _ => {}
+                    }
+                }
+                self.memory.geyser_sent(command, now, Sent::Pressed);
+                self.presses.push((now, command.intent, command.buttons.clone()));
+            }
+            result
+        }
+
+        fn run(&mut self, from: (u32, u32), to: (u32, u32)) {
+            let mut now = at(from.0, from.1);
+            while now <= at(to.0, to.1) {
+                self.tick(now, None);
+                now += Duration::minutes(2);
+            }
+        }
+
+        fn on_presses(&self) -> Vec<NaiveDateTime> {
+            self.presses.iter().filter(|(_, intent, _)| matches!(intent, GeyserIntent::On(_))).map(|(at, _, _)| *at).collect()
+        }
+
+        fn off_presses(&self) -> Vec<NaiveDateTime> {
+            self.presses.iter().filter(|(_, intent, _)| *intent == GeyserIntent::Off).map(|(at, _, _)| *at).collect()
+        }
+    }
+
+    fn minutes_between(from: NaiveDateTime, to: NaiveDateTime) -> i64 {
+        (to - from).num_minutes()
+    }
+
+    #[test]
+    fn todays_stale_belief_no_longer_turns_the_press_into_an_off_that_the_app_repeats() {
+        let config = leak(rules_config());
+        let sky = leak(sunny(120.0));
+        let mut memory = running_app();
+        memory.elements.set((true, false), at(10, 40), "remote".into());
+        let load = |minute: u32, on: bool| 300.0 + f64::from(minute % 7) + if on { 750.0 } else { 0.0 };
+        let tick = |memory: &mut LoadsMemory, hour: u32, minute: u32, on: bool, request: Option<GeyserRequest>| {
+            let mut input = day_at(at(hour, minute), 90.0, 150.0, load(minute, on), sky, config);
+            input.geyser_request = request;
+            step(memory, &input)
+        };
+        tick(&mut memory, 10, 40, false, None);
+        tick(&mut memory, 10, 46, true, None);
+        assert!(memory.detector.running(LoadKind::Geyser).is_some(), "the start with no command is seen on the load");
+        tick(&mut memory, 10, 50, true, None);
+        let stopped = tick(&mut memory, 10, 54, false, None);
+        assert!(stopped.notify.iter().any(|Notice { body, .. }| body.contains("switched off by hand")), "{:?}", stopped.notify);
+        assert_eq!(memory.elements.selected, Some((false, false)), "the geyser stopped with no press from the app: the elements are off");
+
+        tick(&mut memory, 11, 40, false, None);
+        let press = tick(&mut memory, 11, 46, false, Some(GeyserRequest::Toggle(Button::W800))).geyser_command.expect("the press goes out");
+        assert_eq!(press, GeyserCommand { intent: GeyserIntent::On(800.0), buttons: vec![Button::W800] }, "nothing was drawing, so it is an On");
+        memory.geyser_sent(&press, at(11, 46), Sent::Pressed);
+
+        let mut commands = Vec::new();
+        for (minute, on) in [(48, true), (51, true), (54, true), (57, true)] {
+            let result = tick(&mut memory, 11, minute, on, None);
+            commands.extend(result.geyser_command);
+        }
+        assert!(commands.is_empty(), "the geyser is on after the press: nothing is pressed again, got {commands:?}");
+        assert!(memory.detector.running(LoadKind::Geyser).is_some());
+    }
+
+    #[test]
+    fn an_off_press_that_made_the_geyser_draw_is_taken_as_on_and_not_pressed_again() {
+        let config = leak(rules_config());
+        let sky = leak(sunny(120.0));
+        let mut memory = running_app();
+        memory.elements.set((true, false), at(10, 46), "the load shows it drawing about 800 W".into());
+        let tick = |memory: &mut LoadsMemory, minute: u32, load: f64| step(memory, &day_at(at(11, minute), 90.0, 150.0, load, sky, config));
+        tick(&mut memory, 40, 300.0);
+        let off = GeyserCommand { intent: GeyserIntent::Off, buttons: vec![Button::W800] };
+        memory.geyser.manual = Some(ManualPress { pressed: vec![Button::W800], added: Vec::new() });
+        memory.geyser_sent(&off, at(11, 46), Sent::Pressed);
+        tick(&mut memory, 48, 1100.0);
+        let mut commands = Vec::new();
+        for minute in [51, 53, 56, 59] {
+            let result = tick(&mut memory, minute, 1100.0 + f64::from(minute));
+            commands.extend(result.geyser_command);
+            assert!(result.status.geyser.check.as_ref().is_none_or(|check| check.state != CheckState::NotConfirmed));
+        }
+        assert!(commands.is_empty(), "{commands:?}");
+        assert_eq!(memory.elements.selected, Some((true, false)));
+        assert!(memory.holds.iter().any(|hold| hold.button == Button::W800));
+        assert!(memory.geyser.pending.is_none());
+    }
+
+    #[test]
+    fn an_off_press_for_a_geyser_that_was_drawing_and_still_draws_is_pressed_again() {
+        let config = leak(rules_config());
+        let sky = leak(sunny(120.0));
+        let mut memory = running_app();
+        memory.detector.running.insert(LoadKind::Geyser, Running { watts: 800.0, since: at(11, 0) });
+        memory.elements.set((true, false), at(11, 0), "test".into());
+        let tick = |memory: &mut LoadsMemory, minute: u32| step(memory, &day_at(at(11, minute), 90.0, 150.0, 1100.0 + f64::from(minute % 7), sky, config));
+        tick(&mut memory, 44);
+        let off = GeyserCommand { intent: GeyserIntent::Off, buttons: vec![Button::W800] };
+        memory.geyser_sent(&off, at(11, 45), Sent::Pressed);
+        let mut again = None;
+        for minute in [47, 49, 51, 53] {
+            again = again.or(tick(&mut memory, minute).geyser_command);
+        }
+        assert_eq!(again.map(|command| command.buttons), Some(vec![Button::W800]), "it was drawing before and still is: a missed press");
+    }
+
+    #[test]
+    fn a_rainy_day_heats_on_the_grid_from_noon_three_and_five_each_run_until_the_thermostat_cuts_out() {
+        let mut home = Home::rainy().cut((13, 40), (14, 30)).cut((16, 0), (16, 30)).cut((17, 55), (18, 30));
+        home.run((9, 0), (18, 30));
+        let on = home.on_presses();
+        let off = home.off_presses();
+        let hours: Vec<(u32, u32)> = on.iter().map(|at| (at.hour(), at.minute() / 5)).collect();
+        assert_eq!(hours, vec![(12, 0), (15, 0), (17, 0)], "{on:?}");
+        assert_eq!(off.len(), 3, "each thermostat cut-out has its elements switched off once: {off:?}");
+        for (start, stop) in on.iter().zip(&off) {
+            let heated = minutes_between(*start, *stop);
+            assert!(heated > 45, "{start} to {stop}: runs until the thermostat, not for 30 minutes ({heated} min)");
+        }
+        assert!(home.presses.iter().all(|(_, intent, buttons)| buttons == &vec![Button::W800] && matches!(intent, GeyserIntent::On(800.0) | GeyserIntent::Off)));
+        assert!(home.memory.geyser_heated_at.is_none(), "a run's thermostat cut-out leaves the next start to top it up");
+        assert!(home.memory.geyser.night_for.is_none(), "no night heating after a rainy day");
+    }
+
+    #[test]
+    fn a_run_still_heating_at_the_next_start_time_is_one_run_with_no_press_in_between() {
+        let mut home = Home::rainy().cut((15, 30), (16, 30));
+        home.run((9, 0), (15, 28));
+        assert_eq!(home.on_presses().len(), 1, "{:?}", home.presses);
+        assert!(home.off_presses().is_empty(), "no off and on at 3 PM: {:?}", home.presses);
+        assert!(home.on.0);
+        assert!(home.memory.geyser.bursts[1].closed, "3 PM belongs to the run already going");
+        home.run((15, 30), (17, 10));
+        assert_eq!(home.off_presses().len(), 1, "{:?}", home.presses);
+        assert_eq!(home.on_presses().len(), 2, "after the cut-out the 5 PM start tops it up: {:?}", home.presses);
+        assert!(home.on_presses()[1] >= at(17, 0) && home.on_presses()[1] < at(17, 6));
+    }
+
+    #[test]
+    fn a_grid_outage_pauses_the_run_and_it_resumes_whenever_the_grid_is_back_before_the_cut_out() {
+        let mut home = Home::rainy().cut((16, 0), (17, 30));
+        home.run((9, 0), (12, 20));
+        assert!(home.on.0, "heating");
+        home.grid = false;
+        home.run((12, 22), (14, 28));
+        assert!(!home.on.0, "paused when the grid went");
+        let paused = home.tick(at(14, 30), None);
+        assert!(paused.status.geyser.row.note.as_deref().unwrap().contains("load-shedding"), "{:?}", paused.status.geyser.row.note);
+        assert_eq!(home.on_presses().len(), 1, "no new start while the grid is off");
+        home.grid = true;
+        home.run((14, 32), (15, 58));
+        assert_eq!(home.on_presses().len(), 2, "resumed long after the old one-hour window: {:?}", home.presses);
+        assert!(home.on_presses()[1] < at(14, 40));
+        assert!(home.on.0, "still heating through the 3 PM start: one run");
+        assert!(home.memory.geyser.bursts[1].closed);
+        home.run((16, 0), (16, 30));
+        assert_eq!(home.off_presses().len(), 2, "the outage pause, then the thermostat cut-out: {:?}", home.presses);
+    }
+
+    #[test]
+    fn a_run_still_going_at_nine_in_the_evening_is_stopped_by_the_backstop_and_stays_off() {
+        let mut home = Home::rainy();
+        home.sunset = Some(at(17, 1));
+        home.run((9, 0), (20, 58));
+        assert_eq!(home.on_presses().len(), 1, "{:?}", home.presses);
+        assert!(home.on.0, "carried on past sunset");
+        home.run((21, 0), (21, 12));
+        assert!(!home.on.0, "off at 9 PM when the house moves to the battery");
+        assert_eq!(home.off_presses().len(), 1);
+        assert!(home.off_presses()[0] >= at(21, 0) && home.off_presses()[0] < at(21, 6), "{:?}", home.presses);
+        home.run((21, 14), (22, 30));
+        assert_eq!(home.presses.len(), 2, "nothing more is pressed: {:?}", home.presses);
+        assert!(home.memory.geyser.burst_run.is_none());
+    }
+
+    #[test]
+    fn the_noon_run_still_going_at_sunset_carries_on_under_the_same_limit() {
+        let mut home = Home::rainy().cut((19, 20), (20, 30));
+        home.sunset = Some(at(17, 1));
+        home.run((9, 0), (19, 18));
+        assert!(home.on.0 && home.on_presses().len() == 1, "{:?}", home.presses);
+        home.run((19, 20), (19, 40));
+        assert_eq!(home.off_presses().len(), 1, "switched off after the thermostat cut it out: {:?}", home.presses);
+    }
+
+    #[test]
+    fn a_manual_press_that_fails_after_its_retries_leaves_the_days_next_run_going() {
+        let mut home = Home::rainy().cut((13, 30), (14, 0)).cut((15, 30), (16, 0));
+        home.run((9, 0), (10, 58));
+        let load = home.load(at(11, 0));
+        let mut input = day_at(at(11, 0), home.soc, 150.0, load, home.sky, home.config);
+        input.grid_on = Some(true);
+        input.geyser_request = Some(GeyserRequest::Switch(GeyserIntent::On(800.0)));
+        let result = step(&mut home.memory, &input);
+        let command = result.geyser_command.expect("the panel press goes out");
+        home.memory.geyser_sent(&command, at(11, 0), Sent::Failed);
+        assert_eq!(home.memory.geyser.failed_on, None, "a failed manual press must not stop the automation");
+        let mut now = at(11, 2);
+        while now <= at(18, 0) {
+            home.tick(now, None);
+            now += Duration::minutes(2);
+        }
+        let last_on = home.on_presses().into_iter().last().expect("a run still starts");
+        assert_eq!((last_on.hour(), last_on.minute() / 5), (17, 0), "{:?}", home.presses);
+    }
+
+    #[test]
+    fn runs_ask_nothing_raise_no_system_notification_and_a_cut_out_is_not_an_error() {
+        let mut home = Home::rainy().cut((12, 50), (14, 0));
+        let mut now = at(9, 0);
+        while now <= at(13, 30) {
+            let result = home.tick(now, None);
+            assert!(result.asks.is_empty());
+            assert!(result.notify.iter().all(|notice| notice.importance == Importance::Info), "{:?}", result.notify);
+            assert!(result.status.geyser.check.as_ref().is_none_or(|check| check.state != CheckState::NotConfirmed), "{:?}", result.status.geyser.check);
+            now += Duration::minutes(2);
+        }
+        assert_eq!(home.memory.geyser.failed_on, None);
+        assert_eq!(home.off_presses().len(), 1);
+    }
+
+    #[test]
+    fn the_row_says_the_plan_and_the_next_start_then_that_it_runs_until_the_thermostat() {
+        let mut home = Home::rainy().cut((12, 40), (14, 0));
+        let early = home.tick(at(10, 0), None);
+        assert_eq!(
+            early.status.geyser.row.note.as_deref(),
+            Some("Rainy day: heating on the grid from 12, 3 and 5 PM until the thermostat cuts out. Next: 12:00 PM.")
+        );
+        home.run((10, 2), (12, 10));
+        let heating = home.tick(at(12, 12), None);
+        assert_eq!(heating.status.geyser.row.phase, LoadPhase::Running);
+        assert_eq!(heating.status.geyser.row.note.as_deref(), Some("Rainy day: heating on the grid until the thermostat cuts out."));
+        home.run((12, 14), (12, 50));
+        let between = home.tick(at(12, 52), None);
+        assert_eq!(
+            between.status.geyser.row.note.as_deref(),
+            Some("Rainy day: heating on the grid from 12, 3 and 5 PM until the thermostat cuts out. Next: 3:00 PM.")
+        );
+    }
+
+    #[test]
+    fn no_burst_starts_with_the_grid_off_and_one_that_missed_its_window_is_dropped() {
+        let mut home = Home::rainy();
+        home.grid = false;
+        home.run((11, 0), (12, 30));
+        assert!(home.on_presses().is_empty());
+        home.grid = true;
+        home.run((12, 32), (13, 30));
+        assert_eq!(home.on_presses().len(), 1, "the grid is back inside the window");
+
+        let mut late = Home::rainy();
+        late.grid = false;
+        late.run((11, 0), (13, 10));
+        late.grid = true;
+        late.run((13, 12), (14, 50));
+        assert!(late.on_presses().is_empty(), "the noon burst's window closed at 1 PM: {:?}", late.presses);
+        late.run((14, 52), (15, 10));
+        assert_eq!(late.on_presses().len(), 1, "the 3 PM burst still goes");
+    }
+
+    #[test]
+    fn not_today_and_hot_enough_cancel_the_rest_of_the_days_bursts() {
+        let mut skipped = Home::rainy();
+        skipped.run((9, 0), (12, 10));
+        assert!(skipped.on.0);
+        skipped.skip = true;
+        skipped.run((12, 12), (18, 0));
+        assert_eq!(skipped.on_presses().len(), 1, "only the burst already running: {:?}", skipped.presses);
+        assert!(!skipped.on.0, "Not today switches the running burst off");
+
+        let mut early = Home::rainy();
+        early.skip = true;
+        early.run((9, 0), (18, 0));
+        assert!(early.presses.is_empty());
+
+        let mut hot = Home::rainy();
+        hot.run((9, 0), (12, 40));
+        assert_eq!(hot.on_presses().len(), 1);
+        hot.done = true;
+        hot.run((12, 42), (18, 0));
+        assert_eq!(hot.on_presses().len(), 1, "Hot enough cancels the later bursts: {:?}", hot.presses);
+    }
+
+    #[test]
+    fn a_sunny_afternoon_hands_the_geyser_to_the_sun_rule() {
+        let mut home = Home::rainy();
+        home.run((9, 0), (14, 0));
+        assert_eq!(home.on_presses().len(), 1);
+        home.sky = leak(sunny(900.0));
+        let mut now = at(14, 2);
+        let mut sunny_starts = Vec::new();
+        while now <= at(14, 40) {
+            let mut input = day_at(now, 100.0, 1800.0, home.load(now), home.sky, home.config);
+            input.grid_on = Some(true);
+            let result = step(&mut home.memory, &input);
+            if let Some(command) = result.geyser_command {
+                for button in &command.buttons {
+                    if *button == Button::W800 {
+                        home.on.0 = !home.on.0;
+                    }
+                }
+                home.memory.geyser_sent(&command, now, Sent::Pressed);
+                sunny_starts.push((now, command.intent));
+            }
+            now += Duration::minutes(2);
+        }
+        assert!(sunny_starts.iter().any(|(_, intent)| *intent == GeyserIntent::On(800.0)), "{sunny_starts:?}");
+    }
+
+    fn press_800(home: &mut Home, now: NaiveDateTime) {
+        let request = Some(GeyserRequest::Toggle(Button::W800));
+        let result = home.tick(now, request);
+        assert!(result.geyser_command.is_some(), "{:?}", result.notify);
+    }
+
+    #[test]
+    fn a_hand_switched_element_by_day_keeps_heating_past_30_minutes_until_the_thermostat_cuts_out() {
+        let mut home = Home::rainy().cut((11, 50), (12, 20));
+        home.soc = 85.0;
+        home.battery_w = Some(-900.0);
+        home.run((10, 0), (10, 58));
+        press_800(&mut home, at(11, 0));
+        let mut now = at(11, 2);
+        while now <= at(11, 48) {
+            let result = home.tick(now, None);
+            assert!(result.geyser_command.is_none(), "{now}: {:?}", result.status.geyser.row.note);
+            assert_eq!(result.status.geyser.row.note.as_deref(), Some("On by hand until the water is hot."), "{now}");
+            now += Duration::minutes(2);
+        }
+        assert!(home.off_presses().is_empty() && home.on.0, "{:?}", home.presses);
+        home.run((11, 50), (12, 20));
+        assert!(home.off_presses().first().is_some_and(|off| *off >= at(11, 50) && *off < at(11, 56)), "the elements are switched off after the thermostat cut out: {:?}", home.presses);
+        assert_eq!(home.memory.holds.len(), 0);
+    }
+
+    #[test]
+    fn a_hand_switched_element_survives_a_grid_cut_above_the_day_floor_but_not_below_it() {
+        let mut above = Home::rainy();
+        above.soc = 90.0;
+        press_800(&mut above, at(11, 0));
+        above.run((11, 2), (11, 8));
+        above.grid = false;
+        above.run((11, 10), (11, 20));
+        assert!(above.on.0, "the battery is above the day floor: left on");
+
+        let mut below = Home::rainy();
+        below.soc = 70.0;
+        press_800(&mut below, at(11, 0));
+        below.run((11, 2), (11, 8));
+        below.grid = false;
+        below.run((11, 10), (11, 16));
+        assert!(!below.on.0, "grid off with the battery below the day floor: switched off");
+    }
+
+    #[test]
+    fn a_hand_run_that_is_still_heating_at_a_start_time_absorbs_it_and_one_that_was_cut_before_it_does_not() {
+        let mut through = Home::rainy().cut((12, 40), (14, 0));
+        press_800(&mut through, at(11, 10));
+        through.run((11, 12), (12, 38));
+        assert_eq!(through.on_presses().len(), 1, "no press at noon: the hand run is still heating: {:?}", through.presses);
+        through.run((12, 40), (15, 10));
+        assert_eq!(through.off_presses().len(), 1, "{:?}", through.presses);
+        assert_eq!(through.on_presses().len(), 2, "the 3 PM start tops it up: {:?}", through.presses);
+
+        let mut cut = Home::rainy().cut((11, 40), (13, 0));
+        press_800(&mut cut, at(11, 10));
+        cut.run((11, 12), (12, 20));
+        assert_eq!(cut.on_presses().len(), 2, "the noon start tops it up after the cut-out: {:?}", cut.presses);
+    }
+
+    #[test]
+    fn a_remote_press_heard_by_the_esp32_by_day_runs_until_the_thermostat_too() {
+        let mut home = Home::rainy();
+        home.run((10, 0), (10, 58));
+        home.on.0 = true;
+        let mut now = at(11, 0);
+        while now <= at(11, 58) {
+            let mut input = day_at(now, 70.0, 150.0, home.load(now), home.sky, home.config);
+            input.geyser_heard_at = Some(at(10, 59));
+            input.geyser_heard_button = Some(Button::W800);
+            input.battery_w = Some(-900.0);
+            let result = step(&mut home.memory, &input);
+            assert!(result.geyser_command.is_none(), "{now}: {:?}", result.status.geyser.row.note);
+            now += Duration::minutes(2);
+        }
+        assert!(home.memory.holds.iter().all(|hold| hold.day), "{:?}", home.memory.holds);
+        assert!(home.on.0);
+    }
+
+    fn restart(home: &mut Home, saved_at: NaiveDateTime, back_at: NaiveDateTime) {
+        let day = serde_json::to_string(&home.memory.saved_day(saved_at).unwrap()).unwrap();
+        let mut memory = running_app();
+        memory.restore(home.memory.saved(saved_at), back_at);
+        assert!(memory.restore_day(serde_json::from_str(&day).unwrap(), back_at));
+        home.memory = memory;
+    }
+
+    fn next_note(home: &mut Home, now: NaiveDateTime) -> String {
+        home.tick(now, None).status.geyser.row.note.unwrap_or_default()
+    }
+
+    #[test]
+    fn a_restart_during_a_hand_run_keeps_it_running_to_the_thermostat() {
+        let mut home = Home::rainy().cut((15, 20), (16, 0));
+        home.run((13, 0), (14, 2));
+        press_800(&mut home, at(14, 4));
+        home.run((14, 6), (14, 50));
+        assert_eq!(next_note(&mut home, at(14, 52)), "On by hand until the water is hot.");
+        restart(&mut home, at(14, 52), at(14, 58));
+        assert_eq!(next_note(&mut home, at(14, 58)), "On by hand until the water is hot.");
+        home.run((15, 0), (15, 18));
+        assert_eq!(home.on_presses().len(), 1, "only the hand run; nothing at 3 PM: {:?}", home.presses);
+        assert!(home.off_presses().is_empty() && home.on.0);
+    }
+
+    #[test]
+    fn a_restart_mid_run_keeps_the_heated_minutes_and_the_run_goes_on_with_no_second_start() {
+        let mut home = Home::rainy().cut((13, 30), (14, 30));
+        home.run((9, 0), (12, 20));
+        assert!(home.on.0);
+        let before = heated_minutes(&home.memory.geyser.bursts[0]);
+        assert!(before >= 15, "{before}");
+        restart(&mut home, at(12, 20), at(12, 22));
+        assert_eq!(heated_minutes(&home.memory.geyser.bursts[0]), before);
+        assert_eq!(home.memory.geyser.burst_run, Some(0));
+        home.run((12, 22), (13, 28));
+        assert_eq!(home.on_presses().len(), 1, "no second start, no stop at 30 minutes: {:?}", home.presses);
+        assert!(home.off_presses().is_empty());
+        home.run((13, 30), (13, 50));
+        assert_eq!(home.off_presses().len(), 1);
+    }
+
+    #[test]
+    fn a_saved_day_with_half_done_30_minute_bursts_and_holds_without_the_day_flag_loads_and_finishes_as_a_run() {
+        let mut home = Home::rainy();
+        home.run((9, 0), (12, 20));
+        let mut value = serde_json::to_value(home.memory.saved_day(at(12, 20)).unwrap()).unwrap();
+        let geyser = value.get_mut("geyser").unwrap().as_object_mut().unwrap();
+        geyser.insert("bursts".into(), serde_json::json!([{ "heated_s": 900.0, "closed": false }, { "heated_s": 0.0, "closed": false }, { "heated_s": 0.0, "closed": false }]));
+        geyser.insert("burst_run".into(), serde_json::json!(0));
+        value.as_object_mut().unwrap().insert(
+            "holds".into(),
+            serde_json::json!([{ "button": "800", "since": "2026-11-03T12:00:00", "heated_s": 1000.0 }]),
+        );
+        let saved: SavedDay = serde_json::from_value(value).unwrap();
+        let mut memory = running_app();
+        assert!(memory.restore_day(saved, at(12, 22)));
+        assert!(memory.holds.iter().all(|hold| !hold.day), "an old hold keeps the rule it was made under");
+        home.memory = memory;
+        home.memory.holds.clear();
+        home.run((12, 22), (14, 0));
+        assert_eq!(home.off_presses().len(), 0, "{:?}", home.presses);
+        assert!(home.on.0, "the half-done burst is a run now and heats on");
+    }
+
+    #[test]
+    fn a_day_hold_survives_a_restart_and_still_runs_until_the_thermostat() {
+        let mut home = Home::rainy().cut((11, 40), (11, 55));
+        home.run((10, 0), (10, 58));
+        press_800(&mut home, at(11, 0));
+        home.run((11, 2), (11, 14));
+        let held = home.memory.holds.clone();
+        assert_eq!(held.len(), 1);
+        assert!(held[0].day);
+        restart(&mut home, at(11, 14), at(11, 16));
+        assert_eq!(home.memory.holds, held);
+        home.run((11, 16), (11, 38));
+        assert!(home.off_presses().is_empty());
+        home.run((11, 40), (11, 56));
+        assert_eq!(home.off_presses().len(), 1, "{:?}", home.presses);
+    }
+
+    #[test]
+    fn a_saved_day_without_the_burst_fields_still_loads() {
+        let mut home = Home::rainy();
+        home.memory.new_day(at(12, 0).date());
+        let mut value = serde_json::to_value(home.memory.saved_day(at(12, 0)).unwrap()).unwrap();
+        value.as_object_mut().unwrap().remove("holds");
+        let geyser = value.get_mut("geyser").unwrap().as_object_mut().unwrap();
+        for key in ["bursts", "burst_run", "burst_day"] {
+            geyser.remove(key);
+        }
+        let saved: SavedDay = serde_json::from_value(value).unwrap();
+        let mut memory = running_app();
+        assert!(memory.restore_day(saved, at(12, 5)));
+        assert!(memory.holds.is_empty());
+        assert!(memory.geyser.bursts.iter().all(|slot| !slot.closed && slot.heated_s == 0.0));
+    }
+
+    #[test]
+    fn the_next_day_starts_with_every_burst_open() {
+        let mut home = Home::rainy();
+        home.run((13, 0), (14, 2));
+        press_800(&mut home, at(14, 4));
+        home.run((14, 6), (14, 50));
+        let day = serde_json::to_string(&home.memory.saved_day(at(14, 52)).unwrap()).unwrap();
+        let tomorrow = at(9, 0) + Duration::days(1);
+        let mut memory = running_app();
+        memory.restore_day(serde_json::from_str(&day).unwrap(), tomorrow);
+        memory.new_day(tomorrow.date());
+        assert!(memory.geyser.bursts.iter().all(|slot| !slot.closed && slot.heated_s == 0.0));
+        assert!(memory.holds.is_empty() && memory.geyser.burst_run.is_none() && !memory.geyser.burst_day);
+    }
+
+    #[test]
+    fn a_run_starts_after_sunset_when_the_grid_returns_inside_its_window_and_stops_at_the_cut_out() {
+        let mut home = Home::rainy().cut((12, 40), (17, 5)).cut((17, 40), (19, 0));
+        home.sunset = Some(at(17, 1));
+        home.run((9, 0), (14, 48));
+        assert!(!home.memory.geyser.bursts[2].closed);
+        home.grid = false;
+        home.run((14, 50), (17, 4));
+        assert_eq!(home.on_presses().len(), 1, "the noon run was cut out and the 3 PM start found the grid off: {:?}", home.presses);
+        assert!(next_note(&mut home, at(17, 4)).contains("load-shedding"));
+        home.grid = true;
+        home.run((17, 6), (17, 36));
+        let on = home.on_presses();
+        assert_eq!(on.len(), 2, "{:?}", home.presses);
+        assert!(on[1] >= at(17, 6) && on[1] < at(17, 10), "{}", on[1]);
+        assert!(home.on.0, "heating past the old 30 minutes");
+        home.run((17, 38), (17, 56));
+        assert!(!home.on.0, "off after the thermostat cut out");
+    }
+
+    fn clock(hour: u32, minute: u32, second: u32) -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(2026, 11, 3).unwrap().and_hms_opt(hour, minute, second).unwrap()
+    }
+
+    struct Replay {
+        memory: LoadsMemory,
+        config: &'static AutomationConfig,
+        sky: &'static Forecast,
+        commands: Vec<(NaiveDateTime, GeyserCommand)>,
+        pressing: bool,
+    }
+
+    impl Replay {
+        fn at_800(since: NaiveDateTime) -> Replay {
+            let mut memory = sunny_app(since);
+            memory.detector.running.insert(LoadKind::Geyser, Running { watts: 800.0, since });
+            memory.elements.set((true, false), since, "the load shows it drawing 800 W".into());
+            Replay { memory, config: leak(rules_config()), sky: leak(sunny(800.0)), commands: Vec::new(), pressing: true }
+        }
+
+        fn tick(&mut self, now: NaiveDateTime, load: f64, request: Option<GeyserRequest>) -> LoadsStep {
+            self.tick_with(now, load, request, |_| {})
+        }
+
+        fn tick_with(&mut self, now: NaiveDateTime, load: f64, request: Option<GeyserRequest>, adjust: impl Fn(&mut LoadsInput)) -> LoadsStep {
+            let mut input = day_at(now, 100.0, 3000.0, load, self.sky, self.config);
+            input.battery_w = Some(0.0);
+            input.geyser_request = request;
+            adjust(&mut input);
+            let result = step(&mut self.memory, &input);
+            if let Some(command) = &result.geyser_command {
+                self.commands.push((now, command.clone()));
+                if self.pressing {
+                    self.memory.geyser_sent(command, now, Sent::Pressed);
+                }
+            }
+            result
+        }
+
+        fn run(&mut self, readings: &[(u32, u32, u32, f64)]) {
+            for (hour, minute, second, load) in readings {
+                self.tick(clock(*hour, *minute, *second), *load, None);
+            }
+        }
+
+        fn running(&self) -> Option<f64> {
+            self.memory.detector.running(LoadKind::Geyser).map(|running| running.watts)
+        }
+
+        fn check(&self) -> Option<CheckState> {
+            self.memory.geyser.check.as_ref().map(|check| check.state)
+        }
+
+        fn presses_after(&self, from: NaiveDateTime) -> Vec<&(NaiveDateTime, GeyserCommand)> {
+            self.commands.iter().filter(|(at, _)| *at > from).collect()
+        }
+    }
+
+    const DEC16_A_AFTER_PRESS: [(u32, u32, u32, f64); 17] = [
+        (13, 13, 48, 3312.0),
+        (13, 16, 6, 3311.0),
+        (13, 18, 11, 3272.0),
+        (13, 20, 16, 1625.0),
+        (13, 22, 19, 3186.0),
+        (13, 24, 19, 3133.0),
+        (13, 25, 24, 3103.0),
+        (13, 27, 26, 3168.0),
+        (13, 29, 30, 1609.0),
+        (13, 31, 33, 1629.0),
+        (13, 33, 39, 1622.0),
+        (13, 35, 28, 1442.0),
+        (13, 37, 33, 1444.0),
+        (13, 39, 37, 1615.0),
+        (13, 41, 42, 1613.0),
+        (13, 43, 46, 1675.0),
+        (13, 45, 17, 1661.0),
+    ];
+
+    fn replay_a_until_the_press() -> Replay {
+        let mut replay = Replay::at_800(clock(12, 2, 0));
+        replay.pressing = false;
+        replay.run(&[(13, 5, 28, 1150.0), (13, 7, 32, 2816.0), (13, 9, 37, 2795.0)]);
+        replay.pressing = true;
+        let at_press = replay.tick(clock(13, 11, 41), 1216.0, None);
+        assert_eq!(
+            at_press.geyser_command,
+            Some(GeyserCommand { intent: GeyserIntent::On(1200.0), buttons: vec![Button::W1200, Button::W800] }),
+            "the app goes from 800 W to 1200 W by pressing both buttons"
+        );
+        replay
+    }
+
+    #[test]
+    fn a_hotplate_beside_the_press_no_longer_leaves_the_check_open_or_the_level_wrong() {
+        let mut replay = replay_a_until_the_press();
+        let pressed_at = clock(13, 11, 41);
+        replay.tick(clock(13, 13, 48), 3312.0, None);
+        assert!(replay.memory.geyser.pending.is_none());
+        assert_eq!(replay.check(), Some(CheckState::NotConfirmed), "the urgent path may not drop the press and leave the check open");
+        assert!(replay.memory.elements.unsure);
+        assert!(replay.memory.geyser.unknown);
+        for (hour, minute, second, load) in &DEC16_A_AFTER_PRESS[1..] {
+            let result = replay.tick(clock(*hour, *minute, *second), *load, None);
+            if (*hour, *minute) < (13, 29) {
+                assert_ne!(replay.check(), Some(CheckState::Checking));
+                assert_eq!(replay.running(), Some(800.0), "{hour}:{minute} the swings don't move the belief");
+            }
+            assert!(result.geyser_command.is_none(), "{hour}:{minute} no press on a guess");
+        }
+        assert!(replay.presses_after(pressed_at).is_empty(), "{:?}", replay.presses_after(pressed_at));
+        assert_eq!(replay.running(), Some(1200.0), "the hotplate cycling off shows the 400 W step");
+        assert_eq!(replay.memory.elements.selected, Some((false, true)));
+        assert!(!replay.memory.elements.unsure && !replay.memory.geyser.unknown);
+        assert_eq!(replay.check(), Some(CheckState::Confirmed));
+
+        let tap = replay.tick(clock(13, 45, 31), 1661.0, Some(GeyserRequest::Toggle(Button::W800)));
+        assert_eq!(tap.geyser_command, Some(GeyserCommand { intent: GeyserIntent::On(2000.0), buttons: vec![Button::W800] }), "800 W goes on beside the 1200 W");
+        assert!(tap.notify.iter().any(|notice| notice.body.contains("switching that element on")), "{:?}", tap.notify);
+        replay.run(&[(13, 45, 39, 1680.0), (13, 46, 45, 2619.0), (13, 48, 56, 2574.0), (13, 51, 0, 2500.0)]);
+        assert_eq!(replay.running(), Some(2000.0));
+        assert_eq!(replay.check(), Some(CheckState::Confirmed));
+    }
+
+    #[test]
+    fn another_load_coming_on_is_not_taken_as_the_geyser_changing_level() {
+        let mut replay = Replay::at_800(clock(12, 2, 0));
+        replay.run(&[(14, 31, 57, 1008.0)]);
+        let press = replay.tick(clock(14, 33, 11), 1012.0, Some(GeyserRequest::Toggle(Button::W1200))).geyser_command.unwrap();
+        assert_eq!(press.buttons, vec![Button::W1200]);
+        let back = replay.tick(clock(14, 33, 42), 2399.0, Some(GeyserRequest::Switch(GeyserIntent::On(800.0)))).geyser_command.unwrap();
+        assert_eq!(back, GeyserCommand { intent: GeyserIntent::On(800.0), buttons: vec![Button::W1200] });
+        replay.run(&[(14, 36, 8, 1173.0), (14, 38, 12, 1170.0), (14, 40, 15, 1178.0), (14, 41, 44, 1171.0)]);
+        assert_eq!(replay.running(), Some(800.0));
+        assert_eq!(replay.check(), Some(CheckState::Confirmed));
+        let before = replay.commands.len();
+        for (hour, minute, second, load) in [(14, 43, 37, 1592.0), (14, 43, 47, 1592.0), (14, 45, 50, 1600.0)] {
+            let result = replay.tick(clock(hour, minute, second), load, None);
+            assert_eq!(replay.running(), Some(800.0), "{minute}:{second} +421 W is some other load");
+            assert_eq!(replay.memory.elements.selected, Some((true, false)));
+            assert!(result.geyser_command.is_none());
+        }
+        assert_eq!(replay.commands.len(), before, "no press on a step nobody asked for");
+    }
+
+    #[test]
+    fn an_unexplained_step_after_a_confirmed_press_is_left_alone_but_the_remote_and_the_thermostat_still_count() {
+        let mut quiet = Replay::at_800(clock(11, 0, 0));
+        quiet.run(&[(11, 2, 0, 1100.0), (11, 4, 0, 1100.0), (11, 6, 0, 1520.0)]);
+        assert_eq!(quiet.running(), Some(800.0));
+        quiet.run(&[(11, 8, 0, 1110.0), (11, 10, 0, 1090.0), (11, 12, 0, 300.0)]);
+        assert_eq!(quiet.running(), None, "the load falling by the running level is its thermostat");
+
+        let mut heard = Replay::at_800(clock(11, 0, 0));
+        heard.run(&[(11, 2, 0, 1100.0)]);
+        heard.tick_with(clock(11, 4, 0), 1500.0, None, |input| {
+            input.geyser_heard_at = Some(clock(11, 3, 0));
+            input.geyser_heard_button = Some(Button::W1200);
+        });
+        assert_eq!(heard.running(), Some(1200.0), "the family's remote was heard: the step is read as before");
+    }
+
+    #[test]
+    fn a_press_judged_on_the_change_confirms_on_the_first_clean_reading_as_before() {
+        let mut replay = Replay::at_800(clock(11, 0, 0));
+        replay.run(&[(11, 1, 0, 1100.0), (11, 2, 0, 1100.0)]);
+        let press = GeyserCommand { intent: GeyserIntent::On(1200.0), buttons: vec![Button::W1200, Button::W800] };
+        replay.memory.geyser_sent(&press, clock(11, 2, 0), Sent::Pressed);
+        replay.tick(clock(11, 3, 0), 1100.0, None);
+        assert_eq!(replay.check(), Some(CheckState::Checking), "inside the settling time");
+        let first = replay.tick(clock(11, 4, 0), 1500.0, None);
+        assert_eq!(replay.check(), Some(CheckState::Confirmed));
+        assert_eq!(replay.running(), Some(1200.0));
+        assert!(first.notify.iter().any(|notice| notice.body.starts_with("Confirmed: the geyser is on at 1200 W")), "{:?}", first.notify);
+        assert!(first.geyser_command.is_none());
+
+        let mut off = Replay::at_800(clock(11, 0, 0));
+        off.run(&[(11, 1, 0, 1100.0), (11, 2, 0, 1100.0)]);
+        off.memory.geyser_sent(&GeyserCommand { intent: GeyserIntent::Off, buttons: vec![Button::W800] }, clock(11, 2, 0), Sent::Pressed);
+        off.tick(clock(11, 4, 0), 300.0, None);
+        assert_eq!(off.check(), Some(CheckState::Confirmed));
+        assert_eq!(off.running(), None);
+    }
+
+    #[test]
+    fn a_belief_that_was_wrong_is_corrected_from_the_sign_of_the_change() {
+        let config = rules_config();
+        let base = PressJudge {
+            sent_at: clock(11, 0, 0),
+            before_w: 1100.0,
+            believed_w: Some(800.0),
+            pressed: (true, false),
+            intent: GeyserIntent::Off,
+            blind: false,
+            calm: true,
+            readings: Vec::new(),
+            late: false,
+            moved: false,
+        };
+        let with = |before_w: f64, readings: &[f64], calm: bool| PressJudge { before_w, calm, readings: readings.to_vec(), ..base.clone() };
+
+        let right = judge_outcome(&with(1100.0, &[300.0], true), &config).expect("the load fell by the 800 W element: it was on");
+        assert_eq!((right.prior, right.after), ((true, false), (false, false)));
+
+        assert!(judge_outcome(&with(1100.0, &[1900.0], true), &config).is_none(), "a lone rise could be another load: the belief stands for now");
+        let wrong = judge_outcome(&with(1100.0, &[1900.0, 1905.0], true), &config).expect("two clean rises: it was off and is on now");
+        assert_eq!((wrong.prior, wrong.after), ((false, false), (true, false)));
+        assert!(judge_outcome(&with(1100.0, &[1900.0, 1905.0], false), &config).is_none(), "a load that was moving before the press doesn't overturn the belief");
+        assert!(judge_outcome(&with(1100.0, &[1900.0, 1905.0, 1100.0], true), &config).is_none(), "a reading that doesn't agree stops it");
+
+        let impossible = judge_outcome(&with(300.0, &[1100.0], false), &config).expect("nothing could have been drawing 800 W at 300 W");
+        assert_eq!((impossible.prior, impossible.after), ((false, false), (true, false)));
+
+        let both = PressJudge { pressed: (true, true), believed_w: Some(800.0), ..with(1216.0, &[3300.0], true) };
+        assert!(judge_outcome(&both, &config).is_none(), "+2084 W would mean both elements came on from off, which the belief and the first reading can't tell from a 1650 W hotplate");
+        let both = PressJudge { pressed: (true, true), believed_w: Some(800.0), ..with(1216.0, &[1625.0], true) };
+        let up = judge_outcome(&both, &config).expect("+409 W is 800 W off and 1200 W on");
+        assert_eq!((up.prior, up.after), ((true, false), (false, true)));
+    }
+
+    #[test]
+    fn a_press_the_load_never_explains_ends_unconfirmed_and_the_level_is_unknown() {
+        let mut replay = Replay::at_800(clock(11, 0, 0));
+        replay.run(&[(11, 1, 0, 1100.0), (11, 2, 0, 1100.0)]);
+        replay.memory.geyser_sent(&GeyserCommand { intent: GeyserIntent::Off, buttons: vec![Button::W800] }, clock(11, 2, 0), Sent::Pressed);
+        let mut last = None;
+        for (minute, load) in [(4, 1450.0), (6, 1500.0), (8, 1400.0), (10, 1480.0)] {
+            last = Some(replay.tick(clock(11, minute, 0), load, None));
+            assert_eq!(replay.check(), Some(CheckState::Checking), "11:{minute:02} still inside the ten minutes");
+            assert!(last.as_ref().unwrap().geyser_command.is_none(), "a press that went in another direction isn't repeated on a guess");
+        }
+        assert!(replay.memory.geyser.pending.is_some());
+        let ended = replay.tick(clock(11, 12, 30), 1460.0, None);
+        assert_eq!(replay.check(), Some(CheckState::NotConfirmed));
+        assert!(replay.memory.geyser.pending.is_none());
+        assert!(replay.memory.elements.unsure && replay.memory.geyser.unknown);
+        assert!(ended.notify.iter().any(|notice| notice.body.contains("doesn't know which of the geyser's elements are on")), "{:?}", ended.notify);
+        assert!(ended.status.geyser.elements.as_ref().is_some_and(|elements| elements.unsure));
+        drop(last);
+    }
+
+    #[test]
+    fn while_the_level_is_unknown_nothing_is_pressed_automatically() {
+        let (config, sky) = (leak(rules_config()), leak(sunny(800.0)));
+        let ready = |unknown: bool| {
+            let mut memory = sunny_app(at(11, 0));
+            memory.geyser.unknown = unknown;
+            let mut last = None;
+            for minute in [0, 2, 4, 6] {
+                last = Some(step(&mut memory, &day_at(at(11, minute), 100.0, 400.0, 300.0 + f64::from(minute), sky, config)));
+            }
+            (last.unwrap(), memory)
+        };
+        let (known, _) = ready(false);
+        assert!(known.geyser_command.is_some(), "this is a morning the app switches the geyser on");
+        let (unsure, memory) = ready(true);
+        assert!(unsure.geyser_command.is_none());
+        assert!(memory.geyser.unknown);
+    }
+
+    #[test]
+    fn an_overloaded_house_with_the_level_unknown_alerts_the_family_instead_of_toggling() {
+        let mut replay = Replay::at_800(clock(11, 0, 0));
+        replay.run(&[(11, 1, 0, 1100.0)]);
+        replay.memory.geyser.unknown = true;
+        let first = replay.tick(clock(11, 3, 0), 3400.0, None);
+        assert!(first.geyser_command.is_none());
+        assert!(first.notify.iter().any(|notice| notice.importance == Importance::Alert && notice.body.contains("presses nothing")), "{:?}", first.notify);
+        let again = replay.tick(clock(11, 5, 0), 3410.0, None);
+        assert!(again.geyser_command.is_none());
+        assert!(again.notify.iter().all(|notice| notice.importance != Importance::Alert), "the same alert isn't raised twice");
+    }
+
+    #[test]
+    fn a_manual_press_while_the_level_is_unknown_says_nothing_about_on_or_off_and_the_load_settles_it() {
+        for (before, after, state) in [(1100.0, 300.0, "off"), (300.0, 1100.0, "on at 800 W")] {
+            let mut replay = Replay::at_800(clock(11, 0, 0));
+            replay.run(&[(11, 1, 0, before), (11, 2, 0, before)]);
+            replay.memory.geyser.unknown = true;
+            replay.memory.elements.unsure = true;
+            let tap = replay.tick(clock(11, 3, 0), before, Some(GeyserRequest::Toggle(Button::W800)));
+            assert_eq!(tap.geyser_command.as_ref().map(|command| command.buttons.clone()), Some(vec![Button::W800]), "manual presses always go through");
+            assert!(tap.notify.iter().any(|notice| notice.body == "Pressed 800 W; checking whether it went on or off."), "{:?}", tap.notify);
+            assert!(tap.notify.iter().all(|notice| !notice.body.contains("switching that element")));
+            let check = replay.memory.geyser.check.clone().unwrap();
+            assert_eq!(check.action, "Pressed 800 W");
+            assert_eq!(check.note, "Pressed 800 W; checking whether it went on or off.");
+            assert!(replay.memory.geyser.pending.is_none());
+
+            let settled = replay.tick(clock(11, 5, 30), after, None);
+            assert_eq!(replay.check(), Some(CheckState::Confirmed));
+            assert!(!replay.memory.geyser.unknown && !replay.memory.elements.unsure);
+            assert_eq!(replay.memory.elements.selected, Some((after > before, false)));
+            assert!(settled.notify.iter().any(|notice| notice.body.contains(state)), "{state}: {:?}", settled.notify);
+            assert!(settled.geyser_command.is_none());
+        }
+    }
+
+    mod auto_off_tests;
+    mod day_run_tests;
+    mod press_check_tests;
+    mod night_run_tests;
+    mod topup_tests;
 }

@@ -1,3 +1,4 @@
+import { InfoHint } from "@/components/shared/InfoHint";
 import { cn } from "@/lib/utils";
 
 interface BudgetBarProps {
@@ -63,10 +64,14 @@ export function BudgetBar({ soc, floor, reserve, projected, projectedLabel }: Bu
         </span>
       </div>
       <figcaption className="flex flex-wrap gap-x-4 gap-y-1 text-micro text-muted-foreground tabular-nums">
-        <Legend swatch="viz-hatch bg-muted" label={`Floor ${Math.round(floorAt)}%`} />
+        <Legend swatch="viz-hatch bg-muted" label={`Floor ${Math.round(floorAt)}%`} hint="The lowest the battery is allowed to go. The reserve never goes below it." />
         {reserveAt != null ? (
           <>
-            <Legend swatch="bg-[var(--viz-context-strong)]" label={`Backup to ${Math.round(reserveAt)}%`} />
+            <Legend
+              swatch="bg-[var(--viz-context-strong)]"
+              label={`Backup to ${Math.round(reserveAt)}%`}
+              hint="The reserve: the battery level where the house goes back to Solar mode and the rest is kept as backup."
+            />
             <Legend
               swatch="bg-[var(--viz-accent)]"
               label={spending ? `Spending ${Math.round(level)}% → ${Math.round(reserveAt)}%` : "Nothing to spend"}
@@ -81,11 +86,12 @@ export function BudgetBar({ soc, floor, reserve, projected, projectedLabel }: Bu
   );
 }
 
-function Legend({ swatch, label }: { swatch: string; label: string }) {
+function Legend({ swatch, label, hint }: { swatch: string; label: string; hint?: string }) {
   return (
     <span className="inline-flex items-center gap-1.5">
       <span className={cn("inline-block h-2.5 w-3 rounded-[2px]", swatch)} aria-hidden />
       {label}
+      {hint ? <InfoHint text={hint} label={`About ${label}`} /> : null}
     </span>
   );
 }

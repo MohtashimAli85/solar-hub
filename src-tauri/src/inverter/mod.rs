@@ -5,6 +5,7 @@ pub mod local;
 pub mod sources;
 pub mod types;
 pub mod watchpower;
+pub mod watchpower_loads;
 pub mod watchpower_history;
 
 use std::sync::Arc;

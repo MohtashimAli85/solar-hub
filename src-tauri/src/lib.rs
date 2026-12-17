@@ -10,6 +10,7 @@ use storage::{
 };
 use tracing_appender::non_blocking::WorkerGuard;
 
+pub mod ai;
 pub mod automation;
 pub mod battery;
 pub mod computer;
@@ -170,6 +171,10 @@ pub fn run() {
             inverter::sources::set_watchpower_panel_watts,
             inverter::sources::get_watchpower_outlook,
             inverter::sources::get_watchpower_sun_loads,
+            inverter::sources::get_watchpower_loads,
+            inverter::sources::save_watchpower_load,
+            inverter::sources::remove_watchpower_load,
+            inverter::sources::mark_watchpower_load,
             inverter::sources::get_watchpower_appliances,
             inverter::sources::add_watchpower_appliance,
             inverter::sources::update_watchpower_appliance,
@@ -181,6 +186,8 @@ pub fn run() {
             inverter::sources::remove_solar_account,
             automation::commands::get_automation_config,
             automation::commands::update_automation_config,
+            automation::commands::get_geyser_topups,
+            automation::commands::set_geyser_topups,
             energy::commands::get_energy_summary,
             energy::commands::set_bill_reading,
             energy::commands::set_active_meter,
@@ -227,6 +234,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
             storage::init_keychain_service(&app.config().identifier);
             let handle = start_logging(app);
@@ -248,6 +256,13 @@ pub fn run() {
             let watchpower_energy = energy::watchpower::WatchPowerEnergy::new(&handle, history.root().to_path_buf());
             let automation =
                 AutomationState::new(automation_config, history, storage::load_saved_days(&handle));
+            match ai::provider_count(&handle) {
+                Ok(count) => automation.init_ai_providers(count),
+                Err(error) => {
+                    tracing::warn!("could not read the AI providers at startup: {error}");
+                    ai::spawn_provider_retry(handle.clone(), automation.clone());
+                }
+            }
             if let Ok(mut appliances) = automation.appliances.try_lock() {
                 *appliances = storage::load_appliances(&handle);
             }
@@ -334,6 +349,10 @@ pub fn run() {
             inverter::sources::set_watchpower_panel_watts,
             inverter::sources::get_watchpower_outlook,
             inverter::sources::get_watchpower_sun_loads,
+            inverter::sources::get_watchpower_loads,
+            inverter::sources::save_watchpower_load,
+            inverter::sources::remove_watchpower_load,
+            inverter::sources::mark_watchpower_load,
             inverter::sources::get_watchpower_appliances,
             inverter::sources::add_watchpower_appliance,
             inverter::sources::update_watchpower_appliance,
@@ -343,12 +362,17 @@ pub fn run() {
             inverter::sources::show_watchpower_device,
             inverter::sources::remove_watchpower_account,
             inverter::sources::remove_solar_account,
-            inverter::commands::extra_groq_key_count,
-            inverter::commands::add_extra_groq_key,
-            inverter::commands::remove_extra_groq_key,
+            ai::commands::ai_providers_get,
+            ai::commands::ai_providers_save,
+            ai::commands::ai_providers_reorder,
+            ai::commands::ai_provider_test,
+            ai::commands::ai_provider_models,
+            ai::commands::ai_automation_status,
             automation::commands::get_automation_status,
             automation::commands::get_automation_config,
             automation::commands::update_automation_config,
+            automation::commands::get_geyser_topups,
+            automation::commands::set_geyser_topups,
             automation::commands::force_automation_check,
             automation::commands::refresh_forecast,
             automation::commands::get_automation_insights,
@@ -371,6 +395,7 @@ pub fn run() {
             automation::commands::hotplate_done,
             automation::commands::skip_hotplate_today,
             automation::commands::get_geyser_remote,
+            automation::commands::get_geyser_jobs,
             automation::commands::press_geyser_button,
             automation::commands::switch_geyser,
             automation::commands::toggle_geyser_element,

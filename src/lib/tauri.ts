@@ -1,11 +1,17 @@
 import { invoke } from "./transport";
 import type {
+  AiAutomationStatus,
+  AiProviderEntry,
+  AiProviderInput,
+  AiProviderModelsResult,
+  AiProviderTestResult,
   ApplianceSpec,
   AppSettings,
   AutomationConfig,
   AutomationDecision,
   AutomationInsights,
   AutomationStatus,
+  GeyserTopups,
   BatteryReading,
   LivePoint,
   LocalStatus,
@@ -24,6 +30,7 @@ import type {
   DiscoveredDevice,
   EnergySummary,
   GeyserButton,
+  GeyserJob,
   GeyserRemoteStatus,
   MeterInfo,
   MeterNumber,
@@ -38,6 +45,9 @@ import type {
   SolarOutlook,
   WatchPowerAccount,
   WatchPowerSunLoads,
+  WatchLoad,
+  WatchLoadMark,
+  LoadKind,
   WatchPowerDevice,
   WatchPowerReading,
   TuyaCloudDevice,
@@ -149,6 +159,15 @@ export const getWatchpowerOutlook = (sn: string, refresh = false) =>
 
 export const getWatchpowerSunLoads = (sn: string) => invoke<WatchPowerSunLoads>("get_watchpower_sun_loads", { sn });
 
+export const getWatchpowerLoads = (sn: string) => invoke<WatchLoad[]>("get_watchpower_loads", { sn });
+
+export const saveWatchpowerLoad = (sn: string, load: WatchLoad) => invoke<WatchLoad[]>("save_watchpower_load", { sn, load });
+
+export const removeWatchpowerLoad = (sn: string, kind: LoadKind) => invoke<WatchLoad[]>("remove_watchpower_load", { sn, kind });
+
+export const markWatchpowerLoad = (sn: string, kind: LoadKind, mark: WatchLoadMark | null) =>
+  invoke<void>("mark_watchpower_load", { sn, kind, mark });
+
 export const getWatchpowerAppliances = () => invoke<ApplianceList>("get_watchpower_appliances");
 
 export const addWatchpowerAppliance = (name: string, appliance: ApplianceSpec) =>
@@ -199,6 +218,11 @@ export const getAutomationConfig = () =>
 export const updateAutomationConfig = (config: AutomationConfig) =>
   invoke<AutomationConfig>("update_automation_config", { config });
 
+export const getGeyserTopups = () => invoke<GeyserTopups>("get_geyser_topups");
+
+export const setGeyserTopups = (topups: GeyserTopups) =>
+  invoke<GeyserTopups>("set_geyser_topups", { topups });
+
 export const forceAutomationCheck = () => invoke<void>("force_automation_check");
 
 export const refreshForecast = () => invoke<void>("refresh_forecast");
@@ -232,6 +256,7 @@ export const skipHotplateToday = () => invoke<AutomationStatus>("skip_hotplate_t
 export const readScooterNow = (powerCycle: boolean) => invoke<ScooterReading>("read_scooter_now", { powerCycle });
 
 export const getGeyserRemote = () => invoke<GeyserRemoteStatus>("get_geyser_remote");
+export const getGeyserJobs = () => invoke<GeyserJob[]>("get_geyser_jobs");
 
 export const pressGeyserButton = (name: GeyserButton) => invoke<void>("press_geyser_button", { name });
 export const switchGeyser = (watts: number | null) => invoke<void>("switch_geyser", { watts });
@@ -286,9 +311,18 @@ export const setRemoteEnabled = (enabled: boolean) => invoke<RemoteStatus>("set_
 export const regenerateRemotePin = () => invoke<RemoteStatus>("regenerate_remote_pin");
 
 export const removeRemotePhone = (id: string) => invoke<RemoteStatus>("remove_remote_phone", { id });
-export const extraGroqKeyCount = () => invoke<number>("extra_groq_key_count");
-export const addExtraGroqKey = (key: string) => invoke<number>("add_extra_groq_key", { key });
-export const removeExtraGroqKey = (index: number) => invoke<number>("remove_extra_groq_key", { index });
+
+export const getAiProviders = () => invoke<AiProviderEntry[]>("ai_providers_get");
+
+export const saveAiProviders = (entries: AiProviderInput[]) => invoke<AiProviderEntry[]>("ai_providers_save", { entries });
+
+export const reorderAiProviders = (ids: string[]) => invoke<AiProviderEntry[]>("ai_providers_reorder", { ids });
+
+export const testAiProvider = (entry: AiProviderInput) => invoke<AiProviderTestResult>("ai_provider_test", { entry });
+
+export const listAiProviderModels = (entry: AiProviderInput) => invoke<AiProviderModelsResult>("ai_provider_models", { entry });
+
+export const getAiAutomationStatus = () => invoke<AiAutomationStatus>("ai_automation_status");
 
 // — Tuya smart switches —
 

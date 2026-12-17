@@ -20,7 +20,7 @@ export function InverterPage() {
 
   const settings = settingsHook.settings ?? snapshotHook.snapshot?.settings ?? null;
   const isBusy =
-    snapshotHook.isLoading || settingsHook.isFetching || deviceDetailsHook.isLoading;
+    snapshotHook.isFetching || settingsHook.isFetching || deviceDetailsHook.isFetching;
   const error = snapshotHook.error ?? settingsHook.error;
   const snapshot = snapshotHook.snapshot;
 

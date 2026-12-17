@@ -9,6 +9,7 @@ use crate::automation::config::AutomationConfig;
 use crate::household::Household;
 use crate::inverter::local::LocalSettings;
 use crate::inverter::watchpower_history::SolarRecord;
+use crate::inverter::watchpower_loads::LoadsBook;
 use crate::energy::EnergyConfig;
 use crate::remote::RemoteConfig;
 
@@ -16,7 +17,9 @@ const SETTINGS_STORE: &str = "settings.json";
 const AUTOMATION_STORE: &str = "automation.json";
 const WATCHPOWER_STORE: &str = "watchpower.json";
 const WATCHPOWER_SOLAR_STORE: &str = "watchpower-solar.json";
+const WATCHPOWER_LOADS_STORE: &str = "watchpower-loads.json";
 const HOUSEHOLD_STORE: &str = "household.json";
+const TOPUPS_STORE: &str = "geyser-topups.json";
 pub const PRODUCTION_IDENTIFIER: &str = "com.mohtashimali.solarhub";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -35,10 +38,6 @@ pub struct AppSettings {
     pub longitude: Option<f64>,
     #[serde(default)]
     pub node_path: String,
-    #[serde(skip)]
-    pub has_gemini_api_key: bool,
-    #[serde(skip)]
-    pub has_groq_api_key: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -219,6 +218,22 @@ pub fn save_watchpower_appliances(app: &AppHandle, household: &Household) -> Res
     store.save().map_err(|error| error.to_string())
 }
 
+pub fn load_watchpower_loads(app: &AppHandle) -> LoadsBook {
+    app.store(WATCHPOWER_LOADS_STORE)
+        .ok()
+        .and_then(|store| store.get("book"))
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_watchpower_loads(app: &AppHandle, book: &LoadsBook) -> Result<(), String> {
+    let store = app
+        .store(WATCHPOWER_LOADS_STORE)
+        .map_err(|error| error.to_string())?;
+    store.set("book", json!(book));
+    store.save().map_err(|error| error.to_string())
+}
+
 pub fn load_watchpower_solar(app: &AppHandle) -> SolarRecord {
     app.store(WATCHPOWER_SOLAR_STORE)
         .ok()
@@ -325,8 +340,32 @@ pub fn save_hotplate_skip_on(app: &AppHandle, date: chrono::NaiveDate) -> Result
     save_done_on(app, "hotplate_skip_on", date)
 }
 
+pub fn load_geyser_topups(app: &AppHandle) -> crate::automation::loads::GeyserTopups {
+    let saved = app
+        .store(TOPUPS_STORE)
+        .ok()
+        .and_then(|store| store.get("topups"))
+        .and_then(|value| serde_json::from_value(value).ok());
+    if let Some(saved) = saved {
+        return saved;
+    }
+    let existing = app.store(AUTOMATION_STORE).ok().is_some_and(|store| store.get("config").is_some());
+    let first = crate::automation::loads::GeyserTopups::first_run(existing);
+    if let Err(error) = save_geyser_topups(app, &first) {
+        tracing::warn!("could not save the first top-up settings: {error}");
+    }
+    first
+}
+
+pub fn save_geyser_topups(app: &AppHandle, topups: &crate::automation::loads::GeyserTopups) -> Result<(), String> {
+    let store = app.store(TOPUPS_STORE).map_err(|error| error.to_string())?;
+    store.set("topups", json!(topups));
+    store.save().map_err(|error| error.to_string())
+}
+
 pub fn load_saved_days(app: &AppHandle) -> crate::automation::SavedDays {
     crate::automation::SavedDays {
+        topups: load_geyser_topups(app),
         water_done_on: load_water_done_on(app),
         geyser_done_on: load_geyser_done_on(app),
         geyser_skip_on: load_geyser_skip_on(app),
@@ -387,26 +426,16 @@ pub fn update_household<T>(
 }
 
 fn load_household_unlocked(app: &AppHandle) -> Household {
-    let saved = app
-        .store(HOUSEHOLD_STORE)
-        .ok()
-        .and_then(|store| store.get("household"))
-        .and_then(|value| serde_json::from_value(value).ok());
-    if let Some(household) = saved {
-        return household;
-    }
+    let saved = app.store(HOUSEHOLD_STORE).ok().and_then(|store| store.get("household"));
     let automation = app.store(AUTOMATION_STORE).ok();
     let saved_config = automation.as_ref().and_then(|store| store.get("config"));
-    let existing = saved_config.is_some();
-    let config = AutomationConfig::from_saved(saved_config);
-    let appliances: Vec<crate::automation::loads::Appliance> = automation
-        .and_then(|store| store.get(APPLIANCES_KEY))
-        .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default();
-    let has_saved_ble_device = load_saved_ble_device(app).is_some_and(|device| device.is_set());
-    let household = Household::seed_with_saved_battery(config, &appliances, existing, has_saved_ble_device);
-    if let Err(error) = write_household(app, &household) {
-        tracing::warn!("could not save the first device list: {error}");
+    let saved_appliances = automation.and_then(|store| store.get(APPLIANCES_KEY));
+    let saved_ble = app.store(SETTINGS_STORE).ok().and_then(|store| store.get("saved_ble_device"));
+    let (household, first_time) = Household::from_saved(saved, saved_config, saved_appliances, saved_ble);
+    if first_time {
+        if let Err(error) = write_household(app, &household) {
+            tracing::warn!("could not save the first device list: {error}");
+        }
     }
     household
 }
@@ -441,6 +470,70 @@ pub fn save_saved_loads(app: &AppHandle, saved: &crate::automation::loads::Saved
         .store(AUTOMATION_STORE)
         .map_err(|error| error.to_string())?;
     store.set(SAVED_LOADS_KEY, json!(saved));
+    store.save().map_err(|error| error.to_string())
+}
+
+const AUTO_OFF_HANDLED_KEY: &str = "auto_off_handled";
+
+pub fn load_auto_off_handled(app: &AppHandle) -> Option<crate::geyser::lease::Fired> {
+    app.store(AUTOMATION_STORE)
+        .ok()
+        .and_then(|store| store.get(AUTO_OFF_HANDLED_KEY))
+        .and_then(|value| serde_json::from_value(value).ok())
+}
+
+pub fn save_auto_off_handled(app: &AppHandle, fired: &crate::geyser::lease::Fired) -> Result<(), String> {
+    let store = app.store(AUTOMATION_STORE).map_err(|error| error.to_string())?;
+    store.set(AUTO_OFF_HANDLED_KEY, json!(fired));
+    store.save().map_err(|error| error.to_string())
+}
+
+const SAVED_DAY_KEY: &str = "day_state";
+const SAVED_MODES_KEY: &str = "modes_saved";
+const GRID_CHARGE_KEY: &str = "grid_charge";
+
+pub fn load_saved_day(app: &AppHandle) -> Option<crate::automation::loads::SavedDay> {
+    app.store(AUTOMATION_STORE)
+        .ok()
+        .and_then(|store| store.get(SAVED_DAY_KEY))
+        .and_then(|value| serde_json::from_value(value).ok())
+}
+
+pub fn save_saved_day(app: &AppHandle, saved: &crate::automation::loads::SavedDay) -> Result<(), String> {
+    let store = app
+        .store(AUTOMATION_STORE)
+        .map_err(|error| error.to_string())?;
+    store.set(SAVED_DAY_KEY, json!(saved));
+    store.save().map_err(|error| error.to_string())
+}
+
+pub fn load_saved_modes(app: &AppHandle) -> Option<crate::automation::runner::SavedModes> {
+    app.store(AUTOMATION_STORE)
+        .ok()
+        .and_then(|store| store.get(SAVED_MODES_KEY))
+        .and_then(|value| serde_json::from_value(value).ok())
+}
+
+pub fn save_saved_modes(app: &AppHandle, saved: &crate::automation::runner::SavedModes) -> Result<(), String> {
+    let store = app
+        .store(AUTOMATION_STORE)
+        .map_err(|error| error.to_string())?;
+    store.set(SAVED_MODES_KEY, json!(saved));
+    store.save().map_err(|error| error.to_string())
+}
+
+pub fn load_grid_charge(app: &AppHandle) -> Option<crate::automation::runner::SavedGridCharge> {
+    app.store(AUTOMATION_STORE)
+        .ok()
+        .and_then(|store| store.get(GRID_CHARGE_KEY))
+        .and_then(|value| serde_json::from_value(value).ok())
+}
+
+pub fn save_grid_charge(app: &AppHandle, saved: &crate::automation::runner::SavedGridCharge) -> Result<(), String> {
+    let store = app
+        .store(AUTOMATION_STORE)
+        .map_err(|error| error.to_string())?;
+    store.set(GRID_CHARGE_KEY, json!(saved));
     store.save().map_err(|error| error.to_string())
 }
 
@@ -640,16 +733,8 @@ pub fn get_gemini_api_key() -> Result<Option<String>, String> {
     keychain_get(GEMINI_API_KEY_ACCOUNT)
 }
 
-pub fn save_gemini_api_key(key: &str) -> Result<(), String> {
-    keychain_save(GEMINI_API_KEY_ACCOUNT, key)
-}
-
 pub fn get_groq_api_key() -> Result<Option<String>, String> {
     keychain_get(GROQ_API_KEY_ACCOUNT)
-}
-
-pub fn save_groq_api_key(key: &str) -> Result<(), String> {
-    keychain_save(GROQ_API_KEY_ACCOUNT, key)
 }
 
 /// More Groq keys, tried in turn when the first one is busy or out of quota.
@@ -659,8 +744,20 @@ pub fn get_extra_groq_keys() -> Result<Vec<String>, String> {
         .unwrap_or_default())
 }
 
-pub fn save_extra_groq_keys(keys: &[String]) -> Result<(), String> {
-    keychain_save(EXTRA_GROQ_KEYS_ACCOUNT, &keys.join("\n"))
+fn ai_key_account(id: &str) -> String {
+    format!("ai-key-{id}")
+}
+
+pub fn get_ai_key(id: &str) -> Result<Option<String>, String> {
+    keychain_get(&ai_key_account(id))
+}
+
+pub fn save_ai_key(id: &str, key: &str) -> Result<(), String> {
+    keychain_save(&ai_key_account(id), key)
+}
+
+pub fn clear_ai_key(id: &str) -> Result<(), String> {
+    keychain_clear(&ai_key_account(id))
 }
 
 #[cfg(test)]

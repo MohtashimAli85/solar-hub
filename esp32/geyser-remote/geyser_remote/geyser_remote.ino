@@ -9,6 +9,7 @@
 #include <IRrecv.h>
 #include <IRutils.h>
 #include "secrets.h"
+#include "auto_off.h"
 
 const uint16_t IR_LED_PIN = 25;
 const uint16_t IR_RECEIVER_PIN = 34;
@@ -170,6 +171,10 @@ bool wifiChangePending = false;
 bool wifiUp = false;
 int wifiFailReason = 0;
 
+void saveAutoOff(uint32_t word);
+void pressAutoOff(uint8_t mask);
+autooff::Timer autoOff(saveAutoOff, pressAutoOff);
+
 String hex(uint64_t value) {
   return "0x" + uint64ToString(value, 16);
 }
@@ -248,6 +253,80 @@ void markPressed(const String &name) {
   Serial.println("Pressed " + name);
 }
 
+void saveAutoOff(uint32_t word) {
+  prefs.putUInt("ao", word);
+}
+
+void pressAutoOff(uint8_t mask) {
+  const uint8_t bits[] = {autooff::B800, autooff::B1200};
+  const char *names[] = {"800", "1200"};
+  bool first = true;
+  for (int i = 0; i < 2; i++) {
+    if (!(mask & bits[i])) continue;
+    if (!first) delay(600);
+    first = false;
+    const Code *code = findCode(names[i]);
+    if (code == nullptr) continue;
+    irsend.send(code->protocol, code->value, code->bits, DEFAULT_REPEATS);
+    autoOff.ownSend(millis());
+    markPressed(names[i]);
+  }
+}
+
+uint8_t staleMaskFor(decode_type_t protocol, uint64_t value) {
+  for (const Code &code : BUILT_IN) {
+    if (code.protocol != protocol || code.value != value) continue;
+    if (code.name == "800") return autooff::B800;
+    if (code.name == "1200") return autooff::B1200;
+    if (code.name == "power") return autooff::BOTH;
+  }
+  return 0;
+}
+
+String buttonsName(uint8_t mask) {
+  if (mask == autooff::BOTH) return "800,1200";
+  if (mask == autooff::B800) return "800";
+  if (mask == autooff::B1200) return "1200";
+  return "";
+}
+
+uint8_t parseButtons(String list) {
+  uint8_t mask = 0;
+  while (true) {
+    int comma = list.indexOf(',');
+    String token = comma < 0 ? list : list.substring(0, comma);
+    token.trim();
+    if (token == "800") mask |= autooff::B800;
+    else if (token == "1200") mask |= autooff::B1200;
+    else return 0;
+    if (comma < 0) return mask;
+    list = list.substring(comma + 1);
+  }
+}
+
+void handleAutoOff() {
+  uint8_t mask = parseButtons(server.arg("buttons"));
+  if (mask == 0) {
+    sendError(400, "buttons must be 800, 1200 or 800,1200");
+    return;
+  }
+  String minutesArg = server.arg("minutes");
+  bool digits = minutesArg.length() > 0 && minutesArg.length() <= 3;
+  for (char c : minutesArg) {
+    if (!isdigit(c)) digits = false;
+  }
+  if (!digits || !autoOff.arm(mask, minutesArg.toInt(), millis())) {
+    sendError(400, "minutes must be " + String(autooff::MIN_MINUTES) + " to " + String(autooff::MAX_MINUTES));
+    return;
+  }
+  sendJson(200, "{\"ok\":true,\"armed\":true,\"buttons\":\"" + buttonsName(mask) + "\",\"seconds_left\":" + String(autoOff.secondsLeft(millis())) + "}");
+}
+
+void handleAutoOffCancel() {
+  autoOff.cancel();
+  sendJson(200, "{\"ok\":true,\"armed\":false}");
+}
+
 void handlePress() {
   String name = server.arg("button");
   uint16_t repeats = requestedRepeats();
@@ -257,6 +336,8 @@ void handlePress() {
     return;
   }
   irsend.send(code->protocol, code->value, code->bits, repeats);
+  autoOff.ownSend(millis());
+  autoOff.stale(staleMaskFor(code->protocol, code->value));
   markPressed(name);
   sendJson(200, "{\"ok\":true,\"button\":\"" + name + "\"}");
 }
@@ -277,6 +358,8 @@ void handleSend() {
     sendError(400, "send failed");
     return;
   }
+  autoOff.ownSend(millis());
+  autoOff.stale(staleMaskFor(protocol, value));
   String label = typeToString(protocol) + " " + hex(value);
   markPressed(label);
   sendJson(200, "{\"ok\":true,\"sent\":\"" + label + "\"}");
@@ -374,6 +457,17 @@ void handleStatus() {
   json += ",\"learning\":" + String(learnName.length() ? "true" : "false");
   json += ",\"learn_result\":\"" + learnResult + "\"";
   json += ",\"learned\":" + String(learned.size());
+  uint32_t now = millis();
+  json += ",\"auto_off_supported\":true";
+  json += ",\"auto_off_armed\":" + String(autoOff.armed() ? "true" : "false");
+  json += ",\"auto_off_buttons\":\"" + buttonsName(autoOff.mask()) + "\"";
+  json += ",\"auto_off_s_left\":" + (autoOff.armed() ? String(autoOff.secondsLeft(now)) : String("null"));
+  json += ",\"auto_off_from_boot\":" + String(autoOff.fromBoot() ? "true" : "false");
+  json += ",\"auto_off_dropped\":\"" + buttonsName(autoOff.dropped()) + "\"";
+  String outcome = autoOff.lastOutcome() == autooff::PRESSED ? "pressed" : autoOff.lastOutcome() == autooff::INTERRUPTED ? "interrupted" : "";
+  json += ",\"last_auto_off_buttons\":\"" + buttonsName(autoOff.lastMask()) + "\"";
+  json += ",\"last_auto_off_s_ago\":" + (autoOff.lastAgeKnown() ? String(autoOff.lastSecondsAgo(now)) : String("null"));
+  json += ",\"last_auto_off_outcome\":\"" + outcome + "\"";
   json += "}";
   sendJson(200, json);
 }
@@ -429,6 +523,7 @@ void setup() {
   irsend.begin();
   prefs.begin("ir", false);
   loadLearned();
+  autoOff.begin(prefs.getUInt("ao", 0), millis());
 
   wifiSsid = prefs.getString("wifi_ssid", WIFI_SSID);
   wifiPassword = prefs.getString("wifi_pass", WIFI_PASSWORD);
@@ -451,6 +546,8 @@ void setup() {
   server.on("/learn", HTTP_POST, handleLearn);
   server.on("/forget", HTTP_POST, handleForget);
   server.on("/status", HTTP_GET, handleStatus);
+  server.on("/auto-off", HTTP_POST, handleAutoOff);
+  server.on("/auto-off/cancel", HTTP_POST, handleAutoOffCancel);
   updater.setup(&server, "/update", "admin", OTA_PASSWORD);
   server.begin();
   irrecv.enableIRIn();
@@ -482,8 +579,13 @@ void loop() {
       lastHeard = nameFor(results.decode_type, results.value);
       lastHeardAt = millis();
       Serial.println("Heard " + lastHeard);
+      autoOff.heard(millis(), staleMaskFor(results.decode_type, results.value));
       if (learnName.length()) learnFrom(results);
+    } else if (results.decode_type == UNKNOWN) {
+      autoOff.heardUnknown(millis(), results.rawlen);
     }
     irrecv.resume();
   }
+
+  autoOff.tick(millis());
 }

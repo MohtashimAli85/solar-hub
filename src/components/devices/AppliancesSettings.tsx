@@ -26,7 +26,15 @@ function ApplianceFields({ idPrefix, draft, onChange }: { idPrefix: string; draf
     <div className="grid gap-3 sm:grid-cols-[2fr_1fr_1fr]">
       <div className="space-y-1.5">
         <Label htmlFor={`${idPrefix}-name`}>Name</Label>
-        <Input id={`${idPrefix}-name`} value={draft.name} placeholder="Kettle" onChange={(event) => onChange({ ...draft, name: event.target.value })} />
+        <Input
+          id={`${idPrefix}-name`}
+          value={draft.name}
+          placeholder="Kettle"
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          onChange={(event) => onChange({ ...draft, name: event.target.value })}
+        />
       </div>
       <div className="space-y-1.5">
         <Label htmlFor={`${idPrefix}-watts`}>Power (W)</Label>
@@ -34,6 +42,7 @@ function ApplianceFields({ idPrefix, draft, onChange }: { idPrefix: string; draf
           id={`${idPrefix}-watts`}
           type="number"
           inputMode="numeric"
+          autoComplete="off"
           value={draft.watts}
           placeholder="1500"
           onChange={(event) => onChange({ ...draft, watts: event.target.value })}
@@ -45,6 +54,7 @@ function ApplianceFields({ idPrefix, draft, onChange }: { idPrefix: string; draf
           id={`${idPrefix}-minutes`}
           type="number"
           inputMode="numeric"
+          autoComplete="off"
           value={draft.minutes}
           placeholder="Optional"
           onChange={(event) => onChange({ ...draft, minutes: event.target.value })}

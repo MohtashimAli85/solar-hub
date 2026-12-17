@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { fmtDuration } from "@/lib/format";
-import type { AutomationPhase, SmartLoadInsight } from "@/lib/types";
+import type { AutomationPhase, GridChargeState, GridChargeStatus, SmartLoadInsight } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const PHASE_LABELS: Record<AutomationPhase, string> = {
@@ -14,6 +14,15 @@ const PHASE_LABELS: Record<AutomationPhase, string> = {
   user_hold: "Your choice",
   paused: "Paused",
   blocked: "Needs setup",
+};
+
+export const PHASE_HINTS: Partial<Record<AutomationPhase, string>> = {
+  day: "By day the house stays on SBG, the battery-first mode, unless the sun is really gone.",
+  night_deciding: "Deciding tonight's plan: stay in Solar mode or run the house on the battery.",
+  night_verifying: "Running on the battery and measuring the real draw before trusting the plan.",
+  night_on_battery: "The house runs on the battery until it reaches the reserve level.",
+  night_reserve: "The reserve is kept. Solar mode carries the rest of the night.",
+  user_hold: "You changed the mode by hand, so automation waits for the next window.",
 };
 
 export const PHASE_VARIANTS: Record<AutomationPhase, "secondary" | "info" | "success" | "warning" | "destructive"> = {
@@ -41,6 +50,30 @@ export function modelLabel(id: string | null | undefined): string | null {
     .filter((part) => part !== "preview")
     .map((part) => (/^\d/.test(part) ? part : part.charAt(0).toUpperCase() + part.slice(1)))
     .join(" ");
+}
+
+export const GRID_CHARGE_LABELS: Record<GridChargeState, string> = {
+  off: "Off",
+  charging: "Charging",
+  waiting_for_grid: "Waiting for grid",
+  paused_peak: "Paused · peak hours",
+  not_seen: "Not seen",
+  failed: "Failed",
+};
+
+export const GRID_CHARGE_VARIANTS: Record<GridChargeState, "secondary" | "info" | "success" | "warning" | "destructive"> = {
+  off: "secondary",
+  charging: "success",
+  waiting_for_grid: "warning",
+  paused_peak: "warning",
+  not_seen: "destructive",
+  failed: "destructive",
+};
+
+export function gridChargeLine(status: { grid_charge?: GridChargeStatus | null }): string | null {
+  const grid = status.grid_charge;
+  if (!grid || grid.state === "off" || !grid.text) return null;
+  return grid.simulated ? `Dry run: ${grid.text}` : grid.text;
 }
 
 export function automationPhaseLabel(phase: AutomationPhase): string {
@@ -145,10 +178,6 @@ export function EmptyNote({ children }: { children: ReactNode }) {
       {children}
     </div>
   );
-}
-
-export function Skeleton({ className }: { className?: string }) {
-  return <div className={cn("animate-pulse rounded-md bg-muted motion-reduce:animate-none", className)} />;
 }
 
 export function ChartTooltipBox({ children }: { children: ReactNode }) {

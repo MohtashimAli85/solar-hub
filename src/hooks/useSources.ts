@@ -4,6 +4,10 @@ import {
   getLocalHistory,
   getSources,
   getWatchpowerAppliances,
+  getWatchpowerLoads,
+  markWatchpowerLoad,
+  removeWatchpowerLoad,
+  saveWatchpowerLoad,
   getWatchpowerOutlook,
   getWatchpowerReading,
   getWatchpowerSunLoads,
@@ -11,11 +15,11 @@ import {
   setWatchpowerPanelWatts,
   updateWatchpowerAppliance,
 } from "@/lib/tauri";
-import type { ApplianceList, ApplianceSpec, HouseholdDevice } from "@/lib/types";
+import type { ApplianceList, ApplianceSpec, HouseholdDevice, LoadKind, WatchLoad, WatchLoadMark } from "@/lib/types";
 
 export const SOURCES_KEY = ["sources"] as const;
 
-const readingKey = (sn: string) => ["watchpower", "reading", sn] as const;
+export const readingKey = (sn: string) => ["watchpower", "reading", sn] as const;
 
 export function useSources(enabled = true) {
   return useQuery({
@@ -51,7 +55,7 @@ export function useRefreshWatchpowerReading(sn: string) {
   });
 }
 
-const outlookKey = (sn: string) => ["watchpower", "outlook", sn] as const;
+export const outlookKey = (sn: string) => ["watchpower", "outlook", sn] as const;
 
 export function useWatchpowerOutlook(sn: string) {
   return useQuery({
@@ -101,4 +105,26 @@ export function useWatchpowerAppliances() {
   const update = useMutation({ mutationFn: (device: HouseholdDevice) => updateWatchpowerAppliance(device), onSuccess: settle });
   const remove = useMutation({ mutationFn: (id: string) => removeWatchpowerAppliance(id), onSuccess: settle });
   return { appliances, add, update, remove };
+}
+
+export function useWatchpowerLoads(sn: string) {
+  const queryClient = useQueryClient();
+  const key = ["watchpower", "loads", sn] as const;
+  const refreshAdvice = () => queryClient.invalidateQueries({ queryKey: ["watchpower", "sun-loads", sn] });
+  const loads = useQuery({ queryKey: key, queryFn: () => getWatchpowerLoads(sn) });
+  const settle = (next: WatchLoad[]) => {
+    queryClient.setQueryData(key, next);
+    void refreshAdvice();
+  };
+  const save = useMutation({ mutationFn: (load: WatchLoad) => saveWatchpowerLoad(sn, load), onSuccess: settle });
+  const remove = useMutation({ mutationFn: (kind: LoadKind) => removeWatchpowerLoad(sn, kind), onSuccess: settle });
+  return { loads, save, remove };
+}
+
+export function useMarkWatchpowerLoad(sn: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ kind, mark }: { kind: LoadKind; mark: WatchLoadMark | null }) => markWatchpowerLoad(sn, kind, mark),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["watchpower", "sun-loads", sn] }),
+  });
 }

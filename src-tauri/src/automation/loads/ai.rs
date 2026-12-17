@@ -704,7 +704,7 @@ pub(super) fn ai_input(facts: &Facts) -> LoadsAiInput {
             _ => String::new(),
         };
         format!(
-            "Storage water heater with two elements: runs at exactly {} W ({:.0} = both). {:.1} kWh delivered so far today. The app switches it itself by fixed rules, so never put it in the plan; only say whether it is running. By day, once the sun gives it 800 W on a half-hour average it goes on at 800 W whatever the source, and only steps up while the sun left today still refills the battery; a drain never takes the 800 W level off (the grid covers what the battery can't refill). On a cloudy morning it asks the family at 9:30, 10:30 and 11:30 and goes on at 12 PM unless they say Not today. If the water still isn't hot by evening it heats on the grid at night. Not today means no heating that day at all.{state}{}",
+            "Storage water heater with two elements: runs at exactly {} W ({:.0} = both). {:.1} kWh delivered so far today (heating never stops at a kWh figure; only its thermostat cutting out means the water is hot). The app switches it itself by fixed rules, so never put it in the plan; only say whether it is running. By day, once the sun gives it 800 W on a half-hour average it goes on at 800 W whatever the source, and only steps up while the sun left today still refills the battery; a drain never takes the 800 W level off (the grid covers what the battery can't refill). On a cloudy morning it asks the family at 9:30, 10:30 and 11:30. With no sun it heats on the grid at 800 W from 12, 3 and 5 PM unless they say Not today, each run until its thermostat cuts out and never past 9 PM. A run the family switches on by day also heats until the thermostat cuts out. If the water still isn't hot by evening it heats on the grid at night. Not today means no heating that day at all.{state}{}",
             geyser_levels(config).iter().rev().map(|w| format!("{w:.0}")).collect::<Vec<_>>().join(", "),
             config.geyser_low_watts + config.geyser_high_watts,
             memory.geyser_delivered_wh / 1000.0,
@@ -984,6 +984,7 @@ impl LoadsMemory {
         if edit.load == LoadKind::Hotplate {
             self.hotplate.asking = None;
             self.hotplate.quiet_since = None;
+            self.hotplate.pick = load_w.filter(|_| on).map(|load| (watts.unwrap_or(config.hotplate_watts), load));
             self.hotplate.running = on.then(|| {
                 let watts = watts.unwrap_or(config.hotplate_watts);
                 let others = self.detector.running_w();

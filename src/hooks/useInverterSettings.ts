@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import {
   getInverterSettings,
   setAcInputRange,
@@ -22,9 +23,11 @@ function useSettingsMutation<TArg>(mutationFn: (arg: TArg) => Promise<InverterSe
   return useMutation({
     mutationFn,
     onSuccess: (settings) => {
+      toast.success("Saved");
       queryClient.setQueryData(SETTINGS_KEY, settings);
       queryClient.invalidateQueries({ queryKey: SNAPSHOT_KEY });
     },
+    onError: () => toast.error("Couldn't change the inverter setting"),
   });
 }
 

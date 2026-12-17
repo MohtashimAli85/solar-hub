@@ -7,10 +7,8 @@ import { Select as ShadSelect, SelectContent, SelectItem, SelectTrigger, SelectV
 import { APP_SETTINGS_KEY, DEFAULT_TIME_ZONE, useAppSettings } from "@/hooks/useAppSettings";
 import { useCanEdit } from "@/hooks/useCanEdit";
 import { fillSiteFromStation, findSolarDevices, getInverterSnapshot } from "@/lib/tauri";
-import { isDesktop } from "@/lib/transport";
 import { timeZoneOptions } from "@/lib/timeZone";
 import type { SolarDevice, SolarSettingsInput } from "@/lib/types";
-import { ExtraGroqKeys } from "./ExtraGroqKeys";
 
 type FormProps = {
   submitLabel?: string;
@@ -51,6 +49,7 @@ export function FormFooter({
   disabled,
   message,
   error,
+  unrestricted = false,
   children,
 }: {
   busy: boolean;
@@ -58,9 +57,10 @@ export function FormFooter({
   disabled?: boolean;
   message: string | null;
   error: string | null;
+  unrestricted?: boolean;
   children?: ReactNode;
 }) {
-  const canEdit = useCanEdit();
+  const canEdit = useCanEdit() || unrestricted;
   return (
     <div className="space-y-3">
       {error ? <p className="text-sm break-words text-destructive">{error}</p> : null}
@@ -301,22 +301,13 @@ export function LocationForm({ submitLabel = "Save", onSaved, children, required
   );
 }
 
-export function AiKeysForm({ submitLabel = "Save", onSaved, children, showExtraKeys = false }: FormProps & { showExtraKeys?: boolean }) {
+export function NodePathForm({ submitLabel = "Save", onSaved, children }: FormProps) {
   const canEdit = useCanEdit();
   const { settings, busy, message, error, run } = useFormSave(onSaved);
-  const [groq, setGroq] = useState("");
-  const [gemini, setGemini] = useState("");
-  const [nodeDraft, setNodeDraft] = useState<string | null>(null);
-  const showNode = showExtraKeys && isDesktop;
-  const hasGemini = Boolean(gemini.trim()) || Boolean(settings?.has_gemini_api_key);
+  const [draft, setDraft] = useState<string | null>(null);
 
   const submit = async () => {
-    const node_path = showNode && nodeDraft !== null ? nodeDraft : undefined;
-    if (await run({ groq_api_key: groq || undefined, gemini_api_key: gemini || undefined, node_path })) {
-      setGroq("");
-      setGemini("");
-      setNodeDraft(null);
-    }
+    if (draft !== null && (await run({ node_path: draft }))) setDraft(null);
   };
 
   return (
@@ -328,40 +319,17 @@ export function AiKeysForm({ submitLabel = "Save", onSaved, children, showExtraK
       }}
     >
       <fieldset disabled={!canEdit || busy} className="grid gap-4 disabled:opacity-70 sm:grid-cols-2">
-        <Field id="groq-key" label="Groq API key" help="Free at console.groq.com. Tried first.">
+        <Field id="node-path" label="Node.js location" help="The AI runs on Node.js. Leave blank to find it automatically.">
           <Input
-            id="groq-key"
-            type="password"
+            id="node-path"
             autoComplete="off"
-            placeholder={settings?.has_groq_api_key ? "Saved — leave blank to keep" : "gsk_…"}
-            value={groq}
-            onChange={(event) => setGroq(event.target.value)}
+            placeholder="/opt/homebrew/bin/node"
+            value={draft ?? settings?.node_path ?? ""}
+            onChange={(event) => setDraft(event.target.value)}
           />
         </Field>
-        <Field id="gemini-key" label="Gemini API key" help={hasGemini ? "Used when Groq is busy." : "Needed for the AI. Used when Groq is busy."}>
-          <Input
-            id="gemini-key"
-            type="password"
-            autoComplete="off"
-            placeholder={settings?.has_gemini_api_key ? "Saved — leave blank to keep" : "AIza…"}
-            value={gemini}
-            onChange={(event) => setGemini(event.target.value)}
-          />
-        </Field>
-        {showExtraKeys && isDesktop ? <ExtraGroqKeys /> : null}
-        {showNode ? (
-          <Field id="node-path" label="Node.js location" help="The AI runs on Node.js. Leave blank to find it automatically.">
-            <Input
-              id="node-path"
-              autoComplete="off"
-              placeholder="/opt/homebrew/bin/node"
-              value={nodeDraft ?? settings?.node_path ?? ""}
-              onChange={(event) => setNodeDraft(event.target.value)}
-            />
-          </Field>
-        ) : null}
       </fieldset>
-      <FormFooter busy={busy} label={submitLabel} disabled={!hasGemini} message={message} error={error}>
+      <FormFooter busy={busy} label={submitLabel} disabled={draft === null} message={message} error={error}>
         {children}
       </FormFooter>
     </form>

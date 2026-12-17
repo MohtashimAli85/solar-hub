@@ -5,7 +5,7 @@ import { DecisionTimeline } from "@/components/automation/DecisionTimeline";
 import { OutagesCard } from "@/components/automation/OutagesCard";
 import { RecordsCard } from "@/components/automation/RecordsCard";
 import { RoutineCard } from "@/components/automation/RoutineCard";
-import { Skeleton } from "@/components/automation/shared";
+import { Skeleton } from "@/components/ui/skeleton";
 import { TodayCard } from "@/components/automation/TodayCard";
 import { TonightCard } from "@/components/automation/TonightCard";
 import { WeatherCard } from "@/components/automation/WeatherCard";

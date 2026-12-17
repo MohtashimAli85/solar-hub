@@ -5,6 +5,7 @@ pub mod guardrails;
 pub mod history;
 pub mod insights;
 pub mod loads;
+pub mod nowcast;
 pub mod node;
 pub mod runner;
 pub mod solar;
@@ -13,7 +14,7 @@ pub mod telemetry;
 pub mod water;
 pub mod weather;
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use chrono::{NaiveDate, NaiveDateTime};
@@ -42,6 +43,31 @@ pub enum Phase {
     Blocked,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GridChargeState {
+    #[default]
+    Off,
+    Charging,
+    WaitingForGrid,
+    PausedPeak,
+    NotSeen,
+    Failed,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct GridChargeStatus {
+    pub state: GridChargeState,
+    pub target_soc: Option<f64>,
+    pub since: Option<NaiveDateTime>,
+    pub until: Option<NaiveDateTime>,
+    pub rate_pct_per_hour: Option<f64>,
+    pub reason: Option<String>,
+    pub text: Option<String>,
+    pub charger_priority: Option<u32>,
+    pub simulated: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct LastEvent {
     pub timestamp: String,
@@ -50,7 +76,9 @@ pub struct LastEvent {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AutomationStatus {
+    pub ready: bool,
     pub enabled: bool,
+    pub ai_configured: bool,
     pub dry_run: bool,
     pub phase: Phase,
     pub mode_name: Option<String>,
@@ -70,12 +98,15 @@ pub struct AutomationStatus {
     pub history_dir: String,
     pub water: WaterStatus,
     pub loads: LoadsStatus,
+    pub grid_charge: GridChargeStatus,
 }
 
 impl Default for AutomationStatus {
     fn default() -> Self {
         Self {
+            ready: false,
             enabled: false,
+            ai_configured: false,
             dry_run: true,
             phase: Phase::Idle,
             mode_name: None,
@@ -94,6 +125,7 @@ impl Default for AutomationStatus {
             history_dir: String::new(),
             water: WaterStatus::default(),
             loads: LoadsStatus::default(),
+            grid_charge: GridChargeStatus::default(),
         }
     }
 }
@@ -109,6 +141,7 @@ pub struct SavedDays {
     pub hotplate_on: Option<NaiveDate>,
     pub hotplate_skip_on: Option<NaiveDate>,
     pub ev_checked_on: Option<NaiveDate>,
+    pub topups: loads::GeyserTopups,
 }
 
 #[derive(Clone)]
@@ -139,6 +172,8 @@ pub struct AutomationState {
     pub appliances: Arc<Mutex<Vec<loads::Appliance>>>,
     pub load_namings: Arc<Mutex<Vec<String>>>,
     pub geyser_request: Arc<Mutex<Option<loads::GeyserRequest>>>,
+    pub geyser_jobs: Arc<crate::geyser::jobs::Jobs>,
+    pub geyser_topups: Arc<Mutex<loads::GeyserTopups>>,
     /// Bumped whenever the family changes a load, so an AI round planned on
     /// the old state is dropped instead of making them wait for it.
     pub loads_changed: Arc<Notify>,
@@ -147,6 +182,10 @@ pub struct AutomationState {
     /// A mode write that errored, and when: the inverter may still have taken
     /// it, so seeing that mode next isn't the family taking over.
     pub failed_mode_write: Arc<std::sync::Mutex<Option<(u32, std::time::Instant)>>>,
+    pub ai_providers: Arc<AtomicUsize>,
+    pub ai_providers_known: Arc<AtomicBool>,
+    pub cloud_filled_at: Arc<std::sync::Mutex<Option<NaiveDateTime>>>,
+    pub catching_up: Arc<AtomicBool>,
 }
 
 impl AutomationState {
@@ -154,6 +193,7 @@ impl AutomationState {
         let status = AutomationStatus {
             enabled: config.enabled,
             dry_run: config.dry_run,
+            ai_configured: true,
             history_dir: history.root().display().to_string(),
             ..AutomationStatus::default()
         };
@@ -178,10 +218,56 @@ impl AutomationState {
             appliances: Arc::new(Mutex::new(Vec::new())),
             load_namings: Arc::new(Mutex::new(Vec::new())),
             geyser_request: Arc::new(Mutex::new(None)),
+            geyser_jobs: Arc::new(crate::geyser::jobs::Jobs::default()),
+            geyser_topups: Arc::new(Mutex::new(days.topups)),
             loads_changed: Arc::new(Notify::new()),
             loads_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             battery_source_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             failed_mode_write: Arc::new(std::sync::Mutex::new(None)),
+            ai_providers: Arc::new(AtomicUsize::new(0)),
+            ai_providers_known: Arc::new(AtomicBool::new(false)),
+            cloud_filled_at: Arc::new(std::sync::Mutex::new(None)),
+            catching_up: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn cloud_filled(&self) -> Option<NaiveDateTime> {
+        *self.cloud_filled_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn mark_cloud_filled(&self, at: NaiveDateTime) {
+        *self.cloud_filled_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(at);
+        if self.catching_up.load(Ordering::SeqCst) {
+            self.wake.notify_one();
+        }
+    }
+
+    pub fn ai_provider_count(&self) -> usize {
+        self.ai_providers.load(Ordering::SeqCst)
+    }
+
+    pub fn ai_providers_known(&self) -> bool {
+        self.ai_providers_known.load(Ordering::SeqCst)
+    }
+
+    pub fn ai_configured(&self) -> bool {
+        !self.ai_providers_known() || self.ai_provider_count() > 0
+    }
+
+    pub fn init_ai_providers(&self, count: usize) {
+        self.ai_providers.store(count, Ordering::SeqCst);
+        self.ai_providers_known.store(true, Ordering::SeqCst);
+        if let Ok(mut status) = self.status.try_lock() {
+            status.ai_configured = count > 0;
+        }
+    }
+
+    pub async fn set_ai_providers(&self, count: usize) {
+        let previous = self.ai_providers.swap(count, Ordering::SeqCst);
+        let was_known = self.ai_providers_known.swap(true, Ordering::SeqCst);
+        self.set_status(|status| status.ai_configured = count > 0).await;
+        if previous != count || !was_known {
+            self.wake.notify_one();
         }
     }
 
@@ -198,7 +284,14 @@ impl AutomationState {
     }
 
     pub async fn set_insights(&self, insights: AutomationInsights) {
-        *self.insights.lock().await = insights;
+        let mut current = self.insights.lock().await;
+        let ready = current.ready;
+        *current = AutomationInsights { ready, ..insights };
+    }
+
+    pub async fn mark_ready(&self) {
+        self.status.lock().await.ready = true;
+        self.insights.lock().await.ready = true;
     }
 
     pub fn loads_touched(&self) {
@@ -227,6 +320,10 @@ impl AutomationState {
 
     pub async fn geyser_done_on(&self) -> Option<NaiveDate> {
         *self.geyser_done_on.lock().await
+    }
+
+    pub async fn geyser_topups(&self) -> loads::GeyserTopups {
+        *self.geyser_topups.lock().await
     }
 
     pub async fn geyser_skip_on(&self) -> Option<NaiveDate> {

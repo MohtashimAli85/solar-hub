@@ -9,7 +9,7 @@
 use chrono::{Duration, NaiveDateTime, Timelike};
 use serde::Serialize;
 
-use crate::automation::history::Sample;
+use crate::automation::history::{Sample, CLOUD_SOURCE, CLOUD_SOURCE_DRAW};
 use crate::automation::weather::Forecast;
 
 const SLOTS: usize = 48;
@@ -19,8 +19,8 @@ const SLOT_PERCENTILE: f64 = 0.6;
 const MIN_RADIATION: f64 = 5.0;
 const LIVE_WINDOW_MINUTES: i64 = 30;
 const LIVE_MIN_EXPECTED_W: f64 = 300.0;
-const BRIGHT_FADE_MINUTES: f64 = 150.0;
-const DARK_FADE_MINUTES: f64 = 360.0;
+pub(crate) const BRIGHT_FADE_MINUTES: f64 = 150.0;
+pub(crate) const DARK_FADE_MINUTES: f64 = 360.0;
 const LIVE_RANGE: (f64, f64) = (0.15, 1.5);
 const SURELY_NOT_FULL_SOC: f64 = 90.0;
 const STEP_MINUTES: i64 = 15;
@@ -62,10 +62,27 @@ pub struct PvShape {
 }
 
 fn free_running(sample: &Sample) -> bool {
+    if sample.source == CLOUD_SOURCE_DRAW {
+        return true;
+    }
+    if sample.source == CLOUD_SOURCE && sample.battery_a.is_some() {
+        return sample.soc.is_none_or(|soc| soc < HELD_BACK_SOC);
+    }
     match sample.soc {
         Some(soc) => soc < HELD_BACK_SOC,
         None => sample.battery_v.is_some_and(|volts| volts < NOT_FULL_VOLTS),
     }
+}
+
+pub(crate) fn charge_cap(samples: &[Sample]) -> f64 {
+    samples.iter().filter_map(|s| s.battery_a).fold(0.0, f64::max)
+}
+
+/// The panels were not held back at this reading: the battery wasn't full
+/// and wasn't charging at the inverter's limit.
+pub(crate) fn runs_free(sample: &Sample, cap: f64) -> bool {
+    let capped = cap >= CHARGE_CAP_MIN_A && sample.battery_a.is_some_and(|amps| amps >= cap * CHARGE_CAP_SHARE);
+    free_running(sample) && !capped
 }
 
 fn slot_of(at: NaiveDateTime) -> usize {
@@ -225,7 +242,7 @@ mod tests {
                 hourly.push(HourWeather { at: at(day, hour, 0), temp_c: None, cloud_pct: None, radiation_w_m2: Some(radiation) });
             }
         }
-        Forecast { hourly, daily: Vec::new() }
+        Forecast { hourly, daily: Vec::new(), ..Forecast::default() }
     }
 
     fn sample(at: NaiveDateTime, pv: f64, soc: f64) -> Sample {
@@ -358,6 +375,76 @@ mod tests {
         let measured = measured_today(&samples, at(8, 12, 0));
         assert_eq!(measured.len(), 2);
         assert!(!measured[0].held_back && measured[1].held_back);
+    }
+
+    fn december(day: u32, hour: u32, minute: u32, second: u32) -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(2026, 12, day).unwrap().and_hms_opt(hour, minute, second).unwrap()
+    }
+
+    fn clear_december_sky() -> Forecast {
+        let mut hourly = Vec::new();
+        for day in 1..=9 {
+            for hour in 0..24u32 {
+                let mid = f64::from(hour) - 0.5 + 1.0;
+                let sun = ((mid - 7.1) / 10.2 * std::f64::consts::PI).sin().max(0.0);
+                hourly.push(HourWeather {
+                    at: december(day, hour, 0, 0),
+                    temp_c: None,
+                    cloud_pct: None,
+                    radiation_w_m2: Some(560.0 * sun),
+                });
+            }
+        }
+        Forecast { hourly, daily: Vec::new(), ..Forecast::default() }
+    }
+
+    fn cloud_week() -> Vec<Sample> {
+        include_str!("../../tests/fixtures/cloud_week.csv")
+            .lines()
+            .skip(1)
+            .map(|line| {
+                let fields: Vec<&str> = line.split(',').collect();
+                Sample {
+                    at: NaiveDateTime::parse_from_str(fields[0], "%Y-%m-%d %H:%M:%S").unwrap(),
+                    soc: None,
+                    load_w: fields[1].parse().ok(),
+                    pv_w: fields[2].parse().ok(),
+                    battery_a: None,
+                    battery_v: fields[3].parse().ok(),
+                    grid_on: Some(true),
+                    grid_basis: "ac_input".into(),
+                    mode: None,
+                    source: CLOUD_SOURCE.into(),
+                }
+            })
+            .collect()
+    }
+
+    fn shape_peak_with_default_factor(forecast: &Forecast) -> f64 {
+        let since = december(1, 0, 0, 0);
+        let ratio = crate::automation::loads::default_pv_ratio();
+        let shape = PvShape::learn(&[], forecast, 3000.0, ratio, since, december(8, 7, 5, 0), december(8, 17, 20, 0));
+        expected_today(&shape, forecast, 3000.0, None, december(8, 6, 0, 0)).iter().map(|p| p.watts).fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn a_week_of_cloud_history_teaches_the_panels_output() {
+        let forecast = clear_december_sky();
+        let raw = cloud_week();
+        let since = december(1, 0, 0, 0);
+        let untouched = crate::automation::loads::pv_ratio(&raw, &forecast, 3000.0, since);
+        assert_eq!(untouched, None);
+        let samples = crate::automation::history::panel_samples(&raw, since);
+        let ratio = crate::automation::loads::pv_ratio(&samples, &forecast, 3000.0, since).unwrap();
+        assert!((1.2..=1.8).contains(&ratio), "{ratio}");
+        let shape = PvShape::learn(&samples, &forecast, 3000.0, ratio, since, december(8, 7, 5, 0), december(8, 17, 20, 0));
+        let curve = expected_today(&shape, &forecast, 3000.0, None, december(8, 6, 0, 0));
+        let peak = curve.iter().map(|p| p.watts).fold(0.0, f64::max);
+        let before = shape_peak_with_default_factor(&forecast);
+        assert!(peak > 2200.0 && peak <= 3213.0, "{peak}");
+        assert!(peak > before * 1.8, "{peak} vs {before}");
+        let first_hour = curve.iter().find(|p| p.at == december(8, 7, 30, 0)).unwrap().watts;
+        assert!(first_hour < peak * 0.3, "{first_hour}");
     }
 }
 

@@ -6,6 +6,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
+use tauri::Manager;
 use tokio::process::Command;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -129,6 +130,24 @@ pub struct OutageRow {
     pub reserve_to_cover: Option<f64>,
 }
 
+/// The code's own estimate of what the coming day's sun puts back, which it
+/// checks the reserve against.
+#[derive(Debug, Clone, Serialize)]
+pub struct RefillCheck {
+    pub radiation_kwh_m2: f64,
+    pub rain_prob_pct: Option<f64>,
+    pub expected_pv_kwh: f64,
+    /// Battery points the sun is expected to put back after the typical
+    /// daytime load.
+    pub refill_soc_points: f64,
+    pub dark_day: bool,
+    /// The lowest reserve the code accepts for running on battery tonight.
+    pub required_reserve_soc: f64,
+    /// Too little sun to refill what the battery would give: the code only
+    /// accepts "solar" tonight.
+    pub stay_solar: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct RecentDayRow {
     pub date: String,
@@ -172,6 +191,10 @@ pub struct WeatherBrief {
     pub tonight_min_temp_c: Option<f64>,
     pub recent_nights_min_temp_c: Option<f64>,
     pub expected_pv_kwh_next_day: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forecast_confidence: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forecast_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -216,6 +239,11 @@ pub struct NightInput {
     pub trajectory_basis: String,
     pub soc_per_backup_hour: Option<f64>,
     pub outages: Vec<OutageRow>,
+    pub outage_window_days: i64,
+    pub longest_outage: Option<OutageRow>,
+    pub refill_check: Option<RefillCheck>,
+    /// What was wrong with the previous answer, when the code sent it back.
+    pub problems: Vec<String>,
     pub weather: Option<WeatherBrief>,
     pub smart_load: SmartLoadBrief,
     /// The usual night start (HH:MM). Before it the battery may start early,
@@ -227,6 +255,37 @@ pub struct NightInput {
     /// reserve means waiting leaves battery unused.
     pub sunrise_soc_if_waiting: Option<f64>,
     pub recent_nights: Vec<NightOutcomeRow>,
+    pub grid_charge: Option<GridChargeBrief>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GridChargeBrief {
+    pub enabled: bool,
+    pub allowed: bool,
+    pub blocked_reason: Option<String>,
+    pub charging_now: bool,
+    pub grid_on: Option<bool>,
+    pub required_soc: f64,
+    pub outage_reserve_soc: Option<f64>,
+    pub refill_reserve_soc: f64,
+    pub shortfall_pct: f64,
+    pub rate_pct_per_hour: f64,
+    pub rate_measured: bool,
+    pub hours_left: f64,
+    pub reachable_soc: f64,
+    pub max_target_soc: f64,
+    pub sun_can_fix: Option<bool>,
+    pub peak_window: Option<String>,
+    pub in_peak_now: bool,
+    pub peak_ends_at: Option<String>,
+    pub failed_tonight: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct GridChargeAnswer {
+    pub on: bool,
+    #[serde(default)]
+    pub target_soc: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -236,6 +295,8 @@ pub struct NightPlan {
     pub recheck_minutes: f64,
     pub confidence: f64,
     pub reason: String,
+    #[serde(default)]
+    pub grid_charge: Option<GridChargeAnswer>,
     #[serde(default)]
     pub model: Option<String>,
 }
@@ -462,13 +523,21 @@ impl NodeAgent {
     fn node_path(&self) -> String {
         crate::storage::load_app_settings(&self.app).node_path
     }
+
+    fn ai_configured(&self) -> bool {
+        self.app.try_state::<super::AutomationState>().is_some_and(|state| state.ai_configured())
+    }
+
+    fn provider_env(&self) -> Result<Vec<(&'static str, String)>, AgentError> {
+        provider_env(&self.app)
+    }
 }
 
 impl AgentRunner for NodeAgent {
     fn run_sun(&self, input: SunInput) -> BoxFuture<'_, Result<SunInfo, AgentError>> {
         Box::pin(async move {
             let node_path = self.node_path();
-            if super::node::find_node(&node_path).is_none() {
+            if !self.ai_configured() || super::node::find_node(&node_path).is_none() {
                 return super::sun::sun_info_now(input.latitude, input.longitude)
                     .ok_or_else(|| AgentError::ScriptFailed("the sun doesn't rise or set at this location today".into()));
             }
@@ -478,56 +547,30 @@ impl AgentRunner for NodeAgent {
 
     fn run_night(&self, input: NightInput) -> BoxFuture<'_, Result<NightPlan, AgentError>> {
         Box::pin(async move {
-            run_script("night.js", &input, &model_keys()?, &self.node_path()).await
+            run_script("night.js", &input, &self.provider_env()?, &self.node_path()).await
         })
     }
 
     fn run_day(&self, input: DayInput) -> BoxFuture<'_, Result<DayDecision, AgentError>> {
-        Box::pin(async move { run_script("day.js", &input, &model_keys()?, &self.node_path()).await })
+        Box::pin(async move { run_script("day.js", &input, &self.provider_env()?, &self.node_path()).await })
     }
 
     fn run_loads(&self, input: LoadsAiInput) -> BoxFuture<'_, Result<LoadsDecision, AgentError>> {
-        Box::pin(async move { run_script("loads.js", &input, &model_keys()?, &self.node_path()).await })
+        Box::pin(async move { run_script("loads.js", &input, &self.provider_env()?, &self.node_path()).await })
     }
 }
-
-/// The API keys the agent script needs, as (environment variable, Settings
-/// label, keychain reader). Groq is tried first, Gemini as the backup.
-const MODEL_KEYS: [(&str, &str, fn() -> Result<Option<String>, String>); 2] = [
-    ("GROQ_API_KEY", "Groq", crate::storage::get_groq_api_key),
-    ("GEMINI_API_KEY", "Gemini", crate::storage::get_gemini_api_key),
-];
 
 pub const NODE_MISSING: &str = "The AI needs Node.js, which wasn't found. Install it from nodejs.org.";
+const NO_PROVIDER: &str = "Add an AI provider in Settings";
 
 pub fn unavailable_reason(node_path: &str) -> Option<String> {
-    if super::node::find_node(node_path).is_none() {
-        return Some(NODE_MISSING.into());
-    }
-    missing_key_reason()
+    super::node::find_node(node_path).is_none().then(|| NODE_MISSING.to_string())
 }
 
-/// Why automation can't run yet, if a required key is missing.
-pub fn missing_key_reason() -> Option<String> {
-    MODEL_KEYS
-        .iter()
-        .find(|(_, _, read)| read().ok().flatten().is_none())
-        .map(|(_, label, _)| format!("Set a {label} API key in Settings"))
-}
-
-fn model_keys() -> Result<Vec<(&'static str, String)>, AgentError> {
-    let mut keys = MODEL_KEYS
-        .iter()
-        .map(|(name, _, read)| {
-            let key = read().map_err(AgentError::ScriptFailed)?;
-            key.map(|key| (*name, key)).ok_or_else(|| AgentError::ScriptFailed(format!("{name} is not set")))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let extra = crate::storage::get_extra_groq_keys().map_err(AgentError::ScriptFailed)?;
-    if !extra.is_empty() {
-        keys.push(("GROQ_EXTRA_API_KEYS", extra.join("\n")));
-    }
-    Ok(keys)
+fn provider_env(app: &tauri::AppHandle) -> Result<Vec<(&'static str, String)>, AgentError> {
+    let json = crate::ai::provider_env(app).map_err(AgentError::ScriptFailed)?;
+    json.map(|json| vec![("SOLAR_HUB_AI_PROVIDERS", json)])
+        .ok_or_else(|| AgentError::ScriptFailed(NO_PROVIDER.into()))
 }
 
 static AGENT_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -575,6 +618,10 @@ where
         }
     }
     Err(last_error)
+}
+
+pub async fn run_tool(script: &str, payload: &[u8], node_path: &str) -> Result<Vec<u8>, AgentError> {
+    run_once(script, payload, &[], node_path).await
 }
 
 async fn run_once(script: &str, payload: &[u8], keys: &[(&str, String)], node_path: &str) -> Result<Vec<u8>, AgentError> {

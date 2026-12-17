@@ -13,11 +13,17 @@ interface InverterHeroProps {
   feed: BatteryFeed;
 }
 
-const STATUS_FIELDS: { label: string; keys: string[] }[] = [
-  { label: "Grid", keys: ["mainsStatus"] },
-  { label: "Load", keys: ["loadStatuss", "loadStatus"] },
-  { label: "PV", keys: ["pvStatuss", "pvStatus"] },
+const STATUS_FIELDS: { label: string; keys: string[]; names: string[] }[] = [
+  { label: "Grid", keys: ["mainsStatus"], names: ["grid", "mains"] },
+  { label: "Load", keys: ["loadStatuss", "loadStatus"], names: ["load"] },
+  { label: "PV", keys: ["pvStatuss", "pvStatus"], names: ["pv"] },
 ];
+
+function statusWords(text: string, names: string[]): string {
+  const words = text.trim().split(/\s+/);
+  while (words.length > 1 && names.includes(words[0].toLowerCase())) words.shift();
+  return words.map((word) => (word === word.toUpperCase() ? word : word.toLowerCase())).join(" ");
+}
 
 function flowDirection(flow: unknown): number | null {
   if (!flow || typeof flow !== "object") return null;
@@ -41,7 +47,9 @@ export function InverterHero({ snapshot, feed }: InverterHeroProps) {
   const outputVoltage = fieldValue(fields, ["outputVoltage"]);
   const outputFrequency = fieldValue(fields, ["outputFrequency"]);
   const gridDirection = directionText(flowDirection(snapshot.grid_flow), "Exporting", "Importing");
-  const statuses = STATUS_FIELDS.map((status) => ({ ...status, text: fieldText(fields, status.keys) })).filter((s) => s.text);
+  const statuses = STATUS_FIELDS.map((status) => ({ label: status.label, text: fieldText(fields, status.keys) }))
+    .filter((status): status is { label: string; text: string } => status.text != null)
+    .map((status) => ({ ...status, text: statusWords(status.text, STATUS_FIELDS.find((field) => field.label === status.label)?.names ?? []) }));
 
   return (
     <section className="overflow-hidden rounded-xl border border-border bg-card">

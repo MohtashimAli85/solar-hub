@@ -1,4 +1,5 @@
-import { Skeleton, SectionTitle } from "@/components/automation/shared";
+import { SectionTitle } from "@/components/automation/shared";
+import { Skeleton } from "@/components/ui/skeleton";
 import { AddTuyaDevice, TuyaAccountCard } from "@/components/tuya/TuyaAccount";
 import { TuyaDeviceCard } from "@/components/tuya/TuyaDeviceCard";
 import { useState } from "react";

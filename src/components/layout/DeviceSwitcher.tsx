@@ -70,10 +70,16 @@ export function DeviceSwitcher({ className, triggerClassName }: { className?: st
   return (
     <div className={className}>
       <Select value={value} onValueChange={choose}>
-        <SelectTrigger className={cn("w-full", triggerClassName)} aria-label="Device">
+        <SelectTrigger
+          className={cn("min-h-8 w-full data-[size=default]:h-auto whitespace-normal py-1.5 text-left *:data-[slot=select-value]:line-clamp-none", triggerClassName)}
+          aria-label="Device"
+          title={`${name} · ${provider}`}
+        >
           <SelectValue>
-            <span className="truncate font-medium">{name}</span>
-            <span className="truncate text-muted-foreground max-md:hidden">{provider}</span>
+            <span className="flex min-w-0 flex-col items-start">
+              <span className="break-words font-medium leading-tight">{name}</span>
+              <span className="text-micro text-muted-foreground max-md:hidden">{provider}</span>
+            </span>
           </SelectValue>
         </SelectTrigger>
         <SelectContent>

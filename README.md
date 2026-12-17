@@ -1,7 +1,7 @@
 # Solar Hub
 
 A personal macOS desktop app for a home solar setup: it shows what the inverter
-and battery are doing right now, and uses Gemini to decide when the house
+and battery are doing right now, and uses an AI model of your choice to decide when the house
 should run on battery (SBG) and when it should be in Solar mode, day and night.
 
 Built with Tauri 2 (Rust) + React 19 + TypeScript. The inverter is read from
@@ -20,7 +20,7 @@ they are read-only and get their own dashboard (see
 | **Automation** | Tonight's plan and battery projection, the day rule, the household routine it has learned, the weather outlook, recent outages, a log of every decision and why, the CSV records folder, and the automation's own settings (night start, floors, smart load, oven boost). |
 | **Devices** | Everything in the house the app knows about: the inverter (size, PV array), the loads it plans (geyser and its ESP32 remote, water motor, scooter, hotplate) and other appliances (kettle, iron…). Add, edit, switch off or remove each one. |
 | **Switches** | Tuya breakers and plugs, through Tuya's cloud: link your account, add devices, see on/off and power, switch them, run for a set time, and schedule them by time and day. A schedule can be *smart*: it only runs when the battery is high enough and the sun can carry the device, and keeps waiting until a latest start time. It can also switch a device off when the grid fails, show energy used and its cost, and run your Smart Life tap-to-run scenes. Schedules run while the app is open. Not shown on a phone on its own. |
-| **Settings** | Four sections. **Inverter**: the Solar of Things account and the WatchPower login. **Site**: the location and time zone, for every user. **Battery**: where the battery's data comes from. **Automation**: the Groq and Gemini API keys (both needed; Groq is tried first) and, if the app can't find it, where Node.js is. **App**: phone access. A WatchPower-only user sees just Inverter and Site. |
+| **Settings** | Four sections. **Inverter**: the Solar of Things account, the WatchPower login and the live local connection to the inverter's Wi-Fi module. **Site**: the location and time zone, for every user. **Battery**: where the battery's data comes from. **Automation**: whether the automation is on, the AI providers (any number, tried in order) and, if the app can't find it, where Node.js is. **App**: phone access. A WatchPower-only user sees just Inverter and Site. |
 
 The **Device** picker at the top of every page switches between the home
 inverter (all the tabs above) and any WatchPower inverter (Dashboard and
@@ -35,7 +35,7 @@ battery temperature, BMS protection and every automation switch.
 - [pnpm](https://pnpm.io)
 - Rust (stable) and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for macOS
 - Node.js 20 or newer (the AI runs on it). The app looks for it on your PATH, then in the usual Homebrew, nvm and Volta places. If it can't find it, the AI is off, and you can enter its location under **Settings → Automation**.
-- A [Groq API key](https://console.groq.com/keys) and a [Gemini API key](https://aistudio.google.com/) for automation
+- Optional, for the automation: an API key from at least one AI provider (see [AI providers](#ai-providers)), or a local model through Ollama or LM Studio. Without one the app still shows readings and alerts; it just doesn't switch anything.
 
 ## Getting started
 
@@ -52,11 +52,11 @@ Then, in the app:
    then pick your inverter; WatchPower: username and password, then
    **Connect**), then add your **location** and your **panel size** (the total
    watts of all panels). Solar of Things also asks where the **battery** data
-   comes from, then for the Groq and Gemini API keys. Location and panel size
+   comes from, then for an AI provider (optional). Location and panel size
    can be skipped and added later. The time zone starts as your computer's. The passwords
    and API keys go into the system's password store (Keychain on a Mac), never
    onto disk. All of it can be changed later in **Settings** (inverter logins,
-   location, battery, AI keys); the panel size is on the **Devices** tab for
+   location, battery, AI providers); the panel size is on the **Devices** tab for
    Solar of Things and on the inverter's dashboard for WatchPower.
 2. **Settings → Battery** (if you skipped it in setup) → pick Bluetooth BMS,
    the inverter, or no battery. For Bluetooth, scan and connect; the app
@@ -610,8 +610,9 @@ A new install opens on a short setup:
 1. **Inverter app**: WatchPower or Solar of Things.
 2. **Sign in**: the app checks the login works (for WatchPower it lists the
    account's inverters; for Solar of Things it reads the inverter once).
-3. Solar of Things only: **Location** and **AI keys**, which the automation
-   needs. Both can be skipped and added later in Settings.
+3. Solar of Things only: **Location** and an **AI provider**, which the automation
+   needs. Both can be skipped and added later in Settings. Choosing **Skip, no
+   automation** on the AI step leaves the automation off.
 
 WatchPower stops after signing in, since its dashboard needs neither. While
 only WatchPower is set up, Settings shows just the WatchPower login, with Solar
@@ -774,8 +775,9 @@ src/                    React frontend
   pages/                one file per tab (all but Dashboard load on demand)
   components/           automation/, battery/, dashboard/, inverter/, ui/,
                         setup/ (the first-run wizard), settings/
-                        (SettingsForms.tsx: location, AI keys and the other
-                        forms shared by Settings and the wizard)
+                        (SettingsForms.tsx: location and the other forms shared
+                        by Settings and the wizard); ai/ (the AI providers
+                        form, also shared)
   hooks/                data hooks (TanStack Query + Tauri events)
   lib/                  types, Tauri command wrappers, formatting, battery ETA
 src-tauri/src/          Rust backend
@@ -834,16 +836,50 @@ because it keeps answering when Gemini is busy, but its reasons read worse.
 Everything fits in 50 seconds. Gemini 2.5 Flash and 2.5 Flash Lite still
 show on the limits page, but new API keys get 404 "no longer available to
 new users". The list is `MODELS` in `agent/lib.js`; each provider (Gemini,
-Groq) is one small function there. Both keys are needed; they're entered in
-Settings and kept in the macOS Keychain, and automation shows "Set a Groq API
-key in Settings" (or Gemini) until both are saved. A bad key or rejected
-request skips the rest of that provider's models, not the other provider's.
+Groq) is one small function there. The ladder above is the built-in one for Groq and Gemini; the
+providers you configure decide which rungs are used (see
+[AI providers](#ai-providers)). With no provider the automation is off. A bad
+key or rejected request skips the rest of that provider's models, not the other
+providers'.
 
 Every decision records **which model made it**. The Automation tab shows it
 under each decision ("Decided by Gemini 3.1 Flash Lite", or "the app's own
 rules" for the engine's fixed rules), and the `decisions` CSV has a `model`
 column. If every model fails, the app shows why ("Gemini is busy or down",
 "no internet connection", …) and tries again at the next check.
+
+## AI providers
+
+The automation asks an AI to check its plans. Add providers in **Settings →
+Automation** (or on the AI step of the setup). The keys go into the system's
+password store and are never shown again; a saved entry says "Saved, leave
+blank to keep".
+
+| Provider | Needs | Cost |
+|---|---|---|
+| Google Gemini, Groq | API key | Free tier |
+| OpenAI, Anthropic, Mistral, DeepSeek, xAI, OpenRouter | API key | Per use |
+| Ollama, LM Studio (local) | The server's address (prefilled with `http://localhost:11434/v1` and `http://localhost:1234/v1`), no key | Free, runs on your machine |
+| Custom (OpenAI-compatible) | The server's address, and a key if it wants one | Depends on the server |
+
+The automation asks a few times a day, so even a paid provider costs little.
+
+**Several providers.** Add as many as you like and order them with the up and
+down buttons. **Test** sends a tiny request and shows whether the key and
+address work. **Model** is **Recommended** (the built-in choice for that
+provider) or one picked from the list the provider returns, or typed in.
+
+**Order.** Entries are tried in list order. When an entry has no model picked,
+its built-in ladder of models is used, and the ladders of several providers
+interleave by tier: every provider's first rung is tried before any provider's
+second rung. An explicit model is a single rung at the first tier. Repeated
+identical entries (the same provider and model with different keys) act as
+extra keys, tried in turn when one is busy or out of quota.
+
+**No provider.** The automation is off. Readings, history and alerts keep
+working, and nothing is switched automatically. Settings says so, and turns it
+on again as soon as a provider is saved. The phone only mirrors this: providers
+are edited on the Mac.
 
 ## Development
 
@@ -860,8 +896,11 @@ pnpm release:prod                   # Solar Hub.app + .dmg
 Prefer `pnpm app:dev`. `pnpm tauri dev` shares the installed app's settings
 file, and the two versions can overwrite each other's settings.
 
-To try a prompt by hand, put `GROQ_API_KEY=…` and `GEMINI_API_KEY=…` in `agent/.env` (it's
-git-ignored). Then pipe an input in:
+To try a prompt by hand, put `GROQ_API_KEY=…` and `GEMINI_API_KEY=…` (and optionally
+`GROQ_EXTRA_API_KEYS=…`) in `agent/.env` (it's git-ignored). The agent reads
+`SOLAR_HUB_AI_PROVIDERS` first, a JSON array of
+`{provider, model|null, apiKey|null, baseUrl|null}` that the app sets when it
+runs the agent, and falls back to those variables when it isn't set. Then pipe an input in:
 
 ```bash
 cd agent && pnpm night < night-input.json

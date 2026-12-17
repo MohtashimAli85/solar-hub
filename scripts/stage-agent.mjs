@@ -51,7 +51,7 @@ try {
     if (entry !== ".gitkeep") rmSync(join(out, entry), { recursive: true, force: true });
   }
   for (const entry of readdirSync(deployed)) {
-    if (entry === "node_modules" || entry === "package.json" || entry.endsWith(".js")) {
+    if (entry === "node_modules" || entry === "package.json" || (entry.endsWith(".js") && !entry.endsWith(".test.js"))) {
       cpSync(join(deployed, entry), join(out, entry), { recursive: true });
     }
   }

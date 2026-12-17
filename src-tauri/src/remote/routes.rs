@@ -45,7 +45,14 @@ const DESKTOP_ONLY: &[&str] = &[
     "add_watchpower_appliance",
     "update_watchpower_appliance",
     "remove_watchpower_appliance",
+    "save_watchpower_load",
+    "remove_watchpower_load",
     "set_meters",
+    "ai_providers_get",
+    "ai_providers_save",
+    "ai_providers_reorder",
+    "ai_provider_test",
+    "ai_provider_models",
     "save_local_settings",
 ];
 
@@ -225,6 +232,17 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "get_watchpower_sun_loads" => to_json(
             inverter::sources::get_watchpower_sun_loads(app.clone(), app.state(), app.state(), arg(args, "sn")?).await,
         ),
+        "get_watchpower_loads" => to_json(inverter::sources::get_watchpower_loads(app.clone(), arg(args, "sn")?).await),
+        "save_watchpower_load" => {
+            to_json(inverter::sources::save_watchpower_load(app.clone(), arg(args, "sn")?, arg(args, "load")?).await)
+        }
+        "remove_watchpower_load" => {
+            to_json(inverter::sources::remove_watchpower_load(app.clone(), arg(args, "sn")?, arg(args, "kind")?).await)
+        }
+        "mark_watchpower_load" => to_json(
+            inverter::sources::mark_watchpower_load(app.clone(), arg(args, "sn")?, arg(args, "kind")?, arg(args, "mark")?)
+                .await,
+        ),
         "get_watchpower_appliances" => to_json(inverter::sources::get_watchpower_appliances(app.clone()).await),
         "add_watchpower_appliance" => to_json(
             inverter::sources::add_watchpower_appliance(app.clone(), arg(args, "name")?, arg(args, "appliance")?).await,
@@ -250,12 +268,15 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         }
         "remove_solar_account" => to_json(inverter::sources::remove_solar_account(app.clone(), app.state()).await),
         "get_phone_setup" => to_json(phone_setup(app)),
+        "ai_automation_status" => to_json(crate::ai::commands::ai_automation_status(app.state()).await),
 
         "get_automation_status" => to_json(auto::get_automation_status(app.state()).await),
         "get_automation_config" => to_json(auto::get_automation_config(app.state()).await),
         "update_automation_config" => {
             to_json(auto::update_automation_config(app.clone(), app.state(), arg(args, "config")?).await)
         }
+        "get_geyser_topups" => to_json(auto::get_geyser_topups(app.state()).await),
+        "set_geyser_topups" => to_json(auto::set_geyser_topups(app.clone(), app.state(), arg(args, "topups")?).await),
         "force_automation_check" => to_json(auto::force_automation_check(app.state()).await),
         "refresh_forecast" => to_json(auto::refresh_forecast(app.state()).await),
         "get_automation_insights" => to_json(auto::get_automation_insights(app.state()).await),
@@ -289,6 +310,7 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "skip_hotplate_today" => to_json(auto::skip_hotplate_today(app.clone(), app.state()).await),
         "read_scooter_now" => to_json(auto::read_scooter_now(app.state(), app.state(), arg(args, "powerCycle")?).await),
         "get_geyser_remote" => to_json(auto::get_geyser_remote(app.state()).await),
+        "get_geyser_jobs" => to_json(auto::get_geyser_jobs(app.state()).await),
         "press_geyser_button" => to_json(auto::press_geyser_button(app.state(), arg(args, "name")?).await),
         "switch_geyser" => to_json(auto::switch_geyser(app.state(), arg(args, "watts")?).await),
         "toggle_geyser_element" => to_json(auto::toggle_geyser_element(app.state(), arg(args, "name")?).await),
