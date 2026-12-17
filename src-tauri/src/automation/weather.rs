@@ -3,6 +3,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::automation::history::DaySolar;
+use crate::automation::nowcast::ForecastCheck;
 use crate::automation::solar::{MeasuredPv, PvPoint};
 
 const FORECAST_URL: &str = "https://api.open-meteo.com/v1/forecast";
@@ -25,19 +26,32 @@ pub struct DayWeather {
     pub sunshine_h: Option<f64>,
     pub rain_prob_pct: Option<f64>,
     pub temp_min_c: Option<f64>,
+    pub sunrise: Option<NaiveDateTime>,
+    pub sunset: Option<NaiveDateTime>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct SkyHour {
+    pub at: NaiveDateTime,
+    pub cloud_low_pct: Option<f64>,
+    pub visibility_m: Option<f64>,
+    pub humidity_pct: Option<f64>,
+    pub direct_w_m2: Option<f64>,
+    pub diffuse_w_m2: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Forecast {
     pub hourly: Vec<HourWeather>,
     pub daily: Vec<DayWeather>,
+    pub sky: Vec<SkyHour>,
 }
 
 pub async fn fetch(http: &reqwest::Client, latitude: f64, longitude: f64) -> Result<Forecast, String> {
     let round = |value: f64| (value * 100.0).round() / 100.0;
     let url = format!(
-        "{FORECAST_URL}?latitude={}&longitude={}&hourly=temperature_2m,cloud_cover,shortwave_radiation\
-         &daily=shortwave_radiation_sum,sunshine_duration,precipitation_probability_max,temperature_2m_min\
+        "{FORECAST_URL}?latitude={}&longitude={}&hourly=temperature_2m,cloud_cover,shortwave_radiation,cloud_cover_low,visibility,relative_humidity_2m,direct_radiation,diffuse_radiation\
+         &daily=shortwave_radiation_sum,sunshine_duration,precipitation_probability_max,temperature_2m_min,sunrise,sunset\
          &timezone=auto&past_days=7&forecast_days=4",
         round(latitude),
         round(longitude)
@@ -58,6 +72,19 @@ fn series(block: &Value, key: &str) -> Vec<Option<f64>> {
         .unwrap_or_default()
 }
 
+fn times(block: &Value, key: &str) -> Vec<Option<NaiveDateTime>> {
+    block
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .map(|value| NaiveDateTime::parse_from_str(value.as_str()?, "%Y-%m-%dT%H:%M").ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn at_index(values: &[Option<f64>], index: usize) -> Option<f64> {
     values.get(index).copied().flatten()
 }
@@ -69,6 +96,11 @@ pub fn parse(json: &Value) -> Result<Forecast, String> {
     let temps = series(hourly_block, "temperature_2m");
     let clouds = series(hourly_block, "cloud_cover");
     let radiation = series(hourly_block, "shortwave_radiation");
+    let cloud_low = series(hourly_block, "cloud_cover_low");
+    let visibility = series(hourly_block, "visibility");
+    let humidity = series(hourly_block, "relative_humidity_2m");
+    let direct = series(hourly_block, "direct_radiation");
+    let diffuse = series(hourly_block, "diffuse_radiation");
     let hourly = hourly_block
         .get("time")
         .and_then(Value::as_array)
@@ -86,10 +118,37 @@ pub fn parse(json: &Value) -> Result<Forecast, String> {
         })
         .collect();
 
+    let sky = hourly_block
+        .get("time")
+        .and_then(Value::as_array)
+        .map(|times| {
+            times
+                .iter()
+                .enumerate()
+                .filter_map(|(index, time)| {
+                    let at = NaiveDateTime::parse_from_str(time.as_str()?, "%Y-%m-%dT%H:%M").ok()?;
+                    Some(SkyHour {
+                        at,
+                        cloud_low_pct: at_index(&cloud_low, index),
+                        visibility_m: at_index(&visibility, index),
+                        humidity_pct: at_index(&humidity, index),
+                        direct_w_m2: at_index(&direct, index),
+                        diffuse_w_m2: at_index(&diffuse, index),
+                    })
+                })
+                .filter(|hour| {
+                    hour.cloud_low_pct.is_some() || hour.visibility_m.is_some() || hour.humidity_pct.is_some() || hour.diffuse_w_m2.is_some()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     let radiation_sum = series(daily_block, "shortwave_radiation_sum");
     let sunshine = series(daily_block, "sunshine_duration");
     let rain = series(daily_block, "precipitation_probability_max");
     let temp_min = series(daily_block, "temperature_2m_min");
+    let sunrise = times(daily_block, "sunrise");
+    let sunset = times(daily_block, "sunset");
     let daily = daily_block
         .get("time")
         .and_then(Value::as_array)
@@ -103,11 +162,13 @@ pub fn parse(json: &Value) -> Result<Forecast, String> {
                 sunshine_h: at_index(&sunshine, index).map(|seconds| seconds / 3600.0),
                 rain_prob_pct: at_index(&rain, index),
                 temp_min_c: at_index(&temp_min, index),
+                sunrise: sunrise.get(index).copied().flatten(),
+                sunset: sunset.get(index).copied().flatten(),
             })
         })
         .collect();
 
-    Ok(Forecast { hourly, daily })
+    Ok(Forecast { hourly, daily, sky })
 }
 
 impl Forecast {
@@ -196,6 +257,7 @@ pub struct WeatherSummary {
     pub hours_until_sunset: Vec<HourOutlook>,
     pub today_pv: Vec<PvPoint>,
     pub today_measured: Vec<MeasuredPv>,
+    pub forecast_check: Option<ForecastCheck>,
     pub fetched_at: Option<NaiveDateTime>,
 }
 
@@ -211,6 +273,7 @@ pub struct SummaryInput<'a> {
     pub solar_history: &'a [DaySolar],
     pub today_pv: Vec<PvPoint>,
     pub today_measured: Vec<MeasuredPv>,
+    pub forecast_check: Option<ForecastCheck>,
 }
 
 pub fn summarize(forecast: &Forecast, input: SummaryInput<'_>) -> WeatherSummary {
@@ -276,6 +339,7 @@ pub fn summarize(forecast: &Forecast, input: SummaryInput<'_>) -> WeatherSummary
         hours_until_sunset,
         today_pv: input.today_pv,
         today_measured: input.today_measured,
+        forecast_check: input.forecast_check,
         fetched_at: None,
     }
 }
@@ -308,7 +372,9 @@ mod tests {
                 "shortwave_radiation_sum": [18.0, 21.6, 7.2],
                 "sunshine_duration": [36000.0, 39600.0, 7200.0],
                 "precipitation_probability_max": [0, 5, 80],
-                "temperature_2m_min": [22.0, 23.0, 24.0]
+                "temperature_2m_min": [22.0, 23.0, 24.0],
+                "sunrise": ["2026-09-19T05:58", "2026-09-20T05:59", null],
+                "sunset": ["2026-09-19T18:12", "2026-09-20T18:11", "2026-09-21T18:10"]
             }
         })
     }
@@ -325,6 +391,32 @@ mod tests {
         let day = forecast.day(at(20, 0).date()).unwrap();
         assert!((day.radiation_kwh_m2.unwrap() - 6.0).abs() < 1e-9);
         assert!((day.sunshine_h.unwrap() - 11.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn parses_the_sky_detail_and_leaves_it_empty_when_the_api_sends_none() {
+        let mut json = fixture();
+        assert!(parse(&json).unwrap().sky.is_empty());
+        let hours = json["hourly"]["time"].as_array().unwrap().len();
+        json["hourly"]["visibility"] = json!(vec![json!(600.0); hours]);
+        json["hourly"]["relative_humidity_2m"] = json!(vec![json!(97); hours]);
+        json["hourly"]["cloud_cover_low"] = json!(vec![json!(100); hours]);
+        json["hourly"]["diffuse_radiation"] = json!(vec![json!(40.0); hours]);
+        let sky = parse(&json).unwrap().sky;
+        assert_eq!(sky.len(), 72);
+        assert_eq!(sky[5].visibility_m, Some(600.0));
+        assert_eq!(sky[5].humidity_pct, Some(97.0));
+        assert_eq!(sky[5].cloud_low_pct, Some(100.0));
+        assert_eq!(sky[5].direct_w_m2, None);
+    }
+
+    #[test]
+    fn parses_sunrise_and_sunset_as_local_times() {
+        let forecast = parse(&fixture()).unwrap();
+        let day = forecast.day(at(20, 0).date()).unwrap();
+        assert_eq!(day.sunrise, Some(at(20, 0).date().and_hms_opt(5, 59, 0).unwrap()));
+        assert_eq!(day.sunset, Some(at(20, 0).date().and_hms_opt(18, 11, 0).unwrap()));
+        assert_eq!(forecast.day(at(21, 0).date()).unwrap().sunrise, None);
     }
 
     #[test]
@@ -363,6 +455,7 @@ mod tests {
                 solar_history: &history,
                 today_pv: Vec::new(),
                 today_measured: Vec::new(),
+                forecast_check: None,
             },
         );
         let next = summary.next_day.unwrap();

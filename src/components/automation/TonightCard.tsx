@@ -1,3 +1,4 @@
+import { InfoHint } from "@/components/shared/InfoHint";
 import { CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import type { AutomationInsights } from "@/lib/types";
@@ -26,7 +27,7 @@ function mergeSeries(insights: AutomationInsights): Row[] {
 
 function SeriesKey({ measured }: { measured: boolean }) {
   return (
-    <div className="flex items-center gap-4 text-micro text-muted-foreground">
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-micro text-muted-foreground">
       <span className={measured ? "inline-flex items-center gap-1.5" : "hidden"}>
         <svg width="18" height="6" aria-hidden>
           <line x1="0" y1="3" x2="18" y2="3" stroke={VIZ.accent} strokeWidth="2" />
@@ -65,7 +66,10 @@ export function TonightCard({ insights }: { insights: AutomationInsights }) {
         />
         <div className="flex flex-wrap gap-2">
           {reserve != null ? (
-            <Chip tone="accent">On battery until {Math.round(reserve)}%</Chip>
+            <Chip tone="accent">
+              On battery until {Math.round(reserve)}%
+              <InfoHint text="The reserve: the battery level where the house goes back to Solar mode and the rest is kept as backup." label="About reserve" />
+            </Chip>
           ) : null}
           {insights.reserve_eta ? <Chip>Reaches reserve ≈ {clock(insights.reserve_eta)}</Chip> : null}
           {insights.backup_hours != null ? <Chip>Backup kept ≈ {fmtNumber(insights.backup_hours, 1)} h</Chip> : null}

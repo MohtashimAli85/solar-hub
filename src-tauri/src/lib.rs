@@ -1,28 +1,35 @@
 use automation::AutomationState;
 use battery::BatteryState;
 use inverter::client::{SolarClient, SolarCredentials};
+use inverter::watchpower::{WatchPowerClient, WatchPowerCredentials};
 use inverter::InverterState;
 use state::AppState;
 use tauri::Manager;
 use storage::{
-    get_solar_password, load_app_settings, load_automation_config, load_energy_config, load_remote_config,
+    get_solar_password, load_app_settings, load_energy_config, load_remote_config,
 };
 use tracing_appender::non_blocking::WorkerGuard;
 
+pub mod ai;
 pub mod automation;
 pub mod battery;
+pub mod computer;
 pub mod energy;
 pub mod events;
 pub mod geyser;
+pub mod household;
 pub mod inverter;
 #[cfg(target_os = "android")]
 pub mod mobile;
 pub mod notifications;
+pub mod phone_alerts;
 pub mod remote;
 pub mod resume;
 pub mod scooter;
+pub mod site;
 pub mod state;
 pub mod storage;
+pub mod tuya;
 
 /// Keeps the non-blocking file log writer alive for the life of the app —
 /// dropping this stops flushing to `solar-hub.log`.
@@ -40,7 +47,8 @@ fn init_logging(log_dir: &std::path::Path) -> LogGuard {
     use tracing_subscriber::util::SubscriberInitExt as _;
     let filter = tracing_subscriber::filter::Targets::new()
         .with_default(tracing::Level::INFO)
-        .with_target("btleplug", tracing::Level::WARN);
+        .with_target("btleplug", tracing::Level::WARN)
+        .with_target(inverter::client::BATTERY_FIELDS_LOG_TARGET, tracing::Level::DEBUG);
     let _ = tracing_subscriber::registry()
         .with(filter)
         .with(file_layer)
@@ -91,8 +99,34 @@ pub fn run() {
                 storage::init_secrets_file(dir.join("secrets.json"));
             }
             let battery = BatteryState::new();
-            app.manage(InverterState::new(solar_client(&handle)));
+            let client = solar_client(&handle);
+            let records_root = handle
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir())
+                .join("records");
+            let history = automation::history::HistoryStore::new(records_root);
+            let energy = energy::EnergyState::new(load_energy_config(&handle), history.clone());
+            let watchpower_energy = energy::watchpower::WatchPowerEnergy::new(&handle, history.root().to_path_buf());
+            let automation = AutomationState::new(
+                storage::load_effective_automation_config(&handle),
+                history,
+                storage::load_saved_days(&handle),
+            );
+            app.manage(InverterState::new(client));
+            app.manage(WatchPowerClient::new(WatchPowerCredentials::default()));
             app.manage(battery.clone());
+            let tuya_secret = storage::get_tuya_secret().ok().flatten().unwrap_or_default();
+            let tuya = tuya::TuyaState::new(storage::load_tuya_config(&handle), tuya_secret);
+            app.manage(tuya.clone());
+            tuya::runner::spawn(tuya, automation.clone(), None, handle.clone());
+            app.manage(automation);
+            app.manage(energy.clone());
+            app.manage(watchpower_energy.clone());
+            app.manage(site::SiteWeather::new());
+            app.manage(inverter::watchpower_history::WatchPowerHistory::new());
+            inverter::local::start(&handle);
+            mobile::remember_app(&handle);
             battery::manager::spawn_disconnect_watcher(battery, handle);
             Ok(())
         })
@@ -105,6 +139,11 @@ pub fn run() {
             battery::commands::get_saved_bms_device,
             battery::commands::set_saved_bms_device,
             battery::commands::reconnect_saved_bms,
+            battery::commands::forget_saved_bms,
+            battery::commands::get_battery_reading,
+            battery::commands::get_battery_setup,
+            battery::commands::set_battery_setup,
+            battery::commands::test_battery_source,
             inverter::commands::get_inverter_snapshot,
             inverter::commands::get_inverter_settings,
             inverter::commands::set_output_priority,
@@ -119,9 +158,71 @@ pub fn run() {
             inverter::commands::set_max_utility_charge_current,
             inverter::commands::get_device_details,
             inverter::commands::get_solar_settings,
+            inverter::commands::update_solar_settings,
+            inverter::commands::find_solar_devices,
+            inverter::commands::fill_site_from_station,
+            inverter::sources::get_sources,
+            inverter::sources::get_watchpower_reading,
+            inverter::local::get_local_status,
+            inverter::local::get_local_history,
+            inverter::local::save_local_settings,
+            inverter::sources::get_watchpower_account,
+            inverter::sources::save_watchpower_account,
+            inverter::sources::set_watchpower_panel_watts,
+            inverter::sources::get_watchpower_outlook,
+            inverter::sources::get_watchpower_sun_loads,
+            inverter::sources::get_watchpower_loads,
+            inverter::sources::save_watchpower_load,
+            inverter::sources::remove_watchpower_load,
+            inverter::sources::mark_watchpower_load,
+            inverter::sources::get_watchpower_appliances,
+            inverter::sources::add_watchpower_appliance,
+            inverter::sources::update_watchpower_appliance,
+            inverter::sources::remove_watchpower_appliance,
+            inverter::sources::find_watchpower_devices,
+            inverter::sources::hide_watchpower_device,
+            inverter::sources::show_watchpower_device,
+            inverter::sources::remove_watchpower_account,
+            inverter::sources::remove_solar_account,
+            automation::commands::get_automation_config,
+            automation::commands::update_automation_config,
+            automation::commands::get_geyser_topups,
+            automation::commands::set_geyser_topups,
+            energy::commands::get_energy_summary,
+            energy::commands::set_bill_reading,
+            energy::commands::set_active_meter,
+            energy::commands::set_standby_watts,
+            energy::commands::set_meter_alert,
+            energy::commands::assign_meter_range,
+            energy::commands::remove_meter_assignment,
+            energy::commands::save_meter_readings,
+            energy::commands::remove_meter_reading,
+            energy::commands::save_last_bill_units,
+            energy::commands::set_bill_rates,
+            energy::commands::set_meters,
+            tuya::commands::get_tuya,
+            tuya::commands::save_tuya_account,
+            tuya::commands::remove_tuya_account,
+            tuya::commands::find_tuya_devices,
+            tuya::commands::add_tuya_device,
+            tuya::commands::update_tuya_device,
+            tuya::commands::remove_tuya_device,
+            tuya::commands::get_tuya_states,
+            tuya::commands::set_tuya_switch,
+            tuya::commands::cancel_tuya_countdown,
+            tuya::commands::save_tuya_schedule,
+            tuya::commands::remove_tuya_schedule,
+            tuya::commands::get_tuya_log,
+            tuya::commands::get_tuya_notes,
+            tuya::commands::set_tuya_price,
+            tuya::commands::get_tuya_energy,
+            tuya::commands::find_tuya_scenes,
+            tuya::commands::import_tuya_energy,
+            tuya::commands::run_tuya_scene,
             mobile::find_mac,
             mobile::import_mac_setup,
             mobile::set_direct_mode,
+            mobile::start_local_services,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -133,35 +234,53 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
+            storage::init_keychain_service(&app.config().identifier);
             let handle = start_logging(app);
+            automation::agent::locate_agent(handle.path().resource_dir().ok());
             let client = solar_client(&handle);
 
             let inverter = InverterState::new(client.clone());
             let battery = BatteryState::new();
-            let automation_config = load_automation_config(&handle);
+            let automation_config = storage::load_effective_automation_config(&handle);
             let notifier = notifications::Notifier::new(handle.clone());
             notifier.set_enabled(automation_config.notifications_enabled);
             let records_root = handle
                 .path()
                 .document_dir()
                 .unwrap_or_else(|_| std::env::temp_dir())
-                .join("Solar Hub");
+                .join(&handle.package_info().name);
             let history = automation::history::HistoryStore::new(records_root);
             let energy = energy::EnergyState::new(load_energy_config(&handle), history.clone());
+            let watchpower_energy = energy::watchpower::WatchPowerEnergy::new(&handle, history.root().to_path_buf());
             let automation =
                 AutomationState::new(automation_config, history, storage::load_saved_days(&handle));
+            match ai::provider_count(&handle) {
+                Ok(count) => automation.init_ai_providers(count),
+                Err(error) => {
+                    tracing::warn!("could not read the AI providers at startup: {error}");
+                    ai::spawn_provider_retry(handle.clone(), automation.clone());
+                }
+            }
             if let Ok(mut appliances) = automation.appliances.try_lock() {
                 *appliances = storage::load_appliances(&handle);
             }
             let scooter = scooter::ScooterState::new();
+            let site_weather = site::SiteWeather::new();
 
             app.manage(inverter.clone());
+            app.manage(WatchPowerClient::new(WatchPowerCredentials::default()));
             app.manage(battery.clone());
             app.manage(automation.clone());
             app.manage(notifier.clone());
             app.manage(energy.clone());
+            app.manage(watchpower_energy.clone());
             app.manage(scooter.clone());
+            app.manage(site_weather.clone());
+            app.manage(inverter::watchpower_history::WatchPowerHistory::new());
+            inverter::local::start(&handle);
+            inverter::sources::spawn_watchpower_recorder(handle.clone());
             battery::manager::spawn_disconnect_watcher(battery.clone(), handle.clone());
             battery::manager::spawn_reconnect_loop(battery.clone(), handle.clone());
             app.manage(AppState {
@@ -181,7 +300,12 @@ pub fn run() {
 
             resume::spawn(handle.clone(), automation.clone(), energy.clone(), battery.clone(), client.clone());
             energy::runner::spawn(energy, client.clone(), handle.clone());
-            automation::runner::spawn(automation, client, battery, scooter, notifier, handle.clone());
+            energy::watchpower::spawn(watchpower_energy, handle.clone());
+            let tuya_secret = storage::get_tuya_secret().ok().flatten().unwrap_or_default();
+            let tuya = tuya::TuyaState::new(storage::load_tuya_config(&handle), tuya_secret);
+            app.manage(tuya.clone());
+            tuya::runner::spawn(tuya, automation.clone(), Some(notifier.clone()), handle.clone());
+            automation::runner::spawn(automation, client, battery, scooter, notifier, site_weather, handle.clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -193,6 +317,11 @@ pub fn run() {
             battery::commands::reconnect_saved_bms,
             battery::commands::get_saved_bms_device,
             battery::commands::set_saved_bms_device,
+            battery::commands::forget_saved_bms,
+            battery::commands::get_battery_reading,
+            battery::commands::get_battery_setup,
+            battery::commands::set_battery_setup,
+            battery::commands::test_battery_source,
             inverter::commands::get_inverter_snapshot,
             inverter::commands::get_inverter_settings,
             inverter::commands::set_output_priority,
@@ -208,12 +337,42 @@ pub fn run() {
             inverter::commands::get_device_details,
             inverter::commands::get_solar_settings,
             inverter::commands::update_solar_settings,
-            inverter::commands::extra_groq_key_count,
-            inverter::commands::add_extra_groq_key,
-            inverter::commands::remove_extra_groq_key,
+            inverter::commands::find_solar_devices,
+            inverter::commands::fill_site_from_station,
+            inverter::sources::get_sources,
+            inverter::sources::get_watchpower_reading,
+            inverter::local::get_local_status,
+            inverter::local::get_local_history,
+            inverter::local::save_local_settings,
+            inverter::sources::get_watchpower_account,
+            inverter::sources::save_watchpower_account,
+            inverter::sources::set_watchpower_panel_watts,
+            inverter::sources::get_watchpower_outlook,
+            inverter::sources::get_watchpower_sun_loads,
+            inverter::sources::get_watchpower_loads,
+            inverter::sources::save_watchpower_load,
+            inverter::sources::remove_watchpower_load,
+            inverter::sources::mark_watchpower_load,
+            inverter::sources::get_watchpower_appliances,
+            inverter::sources::add_watchpower_appliance,
+            inverter::sources::update_watchpower_appliance,
+            inverter::sources::remove_watchpower_appliance,
+            inverter::sources::find_watchpower_devices,
+            inverter::sources::hide_watchpower_device,
+            inverter::sources::show_watchpower_device,
+            inverter::sources::remove_watchpower_account,
+            inverter::sources::remove_solar_account,
+            ai::commands::ai_providers_get,
+            ai::commands::ai_providers_save,
+            ai::commands::ai_providers_reorder,
+            ai::commands::ai_provider_test,
+            ai::commands::ai_provider_models,
+            ai::commands::ai_automation_status,
             automation::commands::get_automation_status,
             automation::commands::get_automation_config,
             automation::commands::update_automation_config,
+            automation::commands::get_geyser_topups,
+            automation::commands::set_geyser_topups,
             automation::commands::force_automation_check,
             automation::commands::refresh_forecast,
             automation::commands::get_automation_insights,
@@ -222,14 +381,21 @@ pub fn run() {
             automation::commands::mark_water_done,
             automation::commands::mark_geyser_done,
             automation::commands::read_scooter_now,
+            automation::commands::answer_geyser_cloudy,
             automation::commands::skip_scooter_today,
             automation::commands::answer_loads_question,
             automation::commands::edit_load,
             automation::commands::name_load,
             automation::commands::forget_appliance,
+            household::commands::get_household,
+            household::commands::add_device,
+            household::commands::update_device,
+            household::commands::remove_device,
+            household::commands::copy_production_devices,
             automation::commands::hotplate_done,
             automation::commands::skip_hotplate_today,
             automation::commands::get_geyser_remote,
+            automation::commands::get_geyser_jobs,
             automation::commands::press_geyser_button,
             automation::commands::switch_geyser,
             automation::commands::toggle_geyser_element,
@@ -238,15 +404,37 @@ pub fn run() {
             energy::commands::set_bill_reading,
             energy::commands::set_active_meter,
             energy::commands::set_standby_watts,
+            energy::commands::set_meter_alert,
             energy::commands::assign_meter_range,
             energy::commands::remove_meter_assignment,
             energy::commands::save_meter_readings,
             energy::commands::remove_meter_reading,
             energy::commands::save_last_bill_units,
             energy::commands::set_bill_rates,
+            energy::commands::set_meters,
             remote::commands::get_remote_status,
             remote::commands::set_remote_enabled,
             remote::commands::regenerate_remote_pin,
+            remote::commands::remove_remote_phone,
+            tuya::commands::get_tuya,
+            tuya::commands::save_tuya_account,
+            tuya::commands::remove_tuya_account,
+            tuya::commands::find_tuya_devices,
+            tuya::commands::add_tuya_device,
+            tuya::commands::update_tuya_device,
+            tuya::commands::remove_tuya_device,
+            tuya::commands::get_tuya_states,
+            tuya::commands::set_tuya_switch,
+            tuya::commands::cancel_tuya_countdown,
+            tuya::commands::save_tuya_schedule,
+            tuya::commands::remove_tuya_schedule,
+            tuya::commands::get_tuya_log,
+            tuya::commands::get_tuya_notes,
+            tuya::commands::set_tuya_price,
+            tuya::commands::get_tuya_energy,
+            tuya::commands::find_tuya_scenes,
+            tuya::commands::import_tuya_energy,
+            tuya::commands::run_tuya_scene,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -4,14 +4,21 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
+import { useComputerName } from "@/hooks/useComputerName";
 import { useRemoteAccess } from "@/hooks/useRemoteAccess";
+import { ConfirmRemove } from "./ConfirmRemove";
+
+function whenText(seconds: number): string {
+  return new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
 
 export function PhoneAccessCard() {
-  const { status, error, toggle, regeneratePin } = useRemoteAccess();
+  const computer = useComputerName();
+  const { status, error, toggle, regeneratePin, removePhone } = useRemoteAccess();
   const [copied, setCopied] = useState(false);
   const url = status?.urls[0] ?? null;
   const pairUrl = url && status ? `${url}/#pin=${status.pin}` : null;
-  const actionError = toggle.error ?? regeneratePin.error;
+  const actionError = toggle.error ?? regeneratePin.error ?? removePhone.error;
 
   const copy = async () => {
     if (!url) return;
@@ -33,7 +40,7 @@ export function PhoneAccessCard() {
               <Smartphone className="size-4" /> Phone access
             </CardTitle>
             <CardDescription>
-              Open Solar Hub on a phone or tablet on the same Wi-Fi. This Mac must stay on with the app open.
+              Open Solar Hub on a phone or tablet on the same Wi-Fi. {computer({ determiner: "this", capital: true })} must stay on with the app open.
             </CardDescription>
           </div>
           <Switch
@@ -67,7 +74,7 @@ export function PhoneAccessCard() {
                     </Button>
                   </div>
                 ) : (
-                  <p className="text-sm text-muted-foreground">Could not find this Mac's Wi-Fi address. Check that Wi-Fi is on.</p>
+                  <p className="text-sm text-muted-foreground">Could not find {computer({ determiner: "this" })}'s Wi-Fi address. Check that Wi-Fi is on.</p>
                 )}
               </div>
               <div className="space-y-1">
@@ -90,9 +97,38 @@ export function PhoneAccessCard() {
                   A new PIN unpairs every phone.
                 </p>
               </div>
+              {status.phones.length > 0 ? (
+                <div className="space-y-1">
+                  <p className="text-micro font-medium uppercase tracking-wide text-muted-foreground">Paired phones</p>
+                  <ul className="space-y-1 text-sm">
+                    {status.phones.map((phone) => (
+                      <li key={phone.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted px-3 py-2">
+                        <span className="min-w-0">
+                          <span className="font-medium">{phone.name}</span>
+                          <span className="block text-xs text-muted-foreground">
+                            {[
+                              phone.paired_at ? `Paired ${whenText(phone.paired_at)}` : null,
+                              phone.last_seen ? `Last seen ${whenText(phone.last_seen)}` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ") || "Paired earlier"}
+                          </span>
+                        </span>
+                        <ConfirmRemove
+                          label="Remove"
+                          size="sm"
+                          busy={removePhone.isPending}
+                          onConfirm={() => removePhone.mutate(phone.id)}
+                          question={`Remove ${phone.name}? It is signed out at once and needs the PIN to connect again.`}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               <p className="text-xs text-muted-foreground">
                 Scan the code with the phone camera, or open the address and type the PIN. Passwords, API keys and
-                Bluetooth pairing can only be changed here on the Mac.
+                Bluetooth pairing can only be changed here on {computer({ determiner: "the" })}.
               </p>
             </div>
           </div>

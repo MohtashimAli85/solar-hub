@@ -1,199 +1,213 @@
+import { useState } from "react";
+import { BatterySourceForm } from "@/components/settings/BatterySourceForm";
+import { PairScreen } from "@/components/remote/PairScreen";
 import { PhoneAccessCard } from "@/components/settings/PhoneAccessCard";
+import { PhoneAlertsCard, phoneAlertsAvailable } from "@/components/settings/PhoneAlertsCard";
 import { PhoneLinkCard } from "@/components/settings/PhoneLinkCard";
+import { SetupChecklist } from "@/components/settings/SetupChecklist";
+import { TourCard } from "@/components/settings/TourCard";
 import { RemindersCard } from "@/components/settings/RemindersCard";
-import { ExtraGroqKeys } from "@/components/settings/ExtraGroqKeys";
+import { AiAutomationBadge, AiProvidersForm } from "@/components/ai/AiProvidersForm";
+import { ThisInverterSection, useHomeInverterName } from "@/components/settings/InverterSettings";
+import { SettingsCard, SettingsGroup } from "@/components/settings/SettingsCard";
+import { LocationForm, NodePathForm, SolarOfThingsForm } from "@/components/settings/SettingsForms";
+import { LocalConnectionCard } from "@/components/settings/LocalConnectionCard";
+import { WatchPowerAccountCard } from "@/components/settings/WatchPowerAccountCard";
+import { SolarAccountRemove } from "@/components/settings/SolarAccountRemove";
+import { SectionTitle } from "@/components/automation/shared";
+import { GoToAnchor } from "@/components/layout/GoToAnchor";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input, Label, Select } from "@/components/ui/input";
-import { useEffect, useState } from "react";
-import { getSolarSettings, updateSolarSettings } from "@/lib/tauri";
+import { useComputerName } from "@/hooks/useComputerName";
+import { useLink } from "@/hooks/useLink";
+import { useSources } from "@/hooks/useSources";
 import { isAndroidApp, isDesktop } from "@/lib/transport";
-import { TZ_PRESETS } from "@/lib/types";
-import type { AppSettings } from "@/lib/types";
-import { Save } from "lucide-react";
-
-interface FormState {
-  user_id: string;
-  station_id: string;
-  device_id: string;
-  time_zone: string;
-  password: string;
-  location: string;
-  gemini_api_key: string;
-  has_gemini_api_key: boolean;
-  groq_api_key: string;
-  has_groq_api_key: boolean;
-}
-
-function parseLocation(value: string): { latitude: number | null; longitude: number | null } {
-  const parts = value.split(",").map((part) => part.trim());
-  if (parts.length !== 2) return { latitude: null, longitude: null };
-  const [latitude, longitude] = parts.map(Number);
-  if (Number.isNaN(latitude) || Number.isNaN(longitude)) return { latitude: null, longitude: null };
-  return { latitude, longitude };
-}
 
 export function SettingsPage() {
-  const [form, setForm] = useState<FormState | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [showSolar, setShowSolar] = useState(false);
+  const [pairing, setPairing] = useState(false);
+  const onItsOwn = useLink().mode === "local";
+  const computer = useComputerName();
+  const homeName = useHomeInverterName();
+  const sources = useSources();
+  const solarSource = sources.data?.find((source) => source.kind === "solar_of_things");
+  const watchpowerSource = sources.data?.find((source) => source.kind === "watchpower");
+  const watchpowerOnly = solarSource?.configured === false && watchpowerSource?.configured === true;
 
-  useEffect(() => {
-    getSolarSettings()
-      .then((settings: AppSettings) =>
-        setForm({
-          user_id: settings.user_id,
-          station_id: settings.station_id,
-          device_id: settings.device_id,
-          time_zone: settings.time_zone || "Asia/Karachi",
-          password: "",
-          location:
-            settings.latitude != null && settings.longitude != null
-              ? `${settings.latitude}, ${settings.longitude}`
-              : "",
-          gemini_api_key: "",
-          has_gemini_api_key: settings.has_gemini_api_key,
-          groq_api_key: "",
-          has_groq_api_key: settings.has_groq_api_key,
-        }),
-      )
-      .catch((caught) => setError(String(caught)));
-  }, []);
+  const solarCard =
+    watchpowerOnly && !showSolar ? (
+      <SettingsCard
+        anchor="settings.solar-of-things"
+        onReveal={() => setShowSolar(true)}
+        title="Solar of Things"
+        description="Only if you also have a Solar of Things inverter. It adds the battery, inverter and automation pages."
+      >
+        <Button variant="outline" onClick={() => setShowSolar(true)}>
+          Set up Solar of Things
+        </Button>
+      </SettingsCard>
+    ) : (
+      <SettingsCard
+        anchor="settings.solar-of-things"
+        title="Solar of Things"
+        description={
+          <>
+            The login for the inverter cloud. The password is kept in the computer's password store, never in a file.
+            {isAndroidApp && !onItsOwn
+              ? ` This phone keeps a copy from ${computer({ determiner: "the" })} so it can read the inverter when ${computer({ determiner: "the" })} is off.`
+              : ""}
+          </>
+        }
+      >
+        <SolarOfThingsForm />
+        <SolarAccountRemove />
+      </SettingsCard>
+    );
 
-  if (!form) {
-    return <p className="text-sm text-muted-foreground">Loading settings…</p>;
+  if (pairing) {
+    return <PairScreen onPaired={() => setPairing(false)} onCancel={() => setPairing(false)} />;
   }
 
-  const set = (patch: Partial<FormState>) => setForm((previous) => ({ ...previous!, ...patch }));
-
-  const save = async () => {
-    setSaving(true);
-    setMessage(null);
-    setError(null);
-    try {
-      const { latitude, longitude } = parseLocation(form.location);
-      const settings = await updateSolarSettings({
-        user_id: form.user_id,
-        station_id: form.station_id,
-        device_id: form.device_id,
-        time_zone: form.time_zone,
-        password: form.password || undefined,
-        latitude,
-        longitude,
-        gemini_api_key: form.gemini_api_key || undefined,
-        groq_api_key: form.groq_api_key || undefined,
-      });
-      setMessage("Saved. Inverter now uses the new credentials.");
-      setForm((previous) => ({
-        ...previous!,
-        password: "",
-        gemini_api_key: "",
-        has_gemini_api_key: settings.has_gemini_api_key,
-        groq_api_key: "",
-        has_groq_api_key: settings.has_groq_api_key,
-      }));
-    } catch (caught) {
-      setError(`Could not save: ${String(caught)}`);
-    } finally {
-      setSaving(false);
-    }
-  };
+  const computerCard = (
+    <SettingsCard
+      anchor="settings.computer"
+      title="Your computer"
+      description="Connect to Solar Hub on your computer to see its automation."
+    >
+      <Button variant="outline" onClick={() => setPairing(true)}>
+        Connect to your computer
+      </Button>
+    </SettingsCard>
+  );
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-10">
       <div>
         <h1 className="text-xl font-bold tracking-tight sm:text-2xl">Settings</h1>
-        <p className="text-sm text-muted-foreground sm:text-base">Solar cloud credentials and phone access.</p>
+        <p className="text-sm text-muted-foreground sm:text-base">
+          Settings for the inverter you picked, then for the whole app.
+        </p>
       </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Solar of Things</CardTitle>
-          <CardDescription>
-            Account used to reach the inverter cloud. The password is stored in the macOS keychain,
-            never on disk.{isAndroidApp ? " This phone keeps a copy from the Mac so it can read the inverter when the Mac is off." : ""}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {isDesktop ? null : (
-            <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
-              These can only be changed in the desktop app.
-            </p>
-          )}
-          <fieldset disabled={!isDesktop} className="grid gap-4 disabled:opacity-70 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label>User ID (email)</Label>
-              <Input value={form.user_id} onChange={(event) => set({ user_id: event.target.value })} />
-            </div>
-            <div className="space-y-1.5">
-              <Label>Password</Label>
-              <Input
-                type="password"
-                placeholder="Leave blank to keep the saved one"
-                value={form.password}
-                onChange={(event) => set({ password: event.target.value })}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label>Station ID</Label>
-              <Input value={form.station_id} onChange={(event) => set({ station_id: event.target.value })} />
-            </div>
-            <div className="space-y-1.5">
-              <Label>Device ID</Label>
-              <Input value={form.device_id} onChange={(event) => set({ device_id: event.target.value })} />
-            </div>
-            <div className="space-y-1.5">
-              <Label>Time zone</Label>
-              <Select value={form.time_zone} onChange={(event) => set({ time_zone: event.target.value })}>
-                {TZ_PRESETS.map((timeZone) => (
-                  <option key={timeZone} value={timeZone}>
-                    {timeZone}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label>Location (lat, long)</Label>
-              <Input
-                placeholder="Enter latitude and longitude separated by a comma"
-                value={form.location}
-                onChange={(event) => set({ location: event.target.value })}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label>Gemini API key</Label>
-              <Input
-                type="password"
-                placeholder={form.has_gemini_api_key ? "Saved — leave blank to keep" : "Backup when Groq is busy"}
-                value={form.gemini_api_key}
-                onChange={(event) => set({ gemini_api_key: event.target.value })}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label>Groq API key</Label>
-              <Input
-                type="password"
-                placeholder={form.has_groq_api_key ? "Saved — leave blank to keep" : "For the automation agent (tried first)"}
-                value={form.groq_api_key}
-                onChange={(event) => set({ groq_api_key: event.target.value })}
-              />
-            </div>
-            {isDesktop ? <ExtraGroqKeys /> : null}
-          </fieldset>
-          {isDesktop ? (
-            <Button onClick={save} disabled={saving}>
-              <Save /> {saving ? "Saving…" : "Save"}
-            </Button>
-          ) : null}
-          {message ? <p className="text-sm text-emerald-600 dark:text-emerald-400">{message}</p> : null}
-          {error ? <p className="text-sm text-destructive">{error}</p> : null}
-        </CardContent>
-      </Card>
+      <SetupChecklist />
 
-      <RemindersCard />
-      {isDesktop ? <PhoneAccessCard /> : null}
-      {isAndroidApp ? <PhoneLinkCard /> : null}
+      <ThisInverterSection />
+
+      <SettingsGroup
+        eyebrow="All inverters"
+        title="Whole app"
+        description="Logins, location, AI, reminders and phone access. These stay the same whichever inverter you pick."
+      >
+        <section className="space-y-4">
+          <SectionTitle eyebrow="Logins" title="Where Solar Hub reads your systems" />
+          {watchpowerOnly ? (
+            <>
+              <GoToAnchor id="settings.watchpower">
+                <WatchPowerAccountCard />
+              </GoToAnchor>
+              <GoToAnchor id="settings.local-connection">
+                <LocalConnectionCard />
+              </GoToAnchor>
+              {solarCard}
+            </>
+          ) : (
+            <>
+              {solarCard}
+              <GoToAnchor id="settings.watchpower">
+                <WatchPowerAccountCard />
+              </GoToAnchor>
+              <GoToAnchor id="settings.local-connection">
+                <LocalConnectionCard />
+              </GoToAnchor>
+            </>
+          )}
+        </section>
+
+        <section className="space-y-4">
+          <SectionTitle eyebrow="Site" title="Where the panels are" />
+          <SettingsCard
+            anchor="settings.location"
+            title="Location"
+            description="Used for sunrise, sunset and the weather forecast behind the sun curve."
+          >
+            <LocationForm showTimeZone={!watchpowerOnly} />
+          </SettingsCard>
+        </section>
+
+        {solarSource?.configured === false ? null : (
+          <section className="space-y-4">
+            <SectionTitle eyebrow="Battery" title="Where the battery data comes from" />
+            <SettingsCard
+              anchor="settings.battery"
+              title={`Battery for ${homeName}`}
+              description={`Where Solar Hub gets the battery's charge, voltage and current. It belongs to ${homeName}, not to WatchPower inverters.`}
+            >
+              <BatterySourceForm />
+            </SettingsCard>
+          </section>
+        )}
+
+        {onItsOwn ? (
+          <section className="space-y-4">
+            <SectionTitle eyebrow="App" title="Your computer" />
+            {computerCard}
+            <TourCard />
+          </section>
+        ) : null}
+
+        {watchpowerOnly || onItsOwn ? null : (
+          <>
+            <section className="space-y-4">
+              <SectionTitle eyebrow="Automation" title={`What the automation of ${homeName} plans with`} />
+              <SettingsCard
+                anchor="settings.ai"
+                title="AI providers"
+                description={`The automation of ${homeName} asks an AI to check its plans. WatchPower inverters don't use it. Keys are kept in the computer's password store.`}
+              >
+                <div className="space-y-5">
+                  <AiAutomationBadge />
+                  <AiProvidersForm />
+                </div>
+              </SettingsCard>
+              {isDesktop ? (
+                <SettingsCard anchor="settings.node" title="Node.js" description="The AI runs on Node.js.">
+                  <NodePathForm />
+                </SettingsCard>
+              ) : null}
+            </section>
+
+            <section className="space-y-4">
+              <SectionTitle eyebrow="App" title="Reminders and phone" />
+              <GoToAnchor id="settings.reminders">
+                <RemindersCard />
+              </GoToAnchor>
+              <TourCard />
+              {isDesktop ? (
+                <GoToAnchor id="settings.phone-access">
+                  <PhoneAccessCard />
+                </GoToAnchor>
+              ) : null}
+              {isAndroidApp ? (
+                <GoToAnchor id="settings.computer">
+                  <PhoneLinkCard />
+                </GoToAnchor>
+              ) : null}
+            </section>
+          </>
+        )}
+        {watchpowerOnly && isAndroidApp && !onItsOwn ? (
+          <GoToAnchor id="settings.computer">
+            <PhoneLinkCard />
+          </GoToAnchor>
+        ) : null}
+        {phoneAlertsAvailable ? (
+          <section className="space-y-4">
+            <SectionTitle eyebrow="Phone" title="Alerts on this phone" />
+            <GoToAnchor id="settings.phone-alerts">
+              <PhoneAlertsCard />
+            </GoToAnchor>
+          </section>
+        ) : null}
+      </SettingsGroup>
     </div>
   );
 }

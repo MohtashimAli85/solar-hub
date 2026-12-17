@@ -2,17 +2,19 @@ import { TriangleAlert } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { CHART_FONT, ChartTooltipBox, VIZ } from "@/components/automation/shared";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useEnergyUnits } from "@/hooks/useEnergyUnits";
 import { fmtNumber } from "@/lib/format";
-import type { BillEstimate, BillRates, MeterBill, PeriodSavings } from "@/lib/types";
+import { meterLabel } from "@/lib/meters";
+import type { BillEstimate, BillRates, MeterBill, MeterInfo, PeriodSavings } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const FIELD =
   "h-7 rounded-md border border-border bg-background px-1.5 text-xs pointer-coarse:h-10 pointer-coarse:text-base tabular-nums text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 const TEXT_BUTTON =
-  "rounded px-1 font-medium text-foreground underline underline-offset-2 hover:text-foreground/80 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  "rounded px-1 pointer-coarse:inline-flex pointer-coarse:min-h-10 pointer-coarse:items-center font-medium text-foreground underline underline-offset-2 hover:text-foreground/80 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 function rupees(value: number): string {
   return `Rs ${Math.round(value).toLocaleString("en-US")}`;
@@ -28,10 +30,19 @@ function monthOf(at: string): string {
   return new Date(year, month - 1, 1).toLocaleDateString("en-GB", { month: "short", year: "numeric" });
 }
 
-export function BillCard() {
-  const { summary, saveBillUnits, saveRates } = useEnergyUnits();
-  if (!summary || !summary.configured) return null;
+export function BillCard({ sn }: { sn?: string }) {
+  const { summary, saveBillUnits, saveRates } = useEnergyUnits(sn);
+  if (!summary || (summary.configured && summary.updated_at == null && !summary.error)) {
+    return (
+      <section className="space-y-4 rounded-xl border border-border bg-card p-4 sm:p-5" aria-busy="true">
+        <Skeleton className="h-4 w-40" />
+        <Skeleton className="h-40 w-full" />
+      </section>
+    );
+  }
+  if (!summary.configured) return null;
   const estimate = summary.expected_bill;
+  const meters = summary.configured_meters;
 
   return (
     <section className="overflow-hidden rounded-xl border border-border bg-card" aria-labelledby="bill-title">
@@ -39,22 +50,24 @@ export function BillCard() {
         <h2 id="bill-title" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           Bill &amp; savings
         </h2>
-        <p className="text-micro text-muted-foreground">IESCO A-1 protected residential · both connections, 2 kW each</p>
+        <p className="text-micro text-muted-foreground">IESCO A-1 protected residential{meters.length === 2 ? " · both connections, 2 kW each" : ""}</p>
       </div>
       <div className="grid grid-cols-1 lg:grid-cols-5 lg:divide-x">
         <div className="px-4 sm:px-5 py-4 lg:col-span-2">
           {estimate ? (
-            <ExpectedBill estimate={estimate} />
+            <ExpectedBill estimate={estimate} configured={meters} />
           ) : (
             <p className="text-sm text-muted-foreground">The expected bill shows up once this bill has a few hours of data.</p>
           )}
         </div>
         <div className="border-t px-4 sm:px-5 py-4 lg:col-span-3 lg:border-t-0">
           <SavingsTable
+            solarOnly={sn !== undefined}
+            meters={meters}
             rows={summary.savings}
             pending={saveBillUnits.isPending}
             error={saveBillUnits.error ? String(saveBillUnits.error) : null}
-            onSave={(start, meter1, meter2) => saveBillUnits.mutateAsync({ start, meter1, meter2 })}
+            onSave={(start, values) => saveBillUnits.mutateAsync({ start, values })}
           />
         </div>
       </div>
@@ -68,11 +81,10 @@ export function BillCard() {
   );
 }
 
-function ExpectedBill({ estimate }: { estimate: BillEstimate }) {
-  const meters = [
-    { meter: 1, bill: estimate.meter1 },
-    { meter: 2, bill: estimate.meter2 },
-  ];
+function ExpectedBill({ estimate, configured }: { estimate: BillEstimate; configured: MeterInfo[] }) {
+  const meters = estimate.meters
+    .filter((entry) => configured.some((meter) => meter.id === entry.id))
+    .map((entry) => ({ meter: entry.id, bill: entry.bill }));
   return (
     <div>
       <p className="flex flex-wrap items-baseline justify-between gap-x-2 text-micro font-medium uppercase tracking-wide text-muted-foreground">
@@ -87,7 +99,8 @@ function ExpectedBill({ estimate }: { estimate: BillEstimate }) {
           {estimate.basis === "plan" ? "if you follow the switch plan" : "at this pace"}
         </span>
       </p>
-      <table className="mt-3 w-full text-xs tabular-nums">
+      <div className="mt-3 overflow-x-auto">
+      <table className="w-full text-xs tabular-nums">
         <thead className="text-muted-foreground">
           <tr>
             <th scope="col" className="pb-1 text-left font-normal">
@@ -95,7 +108,7 @@ function ExpectedBill({ estimate }: { estimate: BillEstimate }) {
             </th>
             {meters.map(({ meter }) => (
               <th key={meter} scope="col" className="pb-1 text-right font-normal">
-                Meter {meter}
+                {meterLabel(configured, meter)}
               </th>
             ))}
           </tr>
@@ -119,9 +132,10 @@ function ExpectedBill({ estimate }: { estimate: BillEstimate }) {
           </tr>
         </tbody>
       </table>
+      </div>
       <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
         {meters.map(({ meter, bill }) => (
-          <SlabWarning key={meter} meter={meter} bill={bill} />
+          <SlabWarning key={meter} label={meterLabel(configured, meter)} bill={bill} />
         ))}
       </ul>
       <p className="mt-2 text-micro leading-snug text-muted-foreground">
@@ -146,12 +160,12 @@ function BillRow({ label, values }: { label: string; values: string[] }) {
   );
 }
 
-function SlabWarning({ meter, bill }: { meter: number; bill: MeterBill }) {
+function SlabWarning({ label, bill }: { label: string; bill: MeterBill }) {
   if (!bill.protected) {
     return (
       <li className="flex items-start gap-1.5">
         <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-destructive" aria-hidden />
-        <span>Meter {meter} is over 200 units: it loses protected rates for six months.</span>
+        <span>{label} is over 200 units: it loses protected rates for six months.</span>
       </li>
     );
   }
@@ -159,7 +173,7 @@ function SlabWarning({ meter, bill }: { meter: number; bill: MeterBill }) {
     return (
       <li className="flex items-start gap-1.5">
         <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
-        <span>Meter {meter} goes over 100 units: fixed charges rise from Rs 400 to Rs 600 and units above 100 cost 13.01.</span>
+        <span>{label} goes over 100 units: fixed charges rise from Rs 400 to Rs 600 and units above 100 cost 13.01.</span>
       </li>
     );
   }
@@ -167,15 +181,19 @@ function SlabWarning({ meter, bill }: { meter: number; bill: MeterBill }) {
 }
 
 function SavingsTable({
+  solarOnly,
+  meters,
   rows,
   pending,
   error,
   onSave,
 }: {
+  solarOnly: boolean;
+  meters: MeterInfo[];
   rows: PeriodSavings[];
   pending: boolean;
   error: string | null;
-  onSave: (start: string, meter1: number, meter2: number) => Promise<unknown>;
+  onSave: (start: string, values: Record<number, number>) => Promise<unknown>;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const finished = rows.filter((row) => !row.partial);
@@ -185,7 +203,7 @@ function SavingsTable({
   return (
     <div>
       <p className="flex flex-wrap items-baseline justify-between gap-x-2 text-micro font-medium uppercase tracking-wide text-muted-foreground">
-        <span>Saved by solar &amp; battery</span>
+        <span>{solarOnly ? "Saved by solar" : "Saved by solar & battery"}</span>
         {finished.length > 0 ? (
           <span className="normal-case tracking-normal tabular-nums">
             {rupees(total)} over {finished.length} {finished.length === 1 ? "bill" : "bills"}
@@ -228,10 +246,11 @@ function SavingsTable({
                       <td colSpan={6} className="py-1">
                         <BilledUnitsForm
                           label={monthOf(row.end)}
+                          meters={meters}
                           pending={pending}
                           onCancel={() => setEditing(null)}
-                          onSave={async (meter1, meter2) => {
-                            await onSave(row.start, meter1, meter2);
+                          onSave={async (values) => {
+                            await onSave(row.start, values);
                             setEditing(null);
                           }}
                         />
@@ -275,8 +294,10 @@ function SavingsTable({
         </p>
       ) : null}
       <p className="mt-2 text-micro leading-snug text-muted-foreground">
-        Without solar the house would take its whole load from the grid, split between the meters as it was, so a meter can cross 100 or 200
-        units. Bills you haven't entered use the app's count. Today's rates are used for every month.
+        {meters.length > 1
+          ? "Without solar the house would take its whole load from the grid, split between the meters as it was, so a meter can cross 100 or 200 units."
+          : "Without solar the house would take its whole load from the grid, so the meter can cross 100 or 200 units."}{" "}
+        Bills you haven't entered use the app's count. Today's rates are used for every month.
       </p>
     </div>
   );
@@ -382,23 +403,25 @@ function SavingsBars({ rows }: { rows: PeriodSavings[] }) {
 
 function BilledUnitsForm({
   label,
+  meters,
   pending,
   onSave,
   onCancel,
 }: {
   label: string;
+  meters: MeterInfo[];
   pending: boolean;
-  onSave: (meter1: number, meter2: number) => Promise<unknown>;
+  onSave: (values: Record<number, number>) => Promise<unknown>;
   onCancel: () => void;
 }) {
-  const [draft, setDraft] = useState({ meter1: "", meter2: "" });
-  const values = [draft.meter1, draft.meter2].map((text) => (text.trim() === "" ? NaN : Number(text)));
+  const [draft, setDraft] = useState<Record<number, string>>({});
+  const values = meters.map((meter) => ((draft[meter.id] ?? "").trim() === "" ? NaN : Number(draft[meter.id])));
   const ready = values.every((value) => Number.isFinite(value) && value >= 0);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!ready) return;
     try {
-      await onSave(values[0], values[1]);
+      await onSave(Object.fromEntries(meters.map((meter, index) => [meter.id, values[index]])));
     } catch {
       return;
     }
@@ -406,17 +429,17 @@ function BilledUnitsForm({
   return (
     <form onSubmit={submit} className="flex flex-wrap items-center gap-2">
       <span className="text-muted-foreground">{label} bill units</span>
-      {(["meter1", "meter2"] as const).map((key, index) => (
-        <label key={key} className="inline-flex items-center gap-1.5">
-          Meter {index + 1}
+      {meters.map((meter) => (
+        <label key={meter.id} className="inline-flex items-center gap-1.5">
+          {meterLabel(meters, meter.id)}
           <input
             type="number"
             inputMode="decimal"
             min={0}
             step="any"
             className={cn(FIELD, "w-16 pointer-coarse:w-20")}
-            value={draft[key]}
-            onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
+            value={draft[meter.id] ?? ""}
+            onChange={(event) => setDraft({ ...draft, [meter.id]: event.target.value })}
           />
         </label>
       ))}

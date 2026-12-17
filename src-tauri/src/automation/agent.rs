@@ -1,19 +1,20 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::process::Stdio;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
+use tauri::Manager;
 use tokio::process::Command;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const RETRY_DELAY: Duration = Duration::from_secs(20);
-const NODE_CANDIDATES: &[&str] = &["node", "/opt/homebrew/bin/node", "/usr/local/bin/node"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
-    #[error("node was not found on PATH or in the usual homebrew locations")]
+    #[error("Node.js wasn't found: install it from nodejs.org, or set its location in Settings")]
     NodeNotFound,
     #[error("agent script failed: {0}")]
     ScriptFailed(String),
@@ -129,6 +130,24 @@ pub struct OutageRow {
     pub reserve_to_cover: Option<f64>,
 }
 
+/// The code's own estimate of what the coming day's sun puts back, which it
+/// checks the reserve against.
+#[derive(Debug, Clone, Serialize)]
+pub struct RefillCheck {
+    pub radiation_kwh_m2: f64,
+    pub rain_prob_pct: Option<f64>,
+    pub expected_pv_kwh: f64,
+    /// Battery points the sun is expected to put back after the typical
+    /// daytime load.
+    pub refill_soc_points: f64,
+    pub dark_day: bool,
+    /// The lowest reserve the code accepts for running on battery tonight.
+    pub required_reserve_soc: f64,
+    /// Too little sun to refill what the battery would give: the code only
+    /// accepts "solar" tonight.
+    pub stay_solar: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct RecentDayRow {
     pub date: String,
@@ -172,6 +191,10 @@ pub struct WeatherBrief {
     pub tonight_min_temp_c: Option<f64>,
     pub recent_nights_min_temp_c: Option<f64>,
     pub expected_pv_kwh_next_day: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forecast_confidence: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forecast_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -216,6 +239,11 @@ pub struct NightInput {
     pub trajectory_basis: String,
     pub soc_per_backup_hour: Option<f64>,
     pub outages: Vec<OutageRow>,
+    pub outage_window_days: i64,
+    pub longest_outage: Option<OutageRow>,
+    pub refill_check: Option<RefillCheck>,
+    /// What was wrong with the previous answer, when the code sent it back.
+    pub problems: Vec<String>,
     pub weather: Option<WeatherBrief>,
     pub smart_load: SmartLoadBrief,
     /// The usual night start (HH:MM). Before it the battery may start early,
@@ -227,6 +255,37 @@ pub struct NightInput {
     /// reserve means waiting leaves battery unused.
     pub sunrise_soc_if_waiting: Option<f64>,
     pub recent_nights: Vec<NightOutcomeRow>,
+    pub grid_charge: Option<GridChargeBrief>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GridChargeBrief {
+    pub enabled: bool,
+    pub allowed: bool,
+    pub blocked_reason: Option<String>,
+    pub charging_now: bool,
+    pub grid_on: Option<bool>,
+    pub required_soc: f64,
+    pub outage_reserve_soc: Option<f64>,
+    pub refill_reserve_soc: f64,
+    pub shortfall_pct: f64,
+    pub rate_pct_per_hour: f64,
+    pub rate_measured: bool,
+    pub hours_left: f64,
+    pub reachable_soc: f64,
+    pub max_target_soc: f64,
+    pub sun_can_fix: Option<bool>,
+    pub peak_window: Option<String>,
+    pub in_peak_now: bool,
+    pub peak_ends_at: Option<String>,
+    pub failed_tonight: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct GridChargeAnswer {
+    pub on: bool,
+    #[serde(default)]
+    pub target_soc: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -236,6 +295,8 @@ pub struct NightPlan {
     pub recheck_minutes: f64,
     pub confidence: f64,
     pub reason: String,
+    #[serde(default)]
+    pub grid_charge: Option<GridChargeAnswer>,
     #[serde(default)]
     pub model: Option<String>,
 }
@@ -450,75 +511,91 @@ pub trait AgentRunner: Send + Sync {
     fn run_loads(&self, input: LoadsAiInput) -> BoxFuture<'_, Result<LoadsDecision, AgentError>>;
 }
 
-pub struct NodeAgent;
-
-impl NodeAgent {
-    pub fn new() -> Self {
-        Self
-    }
+pub struct NodeAgent {
+    app: tauri::AppHandle,
 }
 
-impl Default for NodeAgent {
-    fn default() -> Self {
-        Self::new()
+impl NodeAgent {
+    pub fn new(app: tauri::AppHandle) -> Self {
+        Self { app }
+    }
+
+    fn node_path(&self) -> String {
+        crate::storage::load_app_settings(&self.app).node_path
+    }
+
+    fn ai_configured(&self) -> bool {
+        self.app.try_state::<super::AutomationState>().is_some_and(|state| state.ai_configured())
+    }
+
+    fn provider_env(&self) -> Result<Vec<(&'static str, String)>, AgentError> {
+        provider_env(&self.app)
     }
 }
 
 impl AgentRunner for NodeAgent {
     fn run_sun(&self, input: SunInput) -> BoxFuture<'_, Result<SunInfo, AgentError>> {
-        Box::pin(async move { run_script("sun.js", &input, &[]).await })
+        Box::pin(async move {
+            let node_path = self.node_path();
+            if !self.ai_configured() || super::node::find_node(&node_path).is_none() {
+                return super::sun::sun_info_now(input.latitude, input.longitude)
+                    .ok_or_else(|| AgentError::ScriptFailed("the sun doesn't rise or set at this location today".into()));
+            }
+            run_script("sun.js", &input, &[], &node_path).await
+        })
     }
 
     fn run_night(&self, input: NightInput) -> BoxFuture<'_, Result<NightPlan, AgentError>> {
         Box::pin(async move {
-            run_script("night.js", &input, &model_keys()?).await
+            run_script("night.js", &input, &self.provider_env()?, &self.node_path()).await
         })
     }
 
     fn run_day(&self, input: DayInput) -> BoxFuture<'_, Result<DayDecision, AgentError>> {
-        Box::pin(async move { run_script("day.js", &input, &model_keys()?).await })
+        Box::pin(async move { run_script("day.js", &input, &self.provider_env()?, &self.node_path()).await })
     }
 
     fn run_loads(&self, input: LoadsAiInput) -> BoxFuture<'_, Result<LoadsDecision, AgentError>> {
-        Box::pin(async move { run_script("loads.js", &input, &model_keys()?).await })
+        Box::pin(async move { run_script("loads.js", &input, &self.provider_env()?, &self.node_path()).await })
     }
 }
 
-/// The API keys the agent script needs, as (environment variable, Settings
-/// label, keychain reader). Groq is tried first, Gemini as the backup.
-const MODEL_KEYS: [(&str, &str, fn() -> Result<Option<String>, String>); 2] = [
-    ("GROQ_API_KEY", "Groq", crate::storage::get_groq_api_key),
-    ("GEMINI_API_KEY", "Gemini", crate::storage::get_gemini_api_key),
-];
+pub const NODE_MISSING: &str = "The AI needs Node.js, which wasn't found. Install it from nodejs.org.";
+const NO_PROVIDER: &str = "Add an AI provider in Settings";
 
-/// Why automation can't run yet, if a required key is missing.
-pub fn missing_key_reason() -> Option<String> {
-    MODEL_KEYS
-        .iter()
-        .find(|(_, _, read)| read().ok().flatten().is_none())
-        .map(|(_, label, _)| format!("Set a {label} API key in Settings"))
+pub fn unavailable_reason(node_path: &str) -> Option<String> {
+    super::node::find_node(node_path).is_none().then(|| NODE_MISSING.to_string())
 }
 
-fn model_keys() -> Result<Vec<(&'static str, String)>, AgentError> {
-    let mut keys = MODEL_KEYS
-        .iter()
-        .map(|(name, _, read)| {
-            let key = read().map_err(AgentError::ScriptFailed)?;
-            key.map(|key| (*name, key)).ok_or_else(|| AgentError::ScriptFailed(format!("{name} is not set")))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let extra = crate::storage::get_extra_groq_keys().map_err(AgentError::ScriptFailed)?;
-    if !extra.is_empty() {
-        keys.push(("GROQ_EXTRA_API_KEYS", extra.join("\n")));
-    }
-    Ok(keys)
+fn provider_env(app: &tauri::AppHandle) -> Result<Vec<(&'static str, String)>, AgentError> {
+    let json = crate::ai::provider_env(app).map_err(AgentError::ScriptFailed)?;
+    json.map(|json| vec![("SOLAR_HUB_AI_PROVIDERS", json)])
+        .ok_or_else(|| AgentError::ScriptFailed(NO_PROVIDER.into()))
 }
 
-fn agent_dir() -> PathBuf {
+static AGENT_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+fn source_agent_dir() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../agent"))
 }
 
-async fn run_script<I, O>(script: &str, input: &I, keys: &[(&str, String)]) -> Result<O, AgentError>
+fn bundled_agent_dir(resource_dir: Option<&Path>) -> Option<PathBuf> {
+    let dir = resource_dir?.join("agent");
+    (dir.join("lib.js").is_file() && dir.join("node_modules").is_dir()).then_some(dir)
+}
+
+pub fn locate_agent(resource_dir: Option<PathBuf>) {
+    let bundled = if tauri::is_dev() { None } else { bundled_agent_dir(resource_dir.as_deref()) };
+    let dir = bundled.unwrap_or_else(source_agent_dir);
+    tracing::info!("agent folder: {}", dir.display());
+    let _ = AGENT_DIR.set(dir);
+}
+
+fn agent_dir() -> PathBuf {
+    AGENT_DIR.get().cloned().unwrap_or_else(source_agent_dir)
+}
+
+async fn run_script<I, O>(script: &str, input: &I, keys: &[(&str, String)], node_path: &str) -> Result<O, AgentError>
 where
     I: Serialize,
     O: DeserializeOwned,
@@ -529,7 +606,7 @@ where
         if attempt > 1 {
             tokio::time::sleep(RETRY_DELAY).await;
         }
-        match run_once(script, &payload, keys).await {
+        match run_once(script, &payload, keys, node_path).await {
             Ok(bytes) => return Ok(serde_json::from_slice(&bytes)?),
             Err(error) => {
                 tracing::warn!("{script} attempt {attempt}/2 failed: {error}");
@@ -543,55 +620,65 @@ where
     Err(last_error)
 }
 
-async fn run_once(script: &str, payload: &[u8], keys: &[(&str, String)]) -> Result<Vec<u8>, AgentError> {
-    let mut last_error = AgentError::NodeNotFound;
-    for node in NODE_CANDIDATES {
-        let mut command = Command::new(node);
-        command
-            .current_dir(agent_dir())
-            .arg(script)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .envs(keys.iter().map(|(name, value)| (*name, value.as_str())));
+pub async fn run_tool(script: &str, payload: &[u8], node_path: &str) -> Result<Vec<u8>, AgentError> {
+    run_once(script, payload, &[], node_path).await
+}
 
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(error) => {
-                last_error = AgentError::Io(error);
-                continue;
-            }
-        };
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(payload).await;
-        }
+async fn run_once(script: &str, payload: &[u8], keys: &[(&str, String)], node_path: &str) -> Result<Vec<u8>, AgentError> {
+    let node = super::node::find_node(node_path).ok_or(AgentError::NodeNotFound)?;
+    let mut command = Command::new(node);
+    command
+        .current_dir(agent_dir())
+        .arg(script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .envs(keys.iter().map(|(name, value)| (*name, value.as_str())));
 
-        let output = match tokio::time::timeout(TIMEOUT, child.wait_with_output()).await {
-            Ok(result) => result?,
-            Err(_) => return Err(AgentError::Timeout),
-        };
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        if !stderr.trim().is_empty() {
-            tracing::debug!("{script} stderr: {stderr}");
+    let mut child = command.spawn().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            AgentError::NodeNotFound
+        } else {
+            AgentError::Io(error)
         }
-        for line in stderr.lines().filter(|line| line.contains(" failed after ") || line.starts_with("Got a response from ")) {
-            tracing::info!("{script}: {}", line.chars().take(300).collect::<String>());
-        }
-        if !output.status.success() {
-            return Err(AgentError::ScriptFailed(classify_failure(&stderr).into()));
-        }
-        return Ok(output.stdout);
+    })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(payload).await;
     }
-    if matches!(last_error, AgentError::Io(ref error) if error.kind() == std::io::ErrorKind::NotFound) {
-        return Err(AgentError::NodeNotFound);
+
+    let output = match tokio::time::timeout(TIMEOUT, child.wait_with_output()).await {
+        Ok(result) => result?,
+        Err(_) => return Err(AgentError::Timeout),
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if !stderr.trim().is_empty() {
+        tracing::debug!("{script} stderr: {stderr}");
     }
-    Err(last_error)
+    for line in stderr.lines().filter(|line| line.contains(" failed after ") || line.starts_with("Got a response from ")) {
+        tracing::info!("{script}: {}", line.chars().take(300).collect::<String>());
+    }
+    if !output.status.success() {
+        return Err(AgentError::ScriptFailed(classify_failure(&stderr).into()));
+    }
+    Ok(output.stdout)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_agent_is_used_only_when_complete() {
+        let root = std::env::temp_dir().join(format!("solar-hub-agent-test-{}", std::process::id()));
+        let agent = root.join("agent");
+        std::fs::create_dir_all(agent.join("node_modules")).unwrap();
+        assert_eq!(bundled_agent_dir(Some(&root)), None);
+        std::fs::write(agent.join("lib.js"), "").unwrap();
+        assert_eq!(bundled_agent_dir(Some(&root)), Some(agent.clone()));
+        assert_eq!(bundled_agent_dir(None), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn failures_are_named_by_their_cause() {

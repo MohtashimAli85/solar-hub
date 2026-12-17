@@ -34,6 +34,45 @@ export interface BatterySnapshot {
   time_to_15_hours: number | null;
 }
 
+export type BatterySource = "unset" | "ble" | "inverter" | "none";
+
+export type BatteryFreshness = "live" | "stale" | "connecting" | "unavailable";
+
+export interface BatterySetup {
+  source: BatterySource;
+  capacity_ah: number | null;
+  nominal_v: number;
+  ble_device: SavedBleDevice | null;
+}
+
+export interface BatterySetupInput {
+  source: BatterySource;
+  capacity_ah: number | null;
+  nominal_v: number;
+}
+
+export interface BatteryReading {
+  kind: "ble" | "inverter" | "none";
+  soc: number | null;
+  volts: number | null;
+  current_a: number | null;
+  remaining_ah: number | null;
+  rated_ah: number | null;
+  captured_at: string | null;
+  freshness: BatteryFreshness;
+  has_current: boolean;
+  fast_sampling: boolean;
+}
+
+export interface BatteryTestResult {
+  ok: boolean;
+  soc: number | null;
+  volts: number | null;
+  current_a: number | null;
+  has_current: boolean;
+  message: string;
+}
+
 export interface InverterSettings {
   output_source_priority: string;
   output_source_priority_value: number | null;
@@ -71,6 +110,11 @@ export interface GridStatus {
   basis: GridBasis;
   voltage: number | null;
   power_w: number | null;
+}
+
+export interface GeyserTopups {
+  sun: boolean;
+  evening: boolean;
 }
 
 export interface AutomationConfig {
@@ -128,6 +172,11 @@ export interface AutomationConfig {
   ev_check_minute: number;
   ev_no_charge_above_pct: number;
   ev_remind_minutes: number;
+  grid_charge_enabled: boolean;
+  grid_charge_max_soc: number;
+  avoid_grid_charge_peak: boolean;
+  peak_start_hour: number;
+  peak_end_hour: number;
 }
 
 export type WaterPhase = "off" | "waiting" | "ready" | "done" | "missed";
@@ -162,6 +211,8 @@ export interface GeyserStatus extends LoadRow {
   check: GeyserCheck | null;
   watch_until: LocalDateTime | null;
   elements: GeyserElements | null;
+  asking_since: LocalDateTime | null;
+  rainy_plan: boolean;
 }
 
 export type ElementState = "heating" | "keep_warm" | "off";
@@ -309,6 +360,14 @@ export interface GeyserRemoteStatus {
   last_heard_s_ago: number | null;
 }
 
+export type GeyserJobKey = "800" | "1200" | "up" | "down" | "on" | "off";
+
+export interface GeyserJob {
+  key: GeyserJobKey;
+  phase: "queued" | "working" | "done" | "note" | "failed";
+  message: string;
+}
+
 export interface AutomationLastEvent {
   timestamp: string;
   message: string;
@@ -321,12 +380,29 @@ export type AutomationPhase =
   | "night_verifying"
   | "night_on_battery"
   | "night_reserve"
+  | "no_battery"
   | "user_hold"
   | "paused"
   | "blocked";
 
+export type GridChargeState = "off" | "charging" | "waiting_for_grid" | "paused_peak" | "not_seen" | "failed";
+
+export interface GridChargeStatus {
+  state: GridChargeState;
+  target_soc: number | null;
+  since: LocalDateTime | null;
+  until: LocalDateTime | null;
+  rate_pct_per_hour: number | null;
+  reason: string | null;
+  text: string | null;
+  charger_priority: number | null;
+  simulated: boolean;
+}
+
 export interface AutomationStatus {
+  ready?: boolean;
   enabled: boolean;
+  ai_configured: boolean;
   dry_run: boolean;
   phase: AutomationPhase;
   mode_name: string | null;
@@ -345,6 +421,7 @@ export interface AutomationStatus {
   history_dir: string;
   water: WaterStatus;
   loads: LoadsStatus;
+  grid_charge: GridChargeStatus;
 }
 
 /** Local wall-clock time without a zone, e.g. "2026-09-26T21:05:00". */
@@ -397,6 +474,18 @@ export interface MeasuredPv {
   at: LocalDateTime;
   watts: number;
   held_back: boolean;
+  house_w?: number;
+  battery_w?: number;
+  grid_w?: number;
+}
+
+export interface ForecastCheck {
+  today_note: string | null;
+  today_factor_pct: number | null;
+  raw_today_pv: PvPoint[];
+  next_day_scale_pct: number | null;
+  confidence: "normal" | "reduced" | "low";
+  reason: string | null;
 }
 
 export interface WeatherSummary {
@@ -409,6 +498,7 @@ export interface WeatherSummary {
   hours_until_sunset: HourOutlook[];
   today_pv: PvPoint[];
   today_measured: MeasuredPv[];
+  forecast_check?: ForecastCheck | null;
   fetched_at: LocalDateTime | null;
 }
 
@@ -426,6 +516,7 @@ export interface DayProjection {
 }
 
 export interface AutomationInsights {
+  ready?: boolean;
   updated_at: LocalDateTime | null;
   window: "day" | "night" | null;
   sunrise: LocalDateTime | null;
@@ -490,13 +581,13 @@ export interface AppSettings {
   user_id: string;
   station_id: string;
   device_id: string;
+  device_name: string;
   time_zone: string;
   saved_ble_device_id: string;
   saved_ble_device_name: string;
   latitude: number | null;
   longitude: number | null;
-  has_gemini_api_key: boolean;
-  has_groq_api_key: boolean;
+  node_path: string;
 }
 
 export interface RemoteStatus {
@@ -506,19 +597,37 @@ export interface RemoteStatus {
   pin: string;
   urls: string[];
   paired_devices: number;
+  phones: PairedPhone[];
   error: string | null;
+}
+
+export interface PairedPhone {
+  id: string;
+  name: string;
+  paired_at: number | null;
+  last_seen: number | null;
 }
 
 export interface SolarSettingsInput {
   user_id: string;
   station_id: string;
   device_id: string;
+  device_name?: string;
   time_zone: string;
   password?: string;
   latitude?: number | null;
   longitude?: number | null;
-  gemini_api_key?: string;
-  groq_api_key?: string;
+  node_path?: string;
+}
+
+export interface SolarDevice {
+  id: string;
+  name: string;
+  station_id: string;
+  station_name: string;
+  time_zone: string;
+  rated_kw: number | null;
+  online: boolean;
 }
 
 export interface DeviceDetails {
@@ -558,6 +667,7 @@ export interface GridSplit {
   meter1_kwh: number;
   meter2_kwh: number;
   unassigned_kwh: number;
+  per_meter: Record<string, number>;
 }
 
 export interface DayUnits extends GridSplit {
@@ -590,7 +700,12 @@ export interface BillPeriod {
   projected: GridSplit | null;
 }
 
-export type MeterNumber = 1 | 2;
+export type MeterNumber = number;
+
+export interface MeterInfo {
+  id: number;
+  name: string | null;
+}
 
 export interface MeterAssignment {
   from: string;
@@ -604,12 +719,14 @@ export interface MeterBalance {
   switch_at: string | null;
   meter1_kwh: number;
   meter2_kwh: number;
+  per_meter: Record<string, number>;
 }
 
 export interface MeterReading {
   at: string;
   meter1: number;
   meter2: number;
+  values: Record<string, number>;
 }
 
 export interface BillRates {
@@ -636,6 +753,7 @@ export interface BillEstimate {
   basis: "plan" | "pace";
   meter1: MeterBill;
   meter2: MeterBill;
+  meters: { id: number; bill: MeterBill }[];
   total: number;
 }
 
@@ -656,6 +774,7 @@ export interface BilledUnits {
   start: string;
   meter1: number;
   meter2: number;
+  values: Record<string, number>;
 }
 
 export interface MetersNow {
@@ -665,6 +784,7 @@ export interface MetersNow {
   factor: number;
   meter1_kwh: number;
   meter2_kwh: number;
+  per_meter: Record<string, number>;
 }
 
 export interface EnergySummary {
@@ -673,6 +793,7 @@ export interface EnergySummary {
   today_hourly: HourUnits[];
   yesterday: DayUnits | null;
   recent_days: DayUnits[];
+  first_data_date: string | null;
   bill: BillPeriod | null;
   previous_bill: BillPeriod | null;
   balance: MeterBalance | null;
@@ -687,6 +808,8 @@ export interface EnergySummary {
   bill_reading_day: number;
   bill_reading_time: string;
   standby_w: number;
+  configured_meters: MeterInfo[];
+  meter_alert_units: number | null;
   active_meter: MeterNumber | null;
   active_since: string | null;
   assignments: MeterAssignment[];
@@ -694,4 +817,291 @@ export interface EnergySummary {
   error: string | null;
   backfill: { done: number; total: number } | null;
   records_dir: string;
+}
+
+export type SourceKind = "solar_of_things" | "watchpower";
+
+export interface SourceDevice {
+  id: string;
+  name: string;
+  online: boolean | null;
+  status: string | null;
+}
+
+export interface Source {
+  kind: SourceKind;
+  name: string;
+  configured: boolean;
+  read_only: boolean;
+  devices: SourceDevice[];
+  hidden_devices: SourceDevice[];
+  error: string | null;
+}
+
+export interface WatchPowerAccount {
+  user: string;
+  has_password: boolean;
+}
+
+export interface WatchPowerDevice {
+  pn: string;
+  sn: string;
+  devcode: number;
+  devaddr: number;
+  alias: string;
+  status: number;
+  status_name: string;
+  energy_today_kwh: number | null;
+  energy_total_kwh: number | null;
+}
+
+export interface WatchPowerParam {
+  id: string;
+  name: string;
+  value: string;
+  unit: string;
+}
+
+export interface WatchPowerParamGroup {
+  title: string;
+  params: WatchPowerParam[];
+}
+
+export interface PvString {
+  name: string;
+  watts: number | null;
+  volts: number | null;
+}
+
+export interface WatchPowerReading {
+  device: WatchPowerDevice;
+  read_at: string;
+  data_time: string | null;
+  data_age_minutes: number | null;
+  stale: boolean;
+  live: boolean;
+  live_age_secs: number | null;
+  live_alert: string | null;
+  working_mode: string | null;
+  output_priority: string | null;
+  output_mode: number | null;
+  charger_priority: string | null;
+  pv_w: number | null;
+  pv_strings: PvString[];
+  load_w: number | null;
+  load_percent: number | null;
+  output_v: number | null;
+  output_hz: number | null;
+  grid_v: number | null;
+  grid_hz: number | null;
+  grid_on: boolean | null;
+  battery_detected: boolean;
+  battery_soc: number | null;
+  battery_v: number | null;
+  battery_charge_a: number | null;
+  battery_discharge_a: number | null;
+  rated_power_w: number | null;
+  battery_rated_v: number | null;
+  groups: WatchPowerParamGroup[];
+}
+
+export type DeviceKind = "inverter" | "battery" | "geyser" | "water_motor" | "scooter" | "hotplate" | "appliance";
+
+export interface ApplianceSpec {
+  watts: number;
+  minutes: number | null;
+}
+
+export type DeviceSpec =
+  | { kind: "inverter"; max_watts: number; pv_array_watts: number }
+  | { kind: "battery"; capacity_ah: number }
+  | { kind: "geyser"; [field: string]: unknown }
+  | { kind: "water_motor"; [field: string]: unknown }
+  | { kind: "scooter"; [field: string]: unknown }
+  | { kind: "hotplate"; [field: string]: unknown }
+  | ({ kind: "appliance" } & ApplianceSpec);
+
+export interface HouseholdDevice {
+  id: string;
+  name: string;
+  enabled: boolean;
+  spec: DeviceSpec;
+}
+
+export interface Household {
+  devices: HouseholdDevice[];
+  can_copy_from_production: boolean;
+}
+
+export interface ApplianceList {
+  devices: HouseholdDevice[];
+}
+
+export interface WatchLoad {
+  kind: LoadKind;
+  watts: number;
+  minutes: number;
+  enabled: boolean;
+}
+
+export type WatchLoadPhase = "ready" | "waiting" | "done" | "skipped" | "no_sun";
+
+export type WatchLoadMark = "done" | "skipped";
+
+export interface WatchLoadAdvice extends WatchLoad {
+  phase: WatchLoadPhase;
+  spare_w: number | null;
+  from: LocalDateTime | null;
+  until: LocalDateTime | null;
+  note: string;
+}
+
+export interface WatchPowerSunLoads {
+  sun_hours: SunHour[];
+  appliances: HouseholdDevice[];
+  loads: WatchLoadAdvice[];
+}
+
+export interface SolarOutlook {
+  sunrise: LocalDateTime | null;
+  sunset: LocalDateTime | null;
+  panel_watts: number | null;
+  expected: PvPoint[];
+  measured: MeasuredPv[];
+  fetched_at: LocalDateTime | null;
+  location_set: boolean;
+}
+
+export interface AiProviderEntry {
+  id: string;
+  provider: string;
+  model: string | null;
+  baseUrl: string | null;
+  hasKey: boolean;
+}
+
+export interface AiProviderInput {
+  id: string | null;
+  provider: string;
+  model: string | null;
+  baseUrl: string | null;
+  apiKey: string | null;
+}
+
+export interface AiProviderTestResult {
+  ok: boolean;
+  message: string;
+}
+
+export interface AiProviderModelsResult {
+  ok: boolean;
+  models: string[];
+  message: string;
+}
+
+export interface AiAutomationStatus {
+  enabled: boolean;
+  providers: number;
+}
+
+// — Tuya smart switches —
+
+export interface TuyaDevice {
+  id: string;
+  name: string;
+  switch_code: string;
+  watts: number | null;
+  cut_below_soc: number | null;
+  cut_on_outage: boolean;
+}
+
+export interface TuyaSmartRule {
+  min_soc: number;
+  require_sun: boolean;
+  latest_start: string | null;
+}
+
+export interface TuyaSchedule {
+  id: string;
+  device_id: string;
+  enabled: boolean;
+  time: string;
+  /** 0 = Monday … 6 = Sunday; empty = every day. */
+  days: number[];
+  action: "on" | "off";
+  duration_min: number | null;
+  smart: TuyaSmartRule | null;
+  last_run?: string | null;
+}
+
+export interface TuyaView {
+  region: string;
+  access_id: string;
+  uid: string;
+  has_secret: boolean;
+  price_per_kwh: number | null;
+  devices: TuyaDevice[];
+  schedules: TuyaSchedule[];
+  regions: { key: string; label: string }[];
+}
+
+export interface TuyaDeviceState {
+  id: string;
+  online: boolean;
+  on: boolean | null;
+  power_w: number | null;
+  voltage_v: number | null;
+  current_a: number | null;
+  energy_kwh: number | null;
+  /** Unix seconds when a timed run ends. */
+  off_at: number | null;
+  error: string | null;
+}
+
+export interface TuyaCloudDevice {
+  id: string;
+  name: string;
+  category: string;
+  online: boolean;
+  already_added: boolean;
+}
+
+export interface TuyaDeviceEnergy {
+  id: string;
+  today_kwh: number;
+  month_kwh: number;
+  /** Last 14 days, oldest first: [date, kWh]. */
+  days: [string, number][];
+}
+
+export interface TuyaCloudScene {
+  home_id: string;
+  id: string;
+  name: string;
+}
+
+export interface TuyaLogEntry {
+  at: string;
+  device: string;
+  message: string;
+}
+
+export interface LocalStatus {
+  enabled: boolean;
+  dongle_ip: string;
+  keyed: boolean;
+  role: "off" | "leader" | "follower";
+  phase: "off" | "connecting" | "live" | "retrying";
+  found_ip: string | null;
+  collector_pn: string | null;
+  error: string | null;
+  age_secs: number | null;
+}
+
+export interface LivePoint {
+  t: number;
+  pv_w: number;
+  load_w: number;
+  grid_v: number;
+  grid_on: boolean;
 }

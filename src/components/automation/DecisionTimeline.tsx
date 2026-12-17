@@ -3,7 +3,8 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import type { AutomationDecision } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Moon, Sun } from "lucide-react";
-import { clock, EmptyNote, modelLabel, SectionTitle, Skeleton } from "./shared";
+import { clock, EmptyNote, modelLabel, SectionTitle } from "./shared";
+import { Skeleton } from "@/components/ui/skeleton";
 
 const MODE_LABELS: Record<string, string> = {
   sbg: "Battery",
@@ -14,6 +15,8 @@ const MODE_LABELS: Record<string, string> = {
   scooter_charge: "Scooter · charge today",
   scooter_if_spare: "Scooter · charge if sun is spare",
   scooter_skip: "Scooter · no charge today",
+  grid_charge_on: "Grid charging on",
+  grid_charge_off: "Grid charging off",
   loads: "Solar loads · AI plan",
   loads_scooter_first: "Solar loads · scooter first",
   loads_fallback: "Solar loads · app's plan (AI failed the checks)",
@@ -80,7 +83,7 @@ export function DecisionTimeline({ decisions, canShowMore, onShowMore, moreLabel
                     <div className="flex flex-wrap items-center gap-1.5 text-xs">
                       <Icon className="size-3.5 text-muted-foreground" aria-label={decision.window === "night" ? "Night" : "Day"} />
                       <span className="font-medium">{label}</span>
-                      {decision.reserve_soc != null && decision.mode === "sbg" ? (
+                      {decision.reserve_soc != null && (decision.mode === "sbg" || decision.mode === "grid_charge_on") ? (
                         <span className="text-muted-foreground">until {Math.round(decision.reserve_soc)}%</span>
                       ) : null}
                       <span

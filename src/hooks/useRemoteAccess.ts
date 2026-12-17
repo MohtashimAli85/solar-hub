@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getRemoteStatus, regenerateRemotePin, setRemoteEnabled } from "@/lib/tauri";
+import { getRemoteStatus, regenerateRemotePin, removeRemotePhone, setRemoteEnabled } from "@/lib/tauri";
 import type { RemoteStatus } from "@/lib/types";
 
 const REMOTE_KEY = ["remote", "status"] as const;
@@ -15,10 +15,13 @@ export function useRemoteAccess() {
   const toggle = useMutation({ mutationFn: setRemoteEnabled, onSuccess });
   const regeneratePin = useMutation({ mutationFn: regenerateRemotePin, onSuccess });
 
+  const removePhone = useMutation({ mutationFn: removeRemotePhone, onSuccess });
+
   return {
     status: statusQuery.data ?? null,
     error: statusQuery.error ? String(statusQuery.error) : null,
     toggle,
     regeneratePin,
+    removePhone,
   };
 }

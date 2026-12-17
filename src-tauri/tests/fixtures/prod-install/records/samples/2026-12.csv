@@ -1,0 +1,3 @@
+timestamp,soc_pct,load_w,pv_w,battery_a,battery_v,grid_on,grid_basis,mode,source
+2026-12-01 00:19:56,,86,0,,26.10,1,ac_input,SBG,inverter
+2026-12-01 00:44:52,87,107,0,-3.5,26.00,1,ac_input,SBG,ble

@@ -20,3 +20,12 @@ pub async fn set_remote_enabled(
 pub async fn regenerate_remote_pin(app: AppHandle, state: State<'_, RemoteState>) -> Result<RemoteStatus, String> {
     state.regenerate_pin(&app).await
 }
+
+#[tauri::command]
+pub async fn remove_remote_phone(
+    app: AppHandle,
+    state: State<'_, RemoteState>,
+    id: String,
+) -> Result<RemoteStatus, String> {
+    state.remove_phone(&app, &id).await
+}

@@ -1,22 +1,29 @@
 import { GridStatusPill } from "@/components/inverter/GridStatusPill";
 import { PvBreakdown } from "@/components/inverter/PvBreakdown";
 import { Badge } from "@/components/ui/badge";
+import { useNow } from "@/hooks/useNow";
+import { feedHasBattery, staleText, type BatteryFeed } from "@/lib/batteryReading";
 import { chargeState } from "@/lib/batteryStatus";
 import { fieldPowerWatts, fieldText, fieldValue, flowPowerWatts, fmtNumber } from "@/lib/format";
-import type { BatterySnapshot, InverterSnapshot } from "@/lib/types";
+import type { InverterSnapshot } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 interface InverterHeroProps {
   snapshot: InverterSnapshot;
-  battery: BatterySnapshot | null;
-  batteryDeviceName: string | null;
+  feed: BatteryFeed;
 }
 
-const STATUS_FIELDS: { label: string; keys: string[] }[] = [
-  { label: "Grid", keys: ["mainsStatus"] },
-  { label: "Load", keys: ["loadStatuss", "loadStatus"] },
-  { label: "PV", keys: ["pvStatuss", "pvStatus"] },
+const STATUS_FIELDS: { label: string; keys: string[]; names: string[] }[] = [
+  { label: "Grid", keys: ["mainsStatus"], names: ["grid", "mains"] },
+  { label: "Load", keys: ["loadStatuss", "loadStatus"], names: ["load"] },
+  { label: "PV", keys: ["pvStatuss", "pvStatus"], names: ["pv"] },
 ];
+
+function statusWords(text: string, names: string[]): string {
+  const words = text.trim().split(/\s+/);
+  while (words.length > 1 && names.includes(words[0].toLowerCase())) words.shift();
+  return words.map((word) => (word === word.toUpperCase() ? word : word.toLowerCase())).join(" ");
+}
 
 function flowDirection(flow: unknown): number | null {
   if (!flow || typeof flow !== "object") return null;
@@ -27,7 +34,7 @@ function directionText(direction: number | null, out: string, into: string): str
   return direction === 1 ? out : direction === 2 ? into : null;
 }
 
-export function InverterHero({ snapshot, battery, batteryDeviceName }: InverterHeroProps) {
+export function InverterHero({ snapshot, feed }: InverterHeroProps) {
   const fields = snapshot.fields;
   const pvPower = flowPowerWatts(snapshot.pv_panel_flow) ?? fieldPowerWatts(fields, ["pvInputPower", "generationPower", "pvPower"]);
   const gridPower = flowPowerWatts(snapshot.grid_flow) ?? fieldValue(fields, ["gridPower"]);
@@ -40,7 +47,9 @@ export function InverterHero({ snapshot, battery, batteryDeviceName }: InverterH
   const outputVoltage = fieldValue(fields, ["outputVoltage"]);
   const outputFrequency = fieldValue(fields, ["outputFrequency"]);
   const gridDirection = directionText(flowDirection(snapshot.grid_flow), "Exporting", "Importing");
-  const statuses = STATUS_FIELDS.map((status) => ({ ...status, text: fieldText(fields, status.keys) })).filter((s) => s.text);
+  const statuses = STATUS_FIELDS.map((status) => ({ label: status.label, text: fieldText(fields, status.keys) }))
+    .filter((status): status is { label: string; text: string } => status.text != null)
+    .map((status) => ({ ...status, text: statusWords(status.text, STATUS_FIELDS.find((field) => field.label === status.label)?.names ?? []) }));
 
   return (
     <section className="overflow-hidden rounded-xl border border-border bg-card">
@@ -77,7 +86,7 @@ export function InverterHero({ snapshot, battery, batteryDeviceName }: InverterH
         </FlowColumn>
       </div>
 
-      <BatteryStrip battery={battery} deviceName={batteryDeviceName} />
+      {feedHasBattery(feed) ? <BatteryStrip feed={feed} /> : null}
     </section>
   );
 }
@@ -112,26 +121,41 @@ function FlowColumn({
   );
 }
 
-function BatteryStrip({ battery, deviceName }: { battery: BatterySnapshot | null; deviceName: string | null }) {
-  if (!battery) {
+function BatteryStrip({ feed }: { feed: BatteryFeed }) {
+  const now = useNow(30_000);
+  const reading = feed.reading;
+  const fromInverter = feed.source === "inverter";
+  if (!reading || reading.soc == null) {
     return (
       <p className="border-t bg-muted/30 px-4 sm:px-5 py-2.5 text-xs text-muted-foreground">
-        Battery: not connected — connect the BMS on the Battery page to see charge and current here.
+        {fromInverter
+          ? "Battery: waiting for the inverter's reading."
+          : "Battery: not connected — connect the BMS on the Battery page to see charge and current here."}
       </p>
     );
   }
-  const state = chargeState(battery.current);
+  const current = reading.has_current ? reading.current_a : null;
+  const state = current == null ? null : chargeState(current);
   const flow =
-    state === "idle"
-      ? "idle"
-      : `${fmtNumber(Math.abs(battery.current), 1)} A ${state === "charging" ? "charging" : "discharging"}`;
+    current == null || state == null
+      ? null
+      : state === "idle"
+        ? "idle"
+        : `${fmtNumber(Math.abs(current), 1)} A ${state === "charging" ? "charging" : "discharging"}`;
+  const stale = fromInverter ? staleText(reading, now) : null;
   return (
     <p className="border-t bg-muted/30 px-4 sm:px-5 py-2.5 text-xs tabular-nums text-muted-foreground">
-      Battery <span className="font-medium text-foreground">{fmtNumber(battery.soc, 0)}%</span> · {fmtNumber(battery.voltage, 1)} V ·{" "}
-      <span className={cn(state === "charging" && "text-amber-600 dark:text-amber-400", state === "discharging" && "text-sky-600 dark:text-sky-400")}>
-        {flow}
-      </span>
-      {deviceName ? ` · ${deviceName}` : ""}
+      Battery <span className="font-medium text-foreground">{fmtNumber(reading.soc, 0)}%</span> · {fmtNumber(reading.volts, 1)} V
+      {flow ? (
+        <>
+          {" · "}
+          <span className={cn(state === "charging" && "text-amber-600 dark:text-amber-400", state === "discharging" && "text-sky-600 dark:text-sky-400")}>
+            {flow}
+          </span>
+        </>
+      ) : null}
+      {fromInverter ? " · From the inverter" : feed.deviceName ? ` · ${feed.deviceName}` : ""}
+      {stale ? ` · ${stale}` : ""}
     </p>
   );
 }

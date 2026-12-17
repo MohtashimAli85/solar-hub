@@ -1,6 +1,8 @@
 import { fmtDuration } from "./format";
 import type { BatterySnapshot } from "./types";
 
+export type EtaInput = Pick<BatterySnapshot, "current" | "remaining_capacity" | "rated_capacity" | "soc">;
+
 export const EMPTY_TARGET_PERCENT = 15;
 const MOVING_CURRENT_A = 0.3;
 
@@ -15,7 +17,7 @@ export type BatteryEta =
 const SLOW_CHARGE_LIMIT_MINUTES = 12 * 60;
 
 /** Time until 15% while discharging, or until full while charging, at the current rate. */
-export function batteryEta(battery: BatterySnapshot, now = Date.now()): BatteryEta {
+export function batteryEta(battery: EtaInput, now = Date.now()): BatteryEta {
   const { current, remaining_capacity: remaining, rated_capacity: rated } = battery;
   if (rated <= 0) return { kind: "steady" };
   if (current <= -MOVING_CURRENT_A) {

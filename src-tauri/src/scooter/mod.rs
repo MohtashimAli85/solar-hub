@@ -93,6 +93,9 @@ impl ScooterState {
 
     /// Serialized by an internal op lock; stores latest / last_error.
     pub async fn read(&self, name: &str, mac: Option<&str>, power_cycle: bool) -> Result<ScooterReading, String> {
+        if name.trim().is_empty() {
+            return Err("Enter the scooter's Bluetooth name in its settings first".into());
+        }
         let _op = self.inner.op_lock.lock().await;
         self.inner.busy.store(true, Ordering::SeqCst);
         let _busy = BusyGuard(&self.inner.busy);
@@ -148,7 +151,7 @@ async fn adapter() -> Result<Adapter, String> {
             .map_err(|error| error.to_string())?
             .into_iter()
             .next()
-            .ok_or_else(|| "No Bluetooth adapter was found on this Mac".to_string())
+            .ok_or_else(|| format!("No Bluetooth adapter was found on {}", crate::computer::this()))
     })
     .await
 }
@@ -189,7 +192,7 @@ async fn find(adapter: &Adapter, name: &str) -> Result<Peripheral, String> {
     };
     let found = tokio::time::timeout(SCAN_TIMEOUT, search).await.ok().flatten();
     let _ = with_timeout(STEP_TIMEOUT, "stop Bluetooth scan", adapter.stop_scan().map_err(|error| error.to_string())).await;
-    found.ok_or_else(|| format!("scooter {name} wasn't found over Bluetooth — is it within range of the Mac?"))
+    found.ok_or_else(|| format!("scooter {name} wasn't found over Bluetooth — is it within range of {}?", crate::computer::the()))
 }
 
 struct Notifications {

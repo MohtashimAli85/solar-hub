@@ -1,0 +1,30 @@
+{
+  "saved_ble_device": {
+    "id": "00000000-0000-0000-0000-000000000000",
+    "name": "TS016A110725040248"
+  },
+  "energy": {
+    "bill_reading_day": 23,
+    "bill_reading_time": "11:57",
+    "standby_w": 8.0
+  },
+  "settings": {
+    "device_id": "2",
+    "latitude": 32.9,
+    "longitude": 73.7,
+    "saved_ble_device_id": "",
+    "saved_ble_device_name": "",
+    "station_id": "1",
+    "time_zone": "Asia/Karachi",
+    "user_id": "owner"
+  },
+  "remote": {
+    "enabled": true,
+    "pin": "000000",
+    "port": 8787,
+    "token_hashes": [
+      "0000000000000000000000000000000000000000000000000000000000000000",
+      "1111111111111111111111111111111111111111111111111111111111111111"
+    ]
+  }
+}

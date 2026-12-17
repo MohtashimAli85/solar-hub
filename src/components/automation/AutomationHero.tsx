@@ -1,3 +1,4 @@
+import { InfoHint } from "@/components/shared/InfoHint";
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -7,7 +8,8 @@ import type { AutomationConfig, AutomationInsights, AutomationStatus } from "@/l
 import { cn } from "@/lib/utils";
 import { FlaskConical, RefreshCw, Settings } from "lucide-react";
 import { BudgetBar } from "./BudgetBar";
-import { automationPhaseLabel, clock, modelLabel, PHASE_VARIANTS, relativeUntil, Skeleton } from "./shared";
+import { automationPhaseLabel, clock, gridChargeLine, GRID_CHARGE_LABELS, GRID_CHARGE_VARIANTS, modelLabel, PHASE_HINTS, PHASE_VARIANTS, relativeUntil } from "./shared";
+import { Skeleton } from "@/components/ui/skeleton";
 
 interface AutomationHeroProps {
   status: AutomationStatus;
@@ -55,6 +57,7 @@ export function AutomationHero({
   const blocked = status.phase === "blocked";
   const nextCheck = relativeUntil(status.next_check_at, now);
   const soc = insights?.simulated_soc ?? insights?.soc ?? null;
+  const gridLine = status.enabled && !blocked ? gridChargeLine(status) : null;
   const day = insights?.window === "day" ? insights.day : null;
   const headline = blocked
     ? status.blocked_reason ?? "Automation needs setup."
@@ -83,6 +86,7 @@ export function AutomationHero({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant={PHASE_VARIANTS[status.phase]}>{automationPhaseLabel(status.phase)}</Badge>
+            {PHASE_HINTS[status.phase] ? <InfoHint text={PHASE_HINTS[status.phase]!} label="What this step means" /> : null}
             {status.boost_until ? (
               <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium tabular-nums">
                 Oven boost · on battery until {clock(status.boost_until)}
@@ -108,6 +112,7 @@ export function AutomationHero({
               <Label htmlFor="automation-dry-run" className="text-xs text-muted-foreground">
                 Dry run
               </Label>
+              <InfoHint text="The app decides but writes nothing to the inverter. It only shows what it would do." label="About dry run" />
               <Switch id="automation-dry-run" checked={config.dry_run} disabled={saving} onCheckedChange={setDryRun} />
             </div>
             <Button variant="outline" size="sm" onClick={onCheckNow} disabled={checking || !status.enabled}>
@@ -160,6 +165,12 @@ export function AutomationHero({
               .filter(Boolean)
               .join(" · ")}
           </p>
+          {gridLine ? (
+            <div className="flex flex-wrap items-start gap-2">
+              <Badge variant={GRID_CHARGE_VARIANTS[status.grid_charge.state]}>{GRID_CHARGE_LABELS[status.grid_charge.state]}</Badge>
+              <p className="min-w-0 flex-1 basis-48 text-sm">{gridLine}</p>
+            </div>
+          ) : null}
           {blocked ? (
             <Button size="sm" variant="outline" onClick={onOpenSettings}>
               <Settings /> Open Settings

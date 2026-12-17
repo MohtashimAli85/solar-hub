@@ -7,7 +7,7 @@ import { SettingsControls } from "@/components/inverter/SettingsControls";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/switch";
 import { AlertCircle, ChevronRight, RefreshCw } from "lucide-react";
-import { useBatteryDevice } from "@/hooks/useBatteryDevice";
+import { useBattery } from "@/hooks/useBattery";
 import { useInverterDeviceDetails } from "@/hooks/useInverterDeviceDetails";
 import { useInverterSettings } from "@/hooks/useInverterSettings";
 import { useInverterSnapshot } from "@/hooks/useInverterSnapshot";
@@ -16,11 +16,11 @@ export function InverterPage() {
   const snapshotHook = useInverterSnapshot();
   const settingsHook = useInverterSettings();
   const deviceDetailsHook = useInverterDeviceDetails();
-  const battery = useBatteryDevice();
+  const battery = useBattery();
 
   const settings = settingsHook.settings ?? snapshotHook.snapshot?.settings ?? null;
   const isBusy =
-    snapshotHook.isLoading || settingsHook.isFetching || deviceDetailsHook.isLoading;
+    snapshotHook.isFetching || settingsHook.isFetching || deviceDetailsHook.isFetching;
   const error = snapshotHook.error ?? settingsHook.error;
   const snapshot = snapshotHook.snapshot;
 
@@ -57,11 +57,7 @@ export function InverterPage() {
         <EmptyState message="No inverter telemetry yet. Add Solar credentials in Settings, then refresh." />
       ) : (
         <>
-          <InverterHero
-            snapshot={snapshot}
-            battery={battery.snapshot}
-            batteryDeviceName={battery.connection?.device_name ?? null}
-          />
+          <InverterHero snapshot={snapshot} feed={battery} />
 
           <div className="grid items-start gap-4 lg:grid-cols-2">
             <OutputSourcePanel
@@ -175,7 +171,7 @@ function RawFields({ fields }: { fields: Record<string, unknown> }) {
           key={key}
           className="flex items-center justify-between gap-2 rounded-md bg-muted px-3 py-2 text-sm"
         >
-          <span className="text-muted-foreground">{key}</span>
+          <span className="min-w-0 break-words text-muted-foreground">{key}</span>
           <RawValue value={value} />
         </div>
       ))}

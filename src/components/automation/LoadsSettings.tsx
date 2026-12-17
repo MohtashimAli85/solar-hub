@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { useGeyserTopups } from "@/hooks/useAutomation";
 import { readScooterNow } from "@/lib/tauri";
 import type { AutomationConfig } from "@/lib/types";
 import { GeyserRemotePanel } from "./GeyserRemotePanel";
@@ -26,9 +27,10 @@ function useDraft<T extends object>(saved: T) {
   };
 }
 
-function SettingsCard({
+export function SettingsCard({
   eyebrow,
   title,
+  actions,
   dirty,
   hasErrors,
   saving,
@@ -38,6 +40,7 @@ function SettingsCard({
 }: {
   eyebrow: string;
   title: string;
+  actions?: ReactNode;
   dirty: boolean;
   hasErrors: boolean;
   saving: boolean;
@@ -49,21 +52,24 @@ function SettingsCard({
   return (
     <Card>
       <CardHeader>
-        <button
-          type="button"
-          onClick={() => setOpen((value) => !value)}
-          aria-expanded={open}
-          className="flex w-full items-center justify-between gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md"
-        >
-          <SectionTitle eyebrow={eyebrow} title={title} />
-          <ChevronDown className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")} />
-        </button>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setOpen((value) => !value)}
+            aria-expanded={open}
+            className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md"
+          >
+            <SectionTitle eyebrow={eyebrow} title={title} />
+            <ChevronDown className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")} />
+          </button>
+          {actions}
+        </div>
       </CardHeader>
       {open ? (
         <CardContent className="space-y-5">
           {children}
           {dirty ? (
-            <div className="sticky bottom-0 -mx-4 -mb-4 sm:-mx-5 sm:-mb-5 flex items-center justify-between gap-3 rounded-b-lg border-t border-border bg-card/95 px-4 sm:px-5 py-3 backdrop-blur">
+            <div className="sticky bottom-0 -mx-4 -mb-4 sm:-mx-5 sm:-mb-5 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-b-lg border-t border-border bg-card/95 px-4 sm:px-5 py-3 backdrop-blur">
               <p className="text-sm text-muted-foreground">
                 {hasErrors ? "Fix the highlighted fields to save." : "You have unsaved changes."}
               </p>
@@ -133,15 +139,15 @@ function TextField({
   );
 }
 
-interface SettingsProps {
+export interface SettingsProps {
   config: AutomationConfig;
   saving: boolean;
   onSave: (config: AutomationConfig) => void;
+  actions?: ReactNode;
 }
 
 type GeyserForm = Pick<
   AutomationConfig,
-  | "geyser_enabled"
   | "geyser_start_hour"
   | "geyser_end_hour"
   | "geyser_daily_on"
@@ -151,7 +157,6 @@ type GeyserForm = Pick<
   | "geyser_daily_kwh"
   | "geyser_tank_litres"
   | "geyser_winter_only"
-  | "inverter_max_w"
   | "geyser_esp32_host"
   | "geyser_auto_control"
   | "geyser_first_weekdays"
@@ -163,13 +168,11 @@ const GEYSER_RANGES = {
   geyser_high_watts: { min: 100, max: 5_000 },
   geyser_daily_kwh: { min: 0.5, max: 20 },
   geyser_tank_litres: { min: 10, max: 500 },
-  inverter_max_w: { min: 1_000, max: 20_000 },
   geyser_first_below_c: { min: -20, max: 40 },
 } satisfies Record<string, Range>;
 
-export function GeyserSettings({ config, saving, onSave }: SettingsProps) {
+export function GeyserSettings({ config, saving, onSave, actions }: SettingsProps) {
   const saved: GeyserForm = {
-    geyser_enabled: config.geyser_enabled,
     geyser_start_hour: config.geyser_start_hour,
     geyser_end_hour: config.geyser_end_hour,
     geyser_daily_on: config.geyser_daily_on,
@@ -179,7 +182,6 @@ export function GeyserSettings({ config, saving, onSave }: SettingsProps) {
     geyser_daily_kwh: config.geyser_daily_kwh,
     geyser_tank_litres: config.geyser_tank_litres,
     geyser_winter_only: config.geyser_winter_only,
-    inverter_max_w: config.inverter_max_w,
     geyser_esp32_host: config.geyser_esp32_host,
     geyser_auto_control: config.geyser_auto_control,
     geyser_first_weekdays: config.geyser_first_weekdays,
@@ -191,7 +193,6 @@ export function GeyserSettings({ config, saving, onSave }: SettingsProps) {
     geyser_high_watts: rangeError(GEYSER_RANGES.geyser_high_watts, form.geyser_high_watts),
     geyser_daily_kwh: rangeError(GEYSER_RANGES.geyser_daily_kwh, form.geyser_daily_kwh),
     geyser_tank_litres: rangeError(GEYSER_RANGES.geyser_tank_litres, form.geyser_tank_litres),
-    inverter_max_w: rangeError(GEYSER_RANGES.inverter_max_w, form.inverter_max_w),
     geyser_first_below_c: rangeError(GEYSER_RANGES.geyser_first_below_c, form.geyser_first_below_c),
   };
   const hasErrors = Object.values(errors).some(Boolean);
@@ -201,6 +202,7 @@ export function GeyserSettings({ config, saving, onSave }: SettingsProps) {
     <SettingsCard
       eyebrow="Geyser"
       title="When to heat water from the sun"
+      actions={actions}
       dirty={dirty}
       hasErrors={hasErrors}
       saving={saving}
@@ -212,13 +214,6 @@ export function GeyserSettings({ config, saving, onSave }: SettingsProps) {
       }}
     >
       <SwitchRow
-        id="geyser-enabled"
-        label="Geyser planning"
-        help="Picks the sunniest stretch and the power (800, 1200 or 2000 W) the spare sun can carry, only from sun beyond what fills the battery by sunset, and says when to switch off. Off from sunset."
-        checked={form.geyser_enabled}
-        onChange={(value) => set("geyser_enabled", value)}
-      />
-      <SwitchRow
         id="geyser-winter-only"
         label="Winter only"
         help="November to February the geyser heats every day by fixed rules: on a sunny day it runs on the sun as soon as there are 800 W to spare; on any other day the battery fills first and the geyser takes only the sun the full battery can't. If the water isn't hot by sunset, it heats on the grid at 800 W before morning (never from the battery). The rest of the year the app leaves it alone."
@@ -229,7 +224,7 @@ export function GeyserSettings({ config, saving, onSave }: SettingsProps) {
         <NumberField
           id="geyser-kwh"
           label="Energy to heat it (kWh)"
-          help="Roughly what a day's heating takes. The card shows what it really used when the thermostat cut out."
+          help="A planning estimate only: heating never stops when it is reached. The card shows what it really used when the thermostat cut out."
           value={form.geyser_daily_kwh}
           error={errors.geyser_daily_kwh}
           onChange={(value) => set("geyser_daily_kwh", value)}
@@ -270,14 +265,6 @@ export function GeyserSettings({ config, saving, onSave }: SettingsProps) {
           value={form.geyser_esp32_host}
           onChange={(value) => set("geyser_esp32_host", value)}
         />
-        <NumberField
-          id="inverter-max"
-          label="Inverter's most output (W)"
-          help="The geyser only gets what's left under 90% of this, and switches off while a big load like the hotplate is on, so the inverter doesn't trip."
-          value={form.inverter_max_w}
-          error={errors.inverter_max_w}
-          onChange={(value) => set("inverter_max_w", value)}
-        />
         <SwitchRow
           id="geyser-auto"
           label="Switch the geyser automatically"
@@ -286,6 +273,7 @@ export function GeyserSettings({ config, saving, onSave }: SettingsProps) {
           disabled={!hasHost}
           onChange={(value) => set("geyser_auto_control", value)}
         />
+        <GeyserTopUps enabled={hasHost && form.geyser_auto_control} />
         {config.geyser_esp32_host ? (
           <GeyserRemotePanel />
         ) : (
@@ -296,15 +284,38 @@ export function GeyserSettings({ config, saving, onSave }: SettingsProps) {
   );
 }
 
+function GeyserTopUps({ enabled }: { enabled: boolean }) {
+  const { topups, set } = useGeyserTopups();
+  if (!topups) return null;
+  return (
+    <>
+      <SwitchRow
+        id="geyser-sun-topup"
+        label="Late sun top-up"
+        help="From 3:15 PM, once the water is hot, heat once more at 800 W on spare sun while the battery is full. Stops when the sun fades."
+        checked={topups.sun}
+        disabled={!enabled}
+        onChange={(value) => set({ sun: value })}
+      />
+      <SwitchRow
+        id="geyser-evening-topup"
+        label="Evening grid top-up"
+        help="From 9:30 to 10:45 PM heat at 800 W on the grid in Solar mode, never the battery, so the water is warmer in the morning."
+        checked={topups.evening}
+        disabled={!enabled}
+        onChange={(value) => set({ evening: value })}
+      />
+    </>
+  );
+}
+
 type HotplateForm = Pick<
   AutomationConfig,
-  | "hotplate_enabled"
   | "hotplate_watts"
   | "hotplate_hours"
   | "hotplate_start_hour"
   | "hotplate_end_hour"
   | "hotplate_every_days"
-  | "day_low_soc"
 >;
 
 const HOTPLATE_RANGES = {
@@ -313,22 +324,19 @@ const HOTPLATE_RANGES = {
   hotplate_every_days: { min: 1, max: 7 },
 } satisfies Record<string, Range>;
 
-export function HotplateSettings({ config, saving, onSave }: SettingsProps) {
+export function HotplateSettings({ config, saving, onSave, actions }: SettingsProps) {
   const saved: HotplateForm = {
-    hotplate_enabled: config.hotplate_enabled,
     hotplate_watts: config.hotplate_watts,
     hotplate_hours: config.hotplate_hours,
     hotplate_start_hour: config.hotplate_start_hour,
     hotplate_end_hour: config.hotplate_end_hour,
     hotplate_every_days: config.hotplate_every_days,
-    day_low_soc: config.day_low_soc,
   };
   const { form, set, dirty, draft, reset } = useDraft(saved);
   const errors = {
     hotplate_watts: rangeError(HOTPLATE_RANGES.hotplate_watts, form.hotplate_watts),
     hotplate_hours: rangeError(HOTPLATE_RANGES.hotplate_hours, form.hotplate_hours),
     hotplate_every_days: rangeError(HOTPLATE_RANGES.hotplate_every_days, form.hotplate_every_days),
-    day_low_soc: rangeError({ min: config.min_soc_percent, max: 100 }, form.day_low_soc),
   };
   const hoursProblem = form.hotplate_end_hour <= form.hotplate_start_hour ? "End must be after start" : null;
   const hasErrors = Object.values(errors).some(Boolean) || hoursProblem != null;
@@ -337,6 +345,7 @@ export function HotplateSettings({ config, saving, onSave }: SettingsProps) {
     <SettingsCard
       eyebrow="Hotplate"
       title="Cooking on the sun"
+      actions={actions}
       dirty={dirty}
       hasErrors={hasErrors}
       saving={saving}
@@ -347,13 +356,6 @@ export function HotplateSettings({ config, saving, onSave }: SettingsProps) {
         reset();
       }}
     >
-      <SwitchRow
-        id="hotplate-enabled"
-        label="Hotplate planning"
-        help="On cooking days the app plans a session at the highest level the sun can carry, or says cook on gas. A load it didn't ask for in the cooking hours makes it ask whether the hotplate is on."
-        checked={form.hotplate_enabled}
-        onChange={(value) => set("hotplate_enabled", value)}
-      />
       <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
         <NumberField
           id="hotplate-watts"
@@ -393,14 +395,6 @@ export function HotplateSettings({ config, saving, onSave }: SettingsProps) {
           value={form.hotplate_end_hour}
           onChange={(value) => set("hotplate_end_hour", value)}
         />
-        <NumberField
-          id="day-low-soc"
-          label="Lowest battery in the day (%)"
-          help="For the hotplate, geyser and scooter: the battery may go this low in the day only if the afternoon sun fills it again."
-          value={form.day_low_soc}
-          error={errors.day_low_soc}
-          onChange={(value) => set("day_low_soc", value)}
-        />
       </div>
       {hoursProblem ? <p className="text-sm text-destructive">{hoursProblem}</p> : null}
     </SettingsCard>
@@ -409,7 +403,6 @@ export function HotplateSettings({ config, saving, onSave }: SettingsProps) {
 
 type ScooterForm = Pick<
   AutomationConfig,
-  | "ev_enabled"
   | "ev_battery_kwh"
   | "ev_charger_watts"
   | "ev_daily_use_pct"
@@ -471,9 +464,8 @@ function ScooterTest() {
   );
 }
 
-export function ScooterSettings({ config, saving, onSave }: SettingsProps) {
+export function ScooterSettings({ config, saving, onSave, actions }: SettingsProps) {
   const saved: ScooterForm = {
-    ev_enabled: config.ev_enabled,
     ev_battery_kwh: config.ev_battery_kwh,
     ev_charger_watts: config.ev_charger_watts,
     ev_daily_use_pct: config.ev_daily_use_pct,
@@ -501,6 +493,7 @@ export function ScooterSettings({ config, saving, onSave }: SettingsProps) {
     <SettingsCard
       eyebrow="Scooter"
       title="Charging the scooter from the sun"
+      actions={actions}
       dirty={dirty}
       hasErrors={hasErrors}
       saving={saving}
@@ -511,13 +504,6 @@ export function ScooterSettings({ config, saving, onSave }: SettingsProps) {
         reset();
       }}
     >
-      <SwitchRow
-        id="ev-enabled"
-        label="Scooter planning"
-        help="Solar only. At or below the threshold it charges today; above it, only when tomorrow's sun can't charge it but today's can. While a charge is needed it reminds you until it sees the charger on."
-        checked={form.ev_enabled}
-        onChange={(value) => set("ev_enabled", value)}
-      />
       <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
         <NumberField
           id="ev-kwh"

@@ -1,12 +1,14 @@
 # Solar Hub
 
 A personal macOS desktop app for a home solar setup: it shows what the inverter
-and battery are doing right now, and uses Gemini to decide when the house
+and battery are doing right now, and uses an AI model of your choice to decide when the house
 should run on battery (SBG) and when it should be in Solar mode, day and night.
 
 Built with Tauri 2 (Rust) + React 19 + TypeScript. The inverter is read from
-its cloud (Solar of Things / siseli), and the battery is read directly from its
-JBD BMS over Bluetooth.
+its cloud (Solar of Things / siseli), and the battery is read from a JBD BMS over
+Bluetooth, from the inverter, or left out. Inverters on a **WatchPower** account can be added too;
+they are read-only and get their own dashboard (see
+[Sources and devices](#sources-and-devices)).
 
 ## What's in the app
 
@@ -15,8 +17,14 @@ JBD BMS over Bluetooth.
 | **Dashboard** | Battery %, charge/discharge rate with a readable time estimate ("15% in ~8 min · around 6:15 AM", "Full in ~2 h 50 min"), solar, house load, grid status, output-source and smart-load controls, a summary of what the automation is doing, the solar loads (water tank, geyser, scooter: what to switch on or off now), and electricity units taken from the grid, per meter. |
 | **Battery** | Pack health, cell voltages and balance, temperatures, protection flags and short trend charts from the BMS. |
 | **Inverter** | Live power flows (solar in, house load, grid), output source, device summary, advanced charger/cutoff settings and every raw field from the cloud. |
-| **Automation** | Tonight's plan and battery projection, the day rule, the household routine it has learned, the weather outlook, recent outages, a log of every decision and why, the CSV records folder, and all automation settings, including the water tank, geyser (and its ESP32 remote) and scooter. |
-| **Settings** | Solar cloud account, location, and the Groq and Gemini API keys (both needed; Groq is tried first). |
+| **Automation** | Tonight's plan and battery projection, the day rule, the household routine it has learned, the weather outlook, recent outages, a log of every decision and why, the CSV records folder, and the automation's own settings (night start, floors, smart load, oven boost). |
+| **Devices** | Everything in the house the app knows about: the inverter (size, PV array), the loads it plans (geyser and its ESP32 remote, water motor, scooter, hotplate) and other appliances (kettle, iron…). Add, edit, switch off or remove each one. |
+| **Switches** | Tuya breakers and plugs, through Tuya's cloud: link your account, add devices, see on/off and power, switch them, run for a set time, and schedule them by time and day. A schedule can be *smart*: it only runs when the battery is high enough and the sun can carry the device, and keeps waiting until a latest start time. It can also switch a device off when the grid fails, show energy used and its cost, and run your Smart Life tap-to-run scenes. Schedules run while the app is open. Not shown on a phone on its own. |
+| **Settings** | Four sections. **Inverter**: the Solar of Things account, the WatchPower login and the live local connection to the inverter's Wi-Fi module. **Site**: the location and time zone, for every user. **Battery**: where the battery's data comes from. **Automation**: whether the automation is on, the AI providers (any number, tried in order) and, if the app can't find it, where Node.js is. **App**: phone access. A WatchPower-only user sees just Inverter and Site. |
+
+The **Device** picker at the top of every page switches between the home
+inverter (all the tabs above) and any WatchPower inverter (Dashboard and
+Settings only).
 
 macOS notifications fire for grid off/back, low battery, high discharge,
 battery temperature, BMS protection and every automation switch.
@@ -26,8 +34,8 @@ battery temperature, BMS protection and every automation switch.
 - macOS
 - [pnpm](https://pnpm.io)
 - Rust (stable) and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for macOS
-- Node.js 20 or newer (the automation agent in `agent/` runs on Node)
-- A [Groq API key](https://console.groq.com/keys) and a [Gemini API key](https://aistudio.google.com/) for automation
+- Node.js 20 or newer (the AI runs on it). The app looks for it on your PATH, then in the usual Homebrew, nvm and Volta places. If it can't find it, the AI is off, and you can enter its location under **Settings → Automation**.
+- Optional, for the automation: an API key from at least one AI provider (see [AI providers](#ai-providers)), or a local model through Ollama or LM Studio. Without one the app still shows readings and alerts; it just doesn't switch anything.
 
 ## Getting started
 
@@ -39,17 +47,119 @@ pnpm tauri build    # build a release .app / .dmg
 
 Then, in the app:
 
-1. **Settings** → enter the Solar cloud account (user ID, password, station
-   and device ID, time zone), your location, and the Groq and Gemini API
-   keys. The password and API keys go into the macOS keychain, never onto
-   disk.
-2. **Battery** → scan for the BMS and connect. The app reconnects to it
-   automatically afterwards.
-3. **Automation** → turn it on. It starts in **dry run**, so it only says what
+1. **Setup** → a new install opens on a short setup. Pick **Solar of
+   Things** or **WatchPower**, sign in (Solar of Things: user ID and password,
+   then pick your inverter; WatchPower: username and password, then
+   **Connect**), then add your **location** and your **panel size** (the total
+   watts of all panels). Solar of Things also asks where the **battery** data
+   comes from, then for an AI provider (optional). Location and panel size
+   can be skipped and added later. The time zone starts as your computer's. The passwords
+   and API keys go into the system's password store (Keychain on a Mac), never
+   onto disk. All of it can be changed later in **Settings** (inverter logins,
+   location, battery, AI providers); the panel size is on the **Devices** tab for
+   Solar of Things and on the inverter's dashboard for WatchPower.
+2. **Settings → Battery** (if you skipped it in setup) → pick Bluetooth BMS,
+   the inverter, or no battery. For Bluetooth, scan and connect; the app
+   reconnects to it automatically afterwards and reads the capacity from the
+   BMS. For the inverter, enter the capacity and voltage.
+3. **Devices** → check the inverter size, and add the loads you have (geyser,
+   water motor, scooter, hotplate) and any other appliances. They all start
+   off: nothing is planned, asked or shown for one until you add it, and for the
+   geyser's ESP32 address and the scooter's Bluetooth name you enter your own.
+4. **Automation** → turn it on. It starts in **dry run**, so it only says what
    it *would* do.
+5. *(Optional)* **Settings → WatchPower** → enter the WatchPower app's
+   username and password, press **Check login** to see your inverters, then
+   **Save** and pick one from **Device** at the top of the page.
 
 macOS will ask once for access to your Documents folder; allow it so the
 records can be saved (see [Records](#records-csv-for-excel)).
+
+## Sources and devices
+
+Solar Hub reads from two clouds. Each one is a **source**, and each source has
+its own **devices**:
+
+| Source | Devices | What you get |
+|---|---|---|
+| **Solar of Things** | The home inverter (user, station and device ID in Settings) | The full app: battery, automation, loads, electricity units. The automation only ever runs here. |
+| **WatchPower** | Every inverter on the WatchPower account | A read-only dashboard: live solar (per PV string), house load, grid, battery if one is fitted, output and charger priority, today's and all-time solar energy, and every value WatchPower reports. |
+
+Some things belong to the **site**, not to a source, so both have them:
+the **location**, the **weather forecast**, **sunrise and sunset**, the
+**sun curve** (how much solar to expect today, drawn against what the panels
+actually made) and the **panel size** it is scaled by. Everything else is
+specific to the source: the automation, battery, loads, Devices tab and
+electricity units are Solar of Things only, and the live reading and the
+working/output/charger modes shown on a dashboard are WatchPower's.
+
+WatchPower is the Eybond / ShineMonitor cloud behind the WatchPower app.
+Solar Hub signs its requests the same way the app does and only ever calls
+read actions, so it never changes an inverter setting. Things to know:
+
+- **Live local connection** (Settings → Inverter): the inverter's built-in
+  EyeBond Wi-Fi module can be read directly over your home network, every
+  couple of seconds, so grid loss, load and solar show in real time. Turn it
+  on and enter the module's IP (find it in your router's device list; leave
+  empty to search). Solar Hub points the module at itself (it stays connected
+  to WatchPower too). The app must be on the same LAN, the module serves one
+  local client at a time, and if the link drops or the module can't be
+  reached, the dashboard falls back to the cloud reading below. Needs the
+  router up; with no Wi-Fi there is no live data.
+  On the Android app, while the reading is live the background watcher checks every
+  5 seconds instead of every 2 minutes, so "Grid off", "Grid back", faults
+  and warnings reach the phone within seconds. The module only serves one
+  connection, so the Solar Hub apps on your home Wi-Fi share it: one device is
+  picked automatically as the leader and connects to the module, and it
+  broadcasts the live reading to the others (read-only, on the home network
+  only). Turn the live connection on in every app. If the leader leaves, closes
+  the app or loses power, another device takes over within about 10 seconds. The
+  first device to start waits a few seconds to see whether a leader already
+  exists. A leader that can't reach the module hands over after ~20 seconds.
+  The shared reading (power, grid, mode) is visible to anything on your home
+  Wi-Fi. Set the same optional **household key** in every app (Settings) and
+  the broadcasts are signed (HMAC-SHA256, with a timestamp), so other devices
+  on your Wi-Fi can't fake readings or replay old ones; the reading itself
+  stays unencrypted.
+  While live, the dashboard also shows a chart of the last 30 minutes of solar
+  and house load (kept in memory, not saved).
+- The datalogger sends a new reading about every **5 minutes**. Refresh asks
+  again straight away, and says "No new reading yet" when nothing new has
+  arrived. "Old data" only shows after 15 minutes without one.
+- WatchPower stores the logger's local clock as if it were China time (UTC+8).
+  Solar Hub reads it back in your time zone, so the data time on the
+  dashboard matches your clock.
+- Replies are reused for 20 seconds and the device list for 5 minutes, so the
+  account isn't rate-limited (WatchPower answers "too frequent" for a minute).
+- The username and each inverter's panel size are in `watchpower.json` in
+  the app's data folder; the password is in the keychain. A Mac with no Solar
+  of Things login opens straight on its first WatchPower inverter.
+- **Solar record.** While the app is running, a reading's solar watts are
+  saved every 5 minutes per inverter (and whenever the dashboard reads one),
+  at the logger's time, so the sun curve can show what the panels really made.
+  It is stored in `watchpower-solar.json` in the app's data folder and kept for
+  8 days. Nothing is recorded while the app is closed, so those gaps stay empty.
+
+## Devices
+
+The **Devices** tab is the one list of what's in the house. It's saved in
+`household.json` in the app's data folder, and the automation reads every
+household fact from it (inverter size, PV array, each load's
+power, hours and rules, the ESP32 address, the scooter's Bluetooth name).
+
+- **Add** a geyser, water motor, scooter or hotplate (one of each for now), or
+  any number of other appliances with their power and how long they run.
+- **Edit** a load by opening its card. The fields are the same as before;
+  they just live here now.
+- **Switch off** a load to have the app leave it alone without losing its
+  settings, or **remove** it.
+- Naming a load from the dashboard while it's on still works, and adds it to
+  the appliances here; the app learns how long it runs.
+
+The first time a version with this tab starts, it builds the list from the
+settings already saved, so an existing install keeps working exactly as before.
+A new install starts with just the inverter and battery. The dev app offers to
+**copy the devices** from the installed Solar Hub; it only reads them.
 
 ## Output modes
 
@@ -262,7 +372,7 @@ An answer that fails goes back to the AI once with the exact problems. If the
 second answer fails too, the app's own plan (below) runs until the next ask, and
 the card says so. When the AI can't tell two loads apart (the geyser at 1200 W
 or the hotplate), it asks a yes/no question on the card and in a notification;
-the answer goes into what it's told next time. Without a Groq or Gemini key the
+the answer goes into what it's told next time. If the AI can't answer, the
 app's own plan runs as before.
 
 | Load | Power | Rule |
@@ -317,7 +427,7 @@ own, that's the thermostat: the water is hot, and the card says how many kWh
 it took. When the charger drops out above about 80%, the scooter is full.
 
 **The scooter's %.** The app reads it over Bluetooth from the scooter
-(`YD64071540`, after the pairing handshake in `src-tauri/src/scooter/`). The
+(by the Bluetooth name set on the Devices tab, after the pairing handshake in `src-tauri/src/scooter/`). The
 scooter only updates its % while switched on, so a normal read gives the % it
 held when it was last switched off, and while the charger runs the app
 estimates it at about 25% an hour. With **Read a live % while charging** on,
@@ -460,6 +570,99 @@ If the inverter cloud's power-flow request fails, the app retries once and then
 reuses the last reading for up to 2 minutes, marked as stale, instead of going
 blank.
 
+## Branches and releases
+
+| Branch | What it is |
+|---|---|
+| `main` | **Production.** What the installed *Solar Hub* app is built from. |
+| `dev` | **The next release.** Feature branches are merged here first and tested with the *Solar Hub Dev* build. |
+| `feature/…` | One piece of work each, branched from `dev`. |
+
+Work flows `feature/…` → `dev` → `main`. Only merge `dev` into `main` once the
+dev build has run in the house without surprises.
+
+There are two builds, and they install side by side as two separate apps:
+
+| | Production | Dev |
+|---|---|---|
+| Built with | `pnpm release:prod` (from `main`) | `pnpm release:dev` (from `dev`) |
+| App name | Solar Hub | Solar Hub Dev |
+| Bundle identifier | `com.mohtashimali.solarhub` | `com.mohtashimali.solarhub.dev` |
+| Settings and stores | `~/Library/Application Support/com.mohtashimali.solarhub/` | `~/Library/Application Support/com.mohtashimali.solarhub.dev/` |
+| Keychain service | `com.mohtashimali.solarhub` | `com.mohtashimali.solarhub.dev` |
+| Records | `~/Documents/Solar Hub/` | `~/Documents/Solar Hub Dev/` |
+| Log | `~/Library/Logs/com.mohtashimali.solarhub/` | `~/Library/Logs/com.mohtashimali.solarhub.dev/` |
+
+Because nothing is shared, the dev app starts empty: enter the logins and
+connect the BMS again there. Its automation starts **off and in dry run**.
+Never turn on the automation in both apps at once; they would both switch the
+same inverter.
+
+The built app and disk image land in `src-tauri/target/release/bundle/macos/`
+and `src-tauri/target/release/bundle/dmg/`. Both builds are signed with the
+self-signed *Solar Hub Local Signing* identity (without a signature macOS
+blocks the ESP32 on the local network).
+
+### Sharing a build (for example with a WatchPower user)
+
+A new install opens on a short setup:
+
+1. **Inverter app**: WatchPower or Solar of Things.
+2. **Sign in**: the app checks the login works (for WatchPower it lists the
+   account's inverters; for Solar of Things it reads the inverter once).
+3. Solar of Things only: **Location** and an **AI provider**, which the automation
+   needs. Both can be skipped and added later in Settings. Choosing **Skip, no
+   automation** on the AI step leaves the automation off.
+
+WatchPower stops after signing in, since its dashboard needs neither. While
+only WatchPower is set up, Settings shows just the WatchPower login, with Solar
+of Things behind a **Set up** button.
+
+**Windows.** Every push to `main` or `dev` builds a Windows installer on
+GitHub Actions ([`.github/workflows/windows.yml`](.github/workflows/windows.yml)):
+`main` gives **Solar Hub**, `dev` gives **Solar Hub Dev**. It can also be
+started by hand from the Actions tab. Download the `.exe` from the run's
+**Artifacts**, unzip it and send it. On the PC:
+
+1. Run the installer. It isn't signed, so Windows SmartScreen warns first:
+   press **More info → Run anyway**. This is needed once.
+2. In the setup, pick **WatchPower** and sign in.
+
+**Ubuntu.** The same pushes also build Linux packages on GitHub Actions
+([`.github/workflows/linux.yml`](.github/workflows/linux.yml)): a `.deb` and an
+`.AppImage`, for Ubuntu 22.04 or newer. Download them from the run's
+**Artifacts**. On the PC, either:
+
+- `sudo apt install ./Solar.Hub.Dev_0.1.0_amd64.deb` (use the downloaded
+  file's name), then open **Solar Hub Dev** from the apps menu, or
+- `chmod +x` the `.AppImage` and run it. Ubuntu 22.04 and later may first need
+  `sudo apt install libfuse2`.
+
+In the setup, pick **WatchPower** and sign in. The password goes to the
+desktop's keyring (GNOME Keyring on Ubuntu).
+
+**Mac.** Send the `.dmg` from `pnpm release:dev` or `pnpm release:prod`. On
+the other Mac:
+
+1. Open the `.dmg` and drag the app to **Applications**.
+2. The app isn't notarized by Apple, so the first launch is blocked. Open
+   **System Settings → Privacy & Security** and press **Open Anyway** next to
+   the app's name (or Control-click the app → **Open**). This is needed once.
+3. In the setup, pick **WatchPower** and sign in.
+
+Limits of a shared build:
+
+- The Mac build runs on Apple silicon only. For Intel Macs too, run
+  `rustup target add x86_64-apple-darwin` once and build with
+  `pnpm release:dev --target universal-apple-darwin`.
+- Passwords go to the system's password store: Keychain on a Mac, Credential
+  Manager on Windows, the keyring (Secret Service) on Linux.
+- The AI automation needs this repo's `agent/` folder and Node, so it only
+  works on the Mac that built the app. The WatchPower dashboard doesn't need
+  it.
+- The Android app has no dev variant yet; its Bluetooth bridge is tied to the
+  production package name.
+
 ## Records (CSV, for Excel)
 
 A reading is saved every time the engine checks, and every automation
@@ -468,6 +671,8 @@ interval setting), more often right after a switch, and never more than once
 per 5 minutes. Everything is appended to monthly CSV files that are never
 deleted. A shorter check interval gives finer records, for example for
 catching short outages.
+
+The dev build writes to `~/Documents/Solar Hub Dev/` instead.
 
 ```
 ~/Documents/Solar Hub/
@@ -556,7 +761,9 @@ against the app's number for the same day.
 
 The forecast comes from [Open-Meteo](https://open-meteo.com/). It's free and
 needs no key for non-commercial use (under 10,000 calls a day, 5,000 an hour
-and 600 a minute). The app fetches the last 7 days and the next 4 every 30 minutes (about 48 calls a day)
+and 600 a minute). One shared forecast serves the automation and the
+WatchPower sun curve. The app fetches the last 7 days and the next 4, with
+sunrise and sunset, every 30 minutes (about 48 calls a day)
 and shows the CC BY 4.0 credit the licence requires. If the forecast is
 unavailable, the agent is told so and keeps a larger reserve. A commercial
 release would need Open-Meteo's paid plan.
@@ -566,12 +773,24 @@ release would need Open-Meteo's paid plan.
 ```
 src/                    React frontend
   pages/                one file per tab (all but Dashboard load on demand)
-  components/           automation/, battery/, dashboard/, inverter/, ui/
+  components/           automation/, battery/, dashboard/, inverter/, ui/,
+                        setup/ (the first-run wizard), settings/
+                        (SettingsForms.tsx: location and the other forms shared
+                        by Settings and the wizard); ai/ (the AI providers
+                        form, also shared)
   hooks/                data hooks (TanStack Query + Tauri events)
   lib/                  types, Tauri command wrappers, formatting, battery ETA
 src-tauri/src/          Rust backend
   inverter/             Solar cloud client (live state, settings, history), grid
-                        detection
+                        detection; watchpower.rs (read-only WatchPower client)
+                        and sources.rs (the source/device list);
+                        watchpower_history.rs (the 5-minute WatchPower solar
+                        record)
+  site.rs               what both sources share: the weather forecast cache
+                        (SiteWeather), sunrise/sunset and the sun-curve outlook
+  household.rs          the device list (Devices tab) and how it maps onto the
+                        automation settings; household/commands.rs adds, edits
+                        and removes devices
   energy/               electricity units: history → units per day and meter,
                         bill periods, energy CSV
   battery/              BLE / JBD BMS connection and parsing
@@ -617,10 +836,11 @@ because it keeps answering when Gemini is busy, but its reasons read worse.
 Everything fits in 50 seconds. Gemini 2.5 Flash and 2.5 Flash Lite still
 show on the limits page, but new API keys get 404 "no longer available to
 new users". The list is `MODELS` in `agent/lib.js`; each provider (Gemini,
-Groq) is one small function there. Both keys are needed; they're entered in
-Settings and kept in the macOS Keychain, and automation shows "Set a Groq API
-key in Settings" (or Gemini) until both are saved. A bad key or rejected
-request skips the rest of that provider's models, not the other provider's.
+Groq) is one small function there. The ladder above is the built-in one for Groq and Gemini; the
+providers you configure decide which rungs are used (see
+[AI providers](#ai-providers)). With no provider the automation is off. A bad
+key or rejected request skips the rest of that provider's models, not the other
+providers'.
 
 Every decision records **which model made it**. The Automation tab shows it
 under each decision ("Decided by Gemini 3.1 Flash Lite", or "the app's own
@@ -628,16 +848,59 @@ rules" for the engine's fixed rules), and the `decisions` CSV has a `model`
 column. If every model fails, the app shows why ("Gemini is busy or down",
 "no internet connection", …) and tries again at the next check.
 
+## AI providers
+
+The automation asks an AI to check its plans. Add providers in **Settings →
+Automation** (or on the AI step of the setup). The keys go into the system's
+password store and are never shown again; a saved entry says "Saved, leave
+blank to keep".
+
+| Provider | Needs | Cost |
+|---|---|---|
+| Google Gemini, Groq | API key | Free tier |
+| OpenAI, Anthropic, Mistral, DeepSeek, xAI, OpenRouter | API key | Per use |
+| Ollama, LM Studio (local) | The server's address (prefilled with `http://localhost:11434/v1` and `http://localhost:1234/v1`), no key | Free, runs on your machine |
+| Custom (OpenAI-compatible) | The server's address, and a key if it wants one | Depends on the server |
+
+The automation asks a few times a day, so even a paid provider costs little.
+
+**Several providers.** Add as many as you like and order them with the up and
+down buttons. **Test** sends a tiny request and shows whether the key and
+address work. **Model** is **Recommended** (the built-in choice for that
+provider) or one picked from the list the provider returns, or typed in.
+
+**Order.** Entries are tried in list order. When an entry has no model picked,
+its built-in ladder of models is used, and the ladders of several providers
+interleave by tier: every provider's first rung is tried before any provider's
+second rung. An explicit model is a single rung at the first tier. Repeated
+identical entries (the same provider and model with different keys) act as
+extra keys, tried in turn when one is busy or out of quota.
+
+**No provider.** The automation is off. Readings, history and alerts keep
+working, and nothing is switched automatically. Settings says so, and turns it
+on again as soon as a provider is saved. The phone only mirrors this: providers
+are edited on the Mac.
+
 ## Development
 
 ```bash
+pnpm app:dev                        # run the dev app (own data, safe next to production)
+pnpm tauri dev                      # run against the PRODUCTION app's data and logins
 cd src-tauri && cargo test          # engine, history, weather, grid, telemetry tests
 pnpm exec tsc --noEmit              # typecheck the frontend
 pnpm build                          # production frontend build
+pnpm release:dev                    # Solar Hub Dev.app + .dmg
+pnpm release:prod                   # Solar Hub.app + .dmg
 ```
 
-To try a prompt by hand, put `GROQ_API_KEY=…` and `GEMINI_API_KEY=…` in `agent/.env` (it's
-git-ignored). Then pipe an input in:
+Prefer `pnpm app:dev`. `pnpm tauri dev` shares the installed app's settings
+file, and the two versions can overwrite each other's settings.
+
+To try a prompt by hand, put `GROQ_API_KEY=…` and `GEMINI_API_KEY=…` (and optionally
+`GROQ_EXTRA_API_KEYS=…`) in `agent/.env` (it's git-ignored). The agent reads
+`SOLAR_HUB_AI_PROVIDERS` first, a JSON array of
+`{provider, model|null, apiKey|null, baseUrl|null}` that the app sets when it
+runs the agent, and falls back to those variables when it isn't set. Then pipe an input in:
 
 ```bash
 cd agent && pnpm night < night-input.json
@@ -645,7 +908,8 @@ cd agent && pnpm night < night-input.json
 
 The app itself doesn't use `agent/.env`; it passes the key from the keychain.
 
-The app log is at `~/Library/Logs/com.mohtashimali.solarhub/solar-hub.log`.
+The app log is at `~/Library/Logs/com.mohtashimali.solarhub/solar-hub.log`
+(`com.mohtashimali.solarhub.dev` for the dev app).
 Every agent call's stderr is logged there, including the model's response
 time.
 
@@ -665,6 +929,9 @@ solar instead.
 - The Rust side finds `agent/` through a path fixed at build time. A built
   `.app` works on the machine it was built on, but bundling the agent and Node
   for other machines isn't done yet.
+- Builds are self-signed, not notarized, so another Mac needs **Open Anyway**
+  once (see [Sharing a build](#sharing-a-build-for-example-with-a-watchpower-user)).
+- WatchPower inverters are read-only, and the automation can't run on them.
 - Records, routine learning and outage detection only happen while the app is
   running. If the Mac sleeps, that's a gap in the data. (Electricity units are
   the exception: they come from the inverter's own history.)

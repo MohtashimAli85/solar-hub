@@ -2,11 +2,13 @@ use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
 use super::config::AutomationConfig;
+use crate::geyser::jobs::{finish_direct, step_text, Job, JobPhase};
+use crate::geyser::press::{press_reliably, Step, MANUAL_PLAN};
 use crate::geyser::{Button, GeyserRemote, RemoteStatus};
 use crate::scooter::{ScooterReading, ScooterState};
 use super::history::DecisionRow;
 use super::insights::AutomationInsights;
-use super::loads::{geyser_levels, EditState, GeyserIntent, GeyserRequest, LoadEdit, LoadKind, LoadPhase, LoadsAnswer};
+use super::loads::{geyser_levels, GeyserTopups, EditState, GeyserIntent, GeyserRequest, LoadEdit, LoadKind, LoadPhase, LoadsAnswer};
 use super::{AutomationState, AutomationStatus};
 use crate::notifications::Notifier;
 
@@ -27,6 +29,19 @@ pub async fn update_automation_config(
     config: AutomationConfig,
 ) -> Result<AutomationConfig, String> {
     state.apply_config(&app, config).await
+}
+
+#[tauri::command]
+pub async fn get_geyser_topups(state: State<'_, AutomationState>) -> Result<GeyserTopups, String> {
+    Ok(state.geyser_topups().await)
+}
+
+#[tauri::command]
+pub async fn set_geyser_topups(app: AppHandle, state: State<'_, AutomationState>, topups: GeyserTopups) -> Result<GeyserTopups, String> {
+    crate::storage::save_geyser_topups(&app, &topups)?;
+    *state.geyser_topups.lock().await = topups;
+    state.loads_touched();
+    Ok(topups)
 }
 
 #[tauri::command]
@@ -100,6 +115,27 @@ pub async fn mark_geyser_done(app: AppHandle, state: State<'_, AutomationState>)
     Ok(state.status().await)
 }
 
+/// The cloudy-morning answer: "On now" starts the geyser, "Not today" keeps it
+/// off for the day and is remembered across a restart.
+pub async fn apply_geyser_cloudy(app: &AppHandle, state: &AutomationState, on_now: bool) -> Result<(), String> {
+    if on_now {
+        *state.loads_answer.lock().await = Some(LoadsAnswer::GeyserOnNow);
+    } else {
+        let today = chrono::Local::now().date_naive();
+        crate::storage::save_geyser_skip_on(app, today)?;
+        *state.geyser_skip_on.lock().await = Some(today);
+    }
+    state.set_status(|status| status.loads.geyser.asking_since = None).await;
+    state.loads_touched();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn answer_geyser_cloudy(app: AppHandle, state: State<'_, AutomationState>, on_now: bool) -> Result<AutomationStatus, String> {
+    apply_geyser_cloudy(&app, &state, on_now).await?;
+    Ok(state.status().await)
+}
+
 #[tauri::command]
 pub async fn skip_scooter_today(app: AppHandle, state: State<'_, AutomationState>) -> Result<AutomationStatus, String> {
     let today = chrono::Local::now().date_naive();
@@ -123,19 +159,10 @@ pub async fn answer_loads_question(state: State<'_, AutomationState>, yes: bool)
     Ok(state.status().await)
 }
 
-const LOAD_NAMES: [&str; 6] = ["water", "motor", "geyser", "hotplate", "scooter", "charger"];
-
 /// The family saying what the load that's on now really is.
 #[tauri::command]
 pub async fn name_load(state: State<'_, AutomationState>, name: String) -> Result<AutomationStatus, String> {
-    let name = name.trim().to_string();
-    if name.is_empty() || name.chars().count() > 40 {
-        return Err("Give it a short name, like kettle or iron.".into());
-    }
-    let lower = name.to_lowercase();
-    if LOAD_NAMES.iter().any(|load| lower.contains(load)) {
-        return Err("That's one of the loads the app plans: set it from that load's menu instead.".into());
-    }
+    let name = crate::household::check_appliance_name(&name)?;
     state.load_namings.lock().await.push(name);
     state.loads_touched();
     Ok(state.status().await)
@@ -258,6 +285,8 @@ pub async fn read_scooter_now(
     reading
 }
 
+const WAITING: &str = "Reading the load to work out what to press…";
+
 async fn geyser_remote(state: &AutomationState) -> Result<GeyserRemote, String> {
     let host = state.config().await.geyser_esp32_host;
     if host.is_empty() {
@@ -276,8 +305,32 @@ pub async fn get_geyser_remote(state: State<'_, AutomationState>) -> Result<Remo
 }
 
 #[tauri::command]
+pub async fn get_geyser_jobs(state: State<'_, AutomationState>) -> Result<Vec<Job>, String> {
+    Ok(state.geyser_jobs.snapshot())
+}
+
+/// Temperature presses: sent in the background, retried when they never
+/// reached the ESP32, and checked on its status before any retry when the
+/// reply never came. A newer press of the same button replaces the old one.
+#[tauri::command]
 pub async fn press_geyser_button(state: State<'_, AutomationState>, name: String) -> Result<(), String> {
-    geyser_remote(&state).await?.press(button(&name)?).await
+    let button = match button(&name)? {
+        button @ (Button::TempUp | Button::TempDown) => button,
+        _ => return Err(format!("{name} isn't a temperature button")),
+    };
+    let remote = geyser_remote(&state).await?;
+    let jobs = state.geyser_jobs.clone();
+    let key = button.as_str();
+    let id = jobs.begin(key, false, &step_text(Step::Sending));
+    tauri::async_runtime::spawn(async move {
+        let cancelled = || !jobs.is_current(key, id);
+        let end = press_reliably(&remote, button, &MANUAL_PLAN, &cancelled, &mut |step| {
+            jobs.update(key, id, JobPhase::Working, step_text(step));
+        })
+        .await;
+        finish_direct(&jobs, key, id, &end);
+    });
+    Ok(())
 }
 
 /// On at a level (`watts`) or off (`None`), worked out and checked like the
@@ -285,9 +338,6 @@ pub async fn press_geyser_button(state: State<'_, AutomationState>, name: String
 #[tauri::command]
 pub async fn switch_geyser(state: State<'_, AutomationState>, watts: Option<f64>) -> Result<(), String> {
     let config = state.config().await;
-    if config.dry_run {
-        return Err("Dry run is on, so the app presses nothing".into());
-    }
     if config.geyser_esp32_host.is_empty() {
         return Err("Set the ESP32's address in the geyser settings first".into());
     }
@@ -298,6 +348,8 @@ pub async fn switch_geyser(state: State<'_, AutomationState>, watts: Option<f64>
         }
         None => GeyserIntent::Off,
     };
+    let key = if intent == GeyserIntent::Off { "off" } else { "on" };
+    state.geyser_jobs.begin(key, true, WAITING);
     *state.geyser_request.lock().await = Some(GeyserRequest::Switch(intent));
     state.loads_touched();
     Ok(())
@@ -308,9 +360,6 @@ pub async fn switch_geyser(state: State<'_, AutomationState>, watts: Option<f64>
 #[tauri::command]
 pub async fn toggle_geyser_element(state: State<'_, AutomationState>, name: String) -> Result<(), String> {
     let config = state.config().await;
-    if config.dry_run {
-        return Err("Dry run is on, so the app presses nothing".into());
-    }
     if config.geyser_esp32_host.is_empty() {
         return Err("Set the ESP32's address in the geyser settings first".into());
     }
@@ -318,6 +367,7 @@ pub async fn toggle_geyser_element(state: State<'_, AutomationState>, name: Stri
         button @ (Button::W800 | Button::W1200) => button,
         _ => return Err(format!("{name} isn't an element button")),
     };
+    state.geyser_jobs.begin(button.as_str(), true, WAITING);
     *state.geyser_request.lock().await = Some(GeyserRequest::Toggle(button));
     state.loads_touched();
     Ok(())

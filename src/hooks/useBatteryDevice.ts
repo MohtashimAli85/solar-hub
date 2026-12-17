@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   connectBmsDevice,
   disconnectBmsDevice,
+  forgetSavedBms,
   getBatteryConnection,
   getBatteryState,
   reconnectSavedBms,
@@ -96,6 +97,17 @@ export function useBatteryDevice() {
     }
   }, []);
 
+  const forget = useCallback(async () => {
+    setError(null);
+    try {
+      await forgetSavedBms();
+      queryClient.setQueryData(SNAPSHOT_KEY, null);
+      setNotice("Battery forgotten");
+    } catch (caught) {
+      setError(String(caught));
+    }
+  }, [queryClient]);
+
   const reconnectSaved = useCallback(async () => {
     setError(null);
     setScanning(true);
@@ -122,5 +134,6 @@ export function useBatteryDevice() {
     connect,
     disconnect,
     reconnectSaved,
+    forget,
   };
 }

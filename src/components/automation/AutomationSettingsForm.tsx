@@ -7,32 +7,58 @@ import { isDesktop } from "@/lib/transport";
 import type { AutomationConfig } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { ChevronDown } from "lucide-react";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useInverterSettings } from "@/hooks/useInverterSettings";
 import { hourLabel, SectionTitle } from "./shared";
+
+function ChargerSourceRow() {
+  const { settings, isLoading } = useInverterSettings();
+  if (isLoading) return <Skeleton className="h-5 w-3/4" />;
+  if (!settings) return <p className="text-micro text-muted-foreground">Charger source: not read yet.</p>;
+  const value = settings.charger_source_priority_value;
+  const effect =
+    value === 0 ? " · the grid is not charging the battery" : value === 1 ? " · 1 means the grid is charging the battery" : "";
+  return (
+    <p className="text-micro text-muted-foreground">
+      Charger source: <span className="text-foreground">{settings.charger_source_priority}</span>
+      {value != null ? ` (${value})` : ""}
+      {effect}
+    </p>
+  );
+}
 
 type NumericKey =
   | "check_interval_minutes"
   | "min_soc_percent"
-  | "capacity_ah"
+  | "day_low_soc"
   | "sunrise_buffer_hours"
-  | "pv_array_watts"
   | "oven_boost_amps"
   | "smart_load_drain_amps"
-  | "smart_load_drain_minutes";
-type TuningKey = NumericKey | "night_start_hour" | "notifications_enabled";
+  | "smart_load_drain_minutes"
+  | "grid_charge_max_soc";
+type TuningKey =
+  | NumericKey
+  | "night_start_hour"
+  | "notifications_enabled"
+  | "grid_charge_enabled"
+  | "avoid_grid_charge_peak"
+  | "peak_start_hour"
+  | "peak_end_hour";
 type Tuning = Pick<AutomationConfig, TuningKey>;
 
 const RANGES: Record<NumericKey, { min: number; max: number }> = {
   check_interval_minutes: { min: 1, max: 240 },
   min_soc_percent: { min: 0, max: 100 },
-  capacity_ah: { min: 1, max: 10_000 },
+  day_low_soc: { min: 0, max: 100 },
   sunrise_buffer_hours: { min: 0, max: 6 },
-  pv_array_watts: { min: 0, max: 100_000 },
   oven_boost_amps: { min: 0, max: 300 },
   smart_load_drain_amps: { min: 0, max: 300 },
   smart_load_drain_minutes: { min: 1, max: 60 },
+  grid_charge_max_soc: { min: 20, max: 95 },
 };
 
 const NIGHT_START_HOURS = [17, 18, 19, 20, 21, 22, 23];
+const ALL_HOURS = Array.from({ length: 24 }, (_, hour) => hour);
 
 function fieldError(key: NumericKey, value: number): string | null {
   const range = RANGES[key];
@@ -45,14 +71,18 @@ function pickTuning(config: AutomationConfig): Tuning {
   return {
     check_interval_minutes: config.check_interval_minutes,
     min_soc_percent: config.min_soc_percent,
-    capacity_ah: config.capacity_ah,
+    day_low_soc: config.day_low_soc,
     sunrise_buffer_hours: config.sunrise_buffer_hours,
-    pv_array_watts: config.pv_array_watts,
     oven_boost_amps: config.oven_boost_amps,
     smart_load_drain_amps: config.smart_load_drain_amps,
     smart_load_drain_minutes: config.smart_load_drain_minutes,
+    grid_charge_max_soc: config.grid_charge_max_soc ?? 50,
     night_start_hour: config.night_start_hour,
     notifications_enabled: config.notifications_enabled,
+    grid_charge_enabled: config.grid_charge_enabled ?? false,
+    avoid_grid_charge_peak: config.avoid_grid_charge_peak ?? true,
+    peak_start_hour: config.peak_start_hour ?? 18,
+    peak_end_hour: config.peak_end_hour ?? 22,
   };
 }
 
@@ -102,7 +132,7 @@ export function AutomationSettingsForm({ config, saving, testing, onSave, onTest
   const errors = Object.fromEntries(
     (Object.keys(RANGES) as NumericKey[]).map((key) => [key, fieldError(key, form[key])]),
   ) as Record<NumericKey, string | null>;
-  const hasErrors = Object.values(errors).some(Boolean);
+  const hasErrors = Object.values(errors).some(Boolean) || form.day_low_soc < form.min_soc_percent;
   const dirty = draft != null && JSON.stringify(draft) !== JSON.stringify(saved);
 
   const save = () => {
@@ -120,7 +150,7 @@ export function AutomationSettingsForm({ config, saving, testing, onSave, onTest
           aria-expanded={open}
           className="flex w-full items-center justify-between gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md"
         >
-          <SectionTitle eyebrow="Tuning" title="When nights start, the floor and your battery" />
+          <SectionTitle eyebrow="Tuning" title="When nights start and how low the battery may go" />
           <ChevronDown className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")} />
         </button>
       </CardHeader>
@@ -163,20 +193,12 @@ export function AutomationSettingsForm({ config, saving, testing, onSave, onTest
               onChange={(value) => set("min_soc_percent", value)}
             />
             <NumberField
-              id="pv-array"
-              label="PV array (W)"
-              help="Panel size, for sharper sun projections. 0 = use the charge current instead."
-              value={form.pv_array_watts}
-              error={errors.pv_array_watts}
-              onChange={(value) => set("pv_array_watts", value)}
-            />
-            <NumberField
-              id="capacity"
-              label="Fallback capacity (Ah)"
-              help="Only used when the battery (BMS) isn't connected."
-              value={form.capacity_ah}
-              error={errors.capacity_ah}
-              onChange={(value) => set("capacity_ah", value)}
+              id="day-low-soc"
+              label="Lowest battery in the day (%)"
+              help="For the hotplate, geyser and scooter: the battery may go this low in the day only if the afternoon sun fills it again. Not below the floor."
+              value={form.day_low_soc}
+              error={errors.day_low_soc ?? (form.day_low_soc < form.min_soc_percent ? "Not below the floor" : null)}
+              onChange={(value) => set("day_low_soc", value)}
             />
             <NumberField
               id="oven-boost"
@@ -212,6 +234,62 @@ export function AutomationSettingsForm({ config, saving, testing, onSave, onTest
             />
           </div>
 
+          <div className="space-y-3 rounded-lg border border-border px-3 py-2.5">
+            <SectionTitle title="Charging from the grid" />
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <Label htmlFor="grid-charge">Charge the battery from the grid</Label>
+                <p className="text-micro text-muted-foreground">
+                  The sun is always the main source. The grid charges only when the battery is too low to ride out the longest recent evening or night outage and the sun can't fix it in time.
+                </p>
+              </div>
+              <Switch id="grid-charge" checked={form.grid_charge_enabled} onCheckedChange={(value) => set("grid_charge_enabled", value)} />
+            </div>
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <Label htmlFor="avoid-peak">Avoid grid charging in peak hours</Label>
+                <p className="text-micro text-muted-foreground">
+                  6–10 PM is LESCO's usual winter peak, but it is unverified. Check your bill and edit the window. Inside it the
+                  battery is still charged when it is within 5 points of the floor.
+                </p>
+              </div>
+              <Switch id="avoid-peak" checked={form.avoid_grid_charge_peak} onCheckedChange={(value) => set("avoid_grid_charge_peak", value)} />
+            </div>
+            {form.avoid_grid_charge_peak ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="peak-start">Peak starts</Label>
+                  <Select id="peak-start" value={form.peak_start_hour} onChange={(event) => set("peak_start_hour", Number(event.target.value))}>
+                    {ALL_HOURS.map((hour) => (
+                      <option key={hour} value={hour}>
+                        {hourLabel(hour)}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="peak-end">Peak ends</Label>
+                  <Select id="peak-end" value={form.peak_end_hour} onChange={(event) => set("peak_end_hour", Number(event.target.value))}>
+                    {ALL_HOURS.map((hour) => (
+                      <option key={hour} value={hour}>
+                        {hourLabel(hour)}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              </div>
+            ) : null}
+            <NumberField
+              id="grid-charge-max"
+              label="Charge only up to (%)"
+              help="The grid never charges the battery above this. The sun does the rest."
+              value={form.grid_charge_max_soc}
+              error={errors.grid_charge_max_soc}
+              onChange={(value) => set("grid_charge_max_soc", value)}
+            />
+            <ChargerSourceRow />
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border px-3 py-2.5">
             <div>
               <Label htmlFor="notifications">Notifications</Label>
@@ -232,7 +310,7 @@ export function AutomationSettingsForm({ config, saving, testing, onSave, onTest
           </div>
 
           {dirty ? (
-            <div className="sticky bottom-0 -mx-4 -mb-4 sm:-mx-5 sm:-mb-5 flex items-center justify-between gap-3 rounded-b-lg border-t border-border bg-card/95 px-4 sm:px-5 py-3 backdrop-blur">
+            <div className="sticky bottom-0 -mx-4 -mb-4 sm:-mx-5 sm:-mb-5 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-b-lg border-t border-border bg-card/95 px-4 sm:px-5 py-3 backdrop-blur">
               <p className="text-sm text-muted-foreground">{hasErrors ? "Fix the highlighted fields to save." : "You have unsaved changes."}</p>
               <div className="flex gap-2">
                 <Button variant="outline" size="sm" onClick={() => setDraft(null)}>

@@ -1,11 +1,15 @@
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde::Serialize;
 
 use crate::automation::telemetry::estimate_discharge_a;
+use crate::inverter::client::HistoryPoint;
+use crate::inverter::types::MAINS_PRESENT_VOLTS;
 
 const TIMESTAMP_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 const SAMPLE_HEADER: &str = "timestamp,soc_pct,load_w,pv_w,battery_a,battery_v,grid_on,grid_basis,mode,source";
@@ -13,6 +17,10 @@ const DECISION_HEADER: &str = "timestamp,window,mode,reserve_soc,recheck_minutes
 /// Decision files written before the `model` column; their header is widened
 /// in place the next time a row is added, and old rows read with no model.
 const LEGACY_DECISION_HEADER: &str = "timestamp,window,mode,reserve_soc,recheck_minutes,confidence,dry_run,applied,reason";
+const FORECAST_HEADER: &str = "date,forecast_wh,actual_wh";
+pub const CLOUD_SOURCE: &str = "cloud";
+const CLOUD_NEAR_MINUTES: i64 = 4;
+const COVERAGE_GAP_MINUTES: i64 = 15;
 const NIGHT_HOURS: [u32; 15] = [17, 18, 19, 20, 21, 22, 23, 0, 1, 2, 3, 4, 5, 6, 7];
 const DAY_HOURS: [u32; 14] = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
 const MIN_HOURS_FOR_A_NIGHT: usize = 3;
@@ -30,6 +38,11 @@ const SLEEP_HOURS: std::ops::Range<u32> = 0..6;
 const STANDBY_DARK_PV_W: f64 = 50.0;
 const STANDBY_MAX_A: f64 = 3.0;
 const STANDBY_MIN_SAMPLES: usize = 6;
+pub const CLOUD_SOURCE_DRAW: &str = "cloud-draw";
+pub const CLOUD_MARGIN_W: f64 = 150.0;
+const ABSORPTION_MIN_V: f64 = 27.8;
+const ABSORPTION_MARGIN_V: f64 = 0.15;
+const MEASURED_CAP_MIN_A: f64 = 20.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sample {
@@ -63,11 +76,12 @@ pub struct DecisionRow {
 #[derive(Debug, Clone)]
 pub struct HistoryStore {
     root: PathBuf,
+    samples_lock: Arc<Mutex<()>>,
 }
 
 impl HistoryStore {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self { root, samples_lock: Arc::new(Mutex::new(())) }
     }
 
     pub fn root(&self) -> &Path {
@@ -92,7 +106,98 @@ impl HistoryStore {
     }
 
     pub fn append_sample(&self, sample: &Sample) -> std::io::Result<()> {
+        let _guard = self.samples_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         self.append("samples", SAMPLE_HEADER, sample.at.date(), &sample_to_csv(sample))
+    }
+
+    /// Adds samples from the cloud where nothing was recorded: a point within
+    /// a few minutes of a sample already there is skipped, so the app's own
+    /// readings always win and the two never interleave. Each month file
+    /// stays sorted by time. Returns how many were added.
+    pub fn merge_cloud_samples(&self, incoming: &[Sample]) -> std::io::Result<usize> {
+        let _guard = self.samples_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut months: BTreeMap<(i32, u32), Vec<&Sample>> = BTreeMap::new();
+        for sample in incoming {
+            months.entry((sample.at.year(), sample.at.month())).or_default().push(sample);
+        }
+        let near = Duration::minutes(CLOUD_NEAR_MINUTES);
+        let mut added = 0;
+        for group in months.values_mut() {
+            group.sort_by_key(|sample| sample.at);
+            let date = group[0].at.date();
+            let neighbours = [previous_month(date), next_month(date)];
+            let mut known: Vec<NaiveDateTime> = neighbours
+                .iter()
+                .flat_map(|day| self.read_lines("samples", *day))
+                .filter_map(|line| parse_sample(&line).map(|sample| sample.at))
+                .collect();
+            let path = self.month_file("samples", date);
+            let text = fs::read_to_string(&path).unwrap_or_default();
+            let mut lines = text.lines();
+            let header = lines.next().filter(|line| line.starts_with("timestamp")).unwrap_or(SAMPLE_HEADER).to_string();
+            let mut rows: Vec<(Option<NaiveDateTime>, String)> = text
+                .lines()
+                .skip(1)
+                .map(|line| (parse_sample(line).map(|sample| sample.at), line.to_string()))
+                .collect();
+            known.extend(rows.iter().filter_map(|(at, _)| *at));
+            known.sort();
+            let mut fresh = 0;
+            for sample in group.iter() {
+                let index = known.partition_point(|at| *at < sample.at);
+                let close = [index.checked_sub(1), Some(index)]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|position| known.get(position))
+                    .any(|at| (*at - sample.at).abs() <= near);
+                if close {
+                    continue;
+                }
+                known.insert(index, sample.at);
+                rows.push((Some(sample.at), sample_to_csv(sample)));
+                fresh += 1;
+            }
+            if fresh == 0 {
+                continue;
+            }
+            rows.sort_by_key(|(at, _)| *at);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut out = String::with_capacity(text.len() + fresh * 80);
+            out.push_str(&header);
+            out.push('\n');
+            for (_, line) in &rows {
+                out.push_str(line);
+                out.push('\n');
+            }
+            let temp = path.with_extension("csv.tmp");
+            fs::write(&temp, out)?;
+            fs::rename(&temp, &path)?;
+            added += fresh;
+        }
+        Ok(added)
+    }
+
+    /// The days among the `days` before `today` whose recorded samples leave
+    /// a stretch of more than a quarter of an hour uncovered.
+    pub fn days_with_gaps(&self, today: NaiveDate, days: i64) -> Vec<NaiveDate> {
+        let samples = self.recent_samples(today);
+        (1..=days)
+            .filter_map(|back| today.checked_sub_signed(Duration::days(back)))
+            .filter(|day| {
+                let start = day.and_time(NaiveTime::MIN);
+                let end = start + Duration::days(1);
+                let times: Vec<NaiveDateTime> = samples.iter().filter(|s| s.at.date() == *day).map(|s| s.at).collect();
+                has_gap(&times, start, end)
+            })
+            .collect()
+    }
+
+    pub fn today_has_gap(&self, now: NaiveDateTime) -> bool {
+        let start = now.date().and_time(NaiveTime::MIN);
+        let times: Vec<NaiveDateTime> = self.recent_samples(now.date()).iter().filter(|s| s.at.date() == now.date()).map(|s| s.at).collect();
+        has_gap(&times, start, now)
     }
 
     pub fn append_decision(&self, row: &DecisionRow) -> std::io::Result<()> {
@@ -108,12 +213,55 @@ impl HistoryStore {
 
     /// One JSON line per reading or action in loads/<day>.jsonl, for looking back at what the app did and why.
     pub fn append_loads_log(&self, at: NaiveDateTime, line: &serde_json::Value) -> std::io::Result<()> {
-        let path = self.root.join("loads").join(format!("{}.jsonl", at.date().format("%Y-%m-%d")));
+        self.append_json_line("loads", at, line)
+    }
+
+    /// One JSON line per night decision in night/<day>.jsonl: the forecast numbers and the checks behind it.
+    pub fn append_night_log(&self, at: NaiveDateTime, line: &serde_json::Value) -> std::io::Result<()> {
+        self.append_json_line("night", at, line)
+    }
+
+    fn append_json_line(&self, folder: &str, at: NaiveDateTime, line: &serde_json::Value) -> std::io::Result<()> {
+        let path = self.root.join(folder).join(format!("{}.jsonl", at.date().format("%Y-%m-%d")));
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
         writeln!(file, "{line}")
+    }
+
+    /// Adds the day's forecast error to forecast/<month>.csv, or replaces the
+    /// day's row when it is already there. Nothing is written when the row
+    /// is unchanged.
+    pub fn save_forecast_day(&self, day: &ForecastDay) -> std::io::Result<()> {
+        let path = self.month_file("forecast", day.date);
+        let line = forecast_day_to_csv(day);
+        let prefix = format!("{},", day.date.format("%Y-%m-%d"));
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        let mut rows: Vec<String> = text.lines().skip(1).map(str::to_owned).collect();
+        match rows.iter_mut().find(|row| row.starts_with(&prefix)) {
+            Some(existing) if *existing == line => return Ok(()),
+            Some(existing) => *existing = line,
+            None => rows.push(line),
+        }
+        rows.sort();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&path, format!("{FORECAST_HEADER}\n{}\n", rows.join("\n")))
+    }
+
+    /// The saved forecast errors of the last `days` days before `today`, oldest first.
+    pub fn recent_forecast_days(&self, today: NaiveDate, days: i64) -> Vec<ForecastDay> {
+        let since = today - Duration::days(days);
+        let mut rows: Vec<ForecastDay> = [previous_month(today), today]
+            .iter()
+            .flat_map(|date| self.read_lines("forecast", *date))
+            .filter_map(|line| parse_forecast_day(&line))
+            .filter(|day| day.date >= since && day.date < today)
+            .collect();
+        rows.sort_by_key(|day| day.date);
+        rows
     }
 
     pub(crate) fn read_lines(&self, kind: &str, date: NaiveDate) -> Vec<String> {
@@ -151,6 +299,55 @@ impl HistoryStore {
 
 pub(crate) fn previous_month(date: NaiveDate) -> NaiveDate {
     date.with_day(1).and_then(|first| first.pred_opt()).unwrap_or(date)
+}
+
+fn next_month(date: NaiveDate) -> NaiveDate {
+    let first = date.with_day(1).unwrap_or(date);
+    first.checked_add_months(chrono::Months::new(1)).unwrap_or(date)
+}
+
+fn has_gap(times: &[NaiveDateTime], start: NaiveDateTime, end: NaiveDateTime) -> bool {
+    let mut previous = start;
+    for at in times.iter().copied().chain(std::iter::once(end)) {
+        if at - previous > Duration::minutes(COVERAGE_GAP_MINUTES) {
+            return true;
+        }
+        previous = at;
+    }
+    false
+}
+
+/// Samples from the cloud's logged points. The cloud has no battery current
+/// or output mode, so those stay empty; the battery % is only filled when it
+/// was asked for and the point carries it.
+pub fn cloud_samples(points: &[HistoryPoint], with_soc: bool) -> Vec<Sample> {
+    let mut samples: Vec<Sample> = points
+        .iter()
+        .filter_map(|point| {
+            let at = point.at.with_timezone(&Local).naive_local().with_nanosecond(0)?;
+            let load_w = point.value("load_power").map(|kw| (kw * 1000.0).max(0.0));
+            let pv_w = point.value("pvInputPower").map(|kw| (kw * 1000.0).max(0.0));
+            if load_w.is_none() && pv_w.is_none() {
+                return None;
+            }
+            let soc = point.value("batterySOC").filter(|soc| with_soc && (0.0..=100.0).contains(soc));
+            let grid_on = point.value("acInputVoltage").map(|volts| volts >= MAINS_PRESENT_VOLTS);
+            Some(Sample {
+                at,
+                soc,
+                load_w,
+                pv_w,
+                battery_a: None,
+                battery_v: point.value("batteryVoltage").filter(|volts| *volts > 0.0),
+                grid_on,
+                grid_basis: if grid_on.is_some() { "ac_input".into() } else { String::new() },
+                mode: None,
+                source: CLOUD_SOURCE.into(),
+            })
+        })
+        .collect();
+    samples.sort_by_key(|sample| sample.at);
+    samples
 }
 
 pub(crate) fn num(value: Option<f64>, digits: usize) -> String {
@@ -524,6 +721,34 @@ fn minutes_between(start: NaiveDateTime, end: NaiveDateTime) -> f64 {
     (end - start).num_seconds() as f64 / 60.0
 }
 
+/// One day's forecast panel energy against what the panels gave, over the
+/// hours the battery didn't hold them back.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ForecastDay {
+    pub date: NaiveDate,
+    pub forecast_wh: f64,
+    pub actual_wh: f64,
+}
+
+impl ForecastDay {
+    pub fn ratio(&self) -> Option<f64> {
+        (self.forecast_wh > 0.0).then(|| self.actual_wh / self.forecast_wh)
+    }
+}
+
+fn forecast_day_to_csv(day: &ForecastDay) -> String {
+    format!("{},{:.0},{:.0}", day.date.format("%Y-%m-%d"), day.forecast_wh, day.actual_wh)
+}
+
+fn parse_forecast_day(line: &str) -> Option<ForecastDay> {
+    let mut fields = line.split(',');
+    Some(ForecastDay {
+        date: NaiveDate::parse_from_str(fields.next()?, "%Y-%m-%d").ok()?,
+        forecast_wh: fields.next()?.parse().ok()?,
+        actual_wh: fields.next()?.parse().ok()?,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DaySolar {
     pub date: NaiveDate,
@@ -577,6 +802,28 @@ pub struct NightOutcome {
 fn mean(values: impl Iterator<Item = f64>) -> Option<f64> {
     let (sum, count) = values.fold((0.0, 0usize), |(sum, count), value| (sum + value, count + 1));
     (count > 0).then(|| sum / count as f64)
+}
+
+pub fn panel_samples(samples: &[Sample], since: NaiveDateTime) -> Vec<Sample> {
+    let mut rows: Vec<Sample> = samples.iter().filter(|s| s.at >= since).cloned().collect();
+    let measured_cap = rows.iter().filter_map(|s| s.battery_a).fold(0.0, f64::max);
+    let top_volts = rows.iter().filter_map(|s| s.battery_v).fold(0.0, f64::max);
+    let absorbing = |volts: f64| top_volts >= ABSORPTION_MIN_V && volts >= top_volts - ABSORPTION_MARGIN_V;
+    for row in rows.iter_mut().filter(|s| s.source == CLOUD_SOURCE && s.battery_a.is_none()) {
+        let (Some(pv), Some(load)) = (row.pv_w, row.load_w) else { continue };
+        let surplus = pv - load;
+        if -surplus >= CLOUD_MARGIN_W {
+            row.source = CLOUD_SOURCE_DRAW.into();
+            continue;
+        }
+        let Some(volts) = row.battery_v else { continue };
+        if surplus < CLOUD_MARGIN_W || volts <= 0.0 || absorbing(volts) || row.soc.is_some_and(|soc| soc >= FULL_SOC) {
+            continue;
+        }
+        let amps = surplus / volts;
+        row.battery_a = Some(if measured_cap >= MEASURED_CAP_MIN_A { amps.min(measured_cap) } else { amps });
+    }
+    rows
 }
 
 /// The last `nights` recorded nights before `exclude_night`, newest first.
@@ -709,6 +956,139 @@ mod tests {
         assert!(text.starts_with(SAMPLE_HEADER));
         assert_eq!(store.recent_samples(at(20, 22, 0).date()).len(), 2);
         assert_eq!(store.rows_this_month("samples", at(20, 22, 0).date()), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn cloud(when: NaiveDateTime, load: f64) -> Sample {
+        Sample { soc: None, battery_a: None, mode: None, source: CLOUD_SOURCE.into(), ..sample(when, load, 0.0, Some(true)) }
+    }
+
+    fn temp_store() -> (HistoryStore, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("solar-hub-history-{}", uuid::Uuid::new_v4()));
+        (HistoryStore::new(dir.clone()), dir)
+    }
+
+    #[test]
+    fn forecast_errors_save_one_row_a_day_and_read_back() {
+        let (store, dir) = temp_store();
+        let day = |d: u32, forecast: f64, actual: f64| ForecastDay { date: at(d, 0, 0).date(), forecast_wh: forecast, actual_wh: actual };
+        store.save_forecast_day(&day(18, 5200.0, 4800.0)).unwrap();
+        store.save_forecast_day(&day(19, 4000.0, 300.0)).unwrap();
+        store.save_forecast_day(&day(19, 4100.0, 320.0)).unwrap();
+        store.save_forecast_day(&day(19, 4100.0, 320.0)).unwrap();
+        let text = fs::read_to_string(store.month_file("forecast", at(19, 0, 0).date())).unwrap();
+        assert_eq!(text.lines().count(), 3);
+        assert_eq!(text.lines().next(), Some(FORECAST_HEADER));
+        let rows = store.recent_forecast_days(at(20, 0, 0).date(), 7);
+        assert_eq!(rows, vec![day(18, 5200.0, 4800.0), day(19, 4100.0, 320.0)]);
+        assert!((rows[1].ratio().unwrap() - 320.0 / 4100.0).abs() < 1e-9);
+        assert!(store.recent_forecast_days(at(19, 0, 0).date(), 7).len() == 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cloud_points_fill_only_the_gaps_and_the_local_sample_wins() {
+        let (store, dir) = temp_store();
+        store.append_sample(&sample(at(20, 10, 0), 500.0, 70.0, Some(true))).unwrap();
+        store.append_sample(&sample(at(20, 10, 5), 520.0, 69.0, Some(true))).unwrap();
+        store.append_sample(&sample(at(20, 11, 0), 540.0, 68.0, Some(true))).unwrap();
+        let incoming = [
+            cloud(at(20, 9, 55), 111.0),
+            cloud(at(20, 10, 1), 111.0),
+            cloud(at(20, 10, 7), 111.0),
+            cloud(at(20, 10, 30), 300.0),
+            cloud(at(20, 10, 35), 310.0),
+            cloud(at(20, 11, 1), 111.0),
+        ];
+        assert_eq!(store.merge_cloud_samples(&incoming).unwrap(), 3);
+        let samples = store.recent_samples(at(20, 12, 0).date());
+        let times: Vec<(u32, u32)> = samples.iter().map(|s| (s.at.hour(), s.at.minute())).collect();
+        assert_eq!(times, vec![(9, 55), (10, 0), (10, 5), (10, 30), (10, 35), (11, 0)]);
+        assert_eq!(samples[1].source, "inverter+bms");
+        assert_eq!(samples[1].soc, Some(70.0));
+        assert_eq!(samples[3].source, CLOUD_SOURCE);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn filling_twice_adds_nothing_the_second_time_and_the_file_stays_sorted_with_one_header() {
+        let (store, dir) = temp_store();
+        store.append_sample(&sample(at(20, 21, 0), 500.0, 70.0, Some(true))).unwrap();
+        let incoming = [cloud(at(20, 8, 0), 200.0), cloud(at(20, 8, 5), 210.0), cloud(at(20, 22, 0), 220.0), cloud(at(19, 23, 55), 190.0)];
+        assert_eq!(store.merge_cloud_samples(&incoming).unwrap(), 4);
+        assert_eq!(store.merge_cloud_samples(&incoming).unwrap(), 0);
+        let text = fs::read_to_string(dir.join("samples").join("2026-09.csv")).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], SAMPLE_HEADER);
+        assert_eq!(lines.iter().filter(|line| line.starts_with("timestamp")).count(), 1);
+        let stamps: Vec<&str> = lines[1..].iter().map(|line| &line[..19]).collect();
+        let mut sorted = stamps.clone();
+        sorted.sort();
+        assert_eq!(stamps, sorted);
+        assert_eq!(stamps.len(), 5);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cloud_points_are_thinned_to_one_every_few_minutes_and_a_local_one_next_door_blocks_them() {
+        let (store, dir) = temp_store();
+        store.append_sample(&sample(at(30, 23, 58), 500.0, 70.0, Some(true))).unwrap();
+        let next_month = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap().and_hms_opt(0, 1, 0).unwrap();
+        let incoming = [cloud(at(20, 9, 0), 1.0), cloud(at(20, 9, 2), 2.0), cloud(at(20, 9, 5), 3.0), cloud(next_month, 4.0)];
+        assert_eq!(store.merge_cloud_samples(&incoming).unwrap(), 2);
+        let samples = store.recent_samples(next_month.date());
+        assert_eq!(samples.iter().filter(|s| s.source == CLOUD_SOURCE).count(), 2);
+        assert!(samples.iter().all(|s| s.at != next_month));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cloud_points_become_samples_with_no_battery_figures_unless_the_soc_was_asked_for() {
+        let point = |minute: i64, values: &[(&str, f64)]| HistoryPoint {
+            at: chrono::Utc::now() - Duration::minutes(minute),
+            values: values.iter().map(|(key, value)| (key.to_string(), Some(*value))).collect(),
+        };
+        let points = [
+            point(10, &[("load_power", 0.45), ("pvInputPower", 1.5), ("batteryVoltage", 25.7), ("acInputVoltage", 231.0), ("batterySOC", 64.0)]),
+            point(5, &[("load_power", 0.5), ("acInputVoltage", 0.0), ("batterySOC", 140.0)]),
+            point(2, &[("batteryVoltage", 25.7)]),
+        ];
+        let without = cloud_samples(&points, false);
+        assert_eq!(without.len(), 2);
+        assert_eq!((without[0].load_w, without[0].pv_w, without[0].grid_on), (Some(450.0), Some(1500.0), Some(true)));
+        assert!(without.iter().all(|s| s.soc.is_none() && s.battery_a.is_none() && s.mode.is_none() && s.source == CLOUD_SOURCE));
+        assert_eq!(without[1].grid_on, Some(false));
+        let with = cloud_samples(&points, true);
+        assert_eq!((with[0].soc, with[1].soc), (Some(64.0), None), "a reading outside 0-100 is no reading");
+    }
+
+    #[test]
+    fn a_cloud_sample_without_a_soc_is_a_gap_in_the_soc_curve_never_zero() {
+        let mut with_soc = sample(at(20, 21, 0), 500.0, 70.0, Some(true));
+        let later = sample(at(20, 22, 0), 500.0, 66.0, Some(true));
+        with_soc.soc = Some(70.0);
+        let samples = [with_soc, cloud(at(20, 21, 30), 400.0), later];
+        let points = soc_points(&samples, at(20, 20, 0));
+        assert_eq!(points.iter().map(|(_, soc)| *soc).collect::<Vec<_>>(), vec![70.0, 66.0]);
+        assert_eq!(daily_solar(&samples, at(21, 0, 0).date(), 3).len(), 0);
+    }
+
+    #[test]
+    fn days_with_a_stretch_of_missing_samples_are_the_ones_to_fill() {
+        let (store, dir) = temp_store();
+        let day = |d: u32| -> Vec<Sample> {
+            (0..288).map(|n| sample(at(d, 0, 0) + Duration::minutes(n * 5), 300.0, 50.0, Some(true))).collect()
+        };
+        for s in day(18) {
+            store.append_sample(&s).unwrap();
+        }
+        for s in day(19).into_iter().filter(|s| !(s.at.hour() == 14 || s.at.hour() == 15)) {
+            store.append_sample(&s).unwrap();
+        }
+        let today = at(20, 0, 0).date();
+        let gaps = store.days_with_gaps(today, 3);
+        assert_eq!(gaps, vec![at(19, 0, 0).date(), at(17, 0, 0).date()]);
+        assert!(store.today_has_gap(at(20, 9, 0)));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -883,4 +1263,64 @@ mod tests {
         assert!(at(12) <= 2.0 * at(10) + 1.0, "noon held near the rest: {}", at(12));
     }
 
+    fn charging_day(source: &str, pv: f64, load: f64, volts: f64) -> Sample {
+        Sample {
+            pv_w: Some(pv),
+            load_w: Some(load),
+            battery_v: Some(volts),
+            soc: None,
+            battery_a: None,
+            source: source.into(),
+            ..sample(at(21, 11, 0), load, 0.0, Some(true))
+        }
+    }
+
+    #[test]
+    fn cloud_readings_count_as_free_only_when_the_panels_clearly_beat_the_house() {
+        let rows = vec![
+            charging_day(CLOUD_SOURCE, 1500.0, 300.0, 27.0),
+            charging_day(CLOUD_SOURCE, 400.0, 300.0, 27.0),
+            charging_day(CLOUD_SOURCE, 1500.0, 1480.0, 27.0),
+            charging_day(CLOUD_SOURCE, 1500.0, 300.0, 28.5),
+            charging_day(CLOUD_SOURCE, 1500.0, 300.0, 27.0),
+        ];
+        let amps: Vec<Option<f64>> = panel_samples(&rows, at(1, 0, 0)).iter().map(|s| s.battery_a).collect();
+        assert!((amps[0].unwrap() - 1200.0 / 27.0).abs() < 1e-9);
+        assert_eq!(amps[1], None, "a surplus under the margin says nothing");
+        assert_eq!(amps[2], None, "panels level with the house were held back");
+        assert_eq!(amps[3], None, "a battery in absorption tapers its charge");
+        assert!(amps[4].is_some());
+    }
+
+    #[test]
+    fn cloud_readings_with_the_house_drawing_more_than_the_panels_give_are_full_output() {
+        let rows = vec![
+            charging_day(CLOUD_SOURCE, 1500.0, 1700.0, 27.0),
+            charging_day(CLOUD_SOURCE, 1500.0, 1700.0, 28.5),
+            charging_day(CLOUD_SOURCE, 1500.0, 1600.0, 27.0),
+            charging_day(CLOUD_SOURCE, 1500.0, 1400.0, 27.0),
+        ];
+        let out = panel_samples(&rows, at(1, 0, 0));
+        assert!(out[..2].iter().all(|s| s.source == CLOUD_SOURCE_DRAW && s.battery_a.is_none()));
+        assert!(out[2..].iter().all(|s| s.source == CLOUD_SOURCE && s.battery_a.is_none()));
+    }
+
+    #[test]
+    fn local_readings_are_never_touched_and_cap_the_cloud_estimates() {
+        let mut local = charging_day("inverter+bms", 1500.0, 300.0, 27.0);
+        local.battery_a = Some(30.0);
+        let mut no_battery = charging_day("no_battery", 1500.0, 300.0, 27.0);
+        no_battery.battery_a = None;
+        let cloud = charging_day(CLOUD_SOURCE, 2500.0, 300.0, 27.0);
+        let out = panel_samples(&[local.clone(), no_battery.clone(), cloud], at(1, 0, 0));
+        assert_eq!(out[0], local);
+        assert_eq!(out[1], no_battery);
+        assert_eq!(out[2].battery_a, Some(30.0), "never above the charge limit measured locally");
+    }
+
+    #[test]
+    fn old_readings_are_left_out_of_the_panel_samples() {
+        let old = charging_day(CLOUD_SOURCE, 1500.0, 300.0, 27.0);
+        assert!(panel_samples(&[old], at(22, 0, 0)).is_empty());
+    }
 }

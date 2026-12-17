@@ -25,7 +25,7 @@ export function RoutineCard({ insights }: { insights: AutomationInsights }) {
           title={routine.quiet_by != null ? `Usually quiet by ~${hourLabel(routine.quiet_by)}` : "Evening and night load"}
           aside={
             hasTypical ? (
-              <div className="flex items-center gap-4 text-micro text-muted-foreground">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-micro text-muted-foreground">
                 <span className="inline-flex items-center gap-1.5">
                   <span className="inline-block h-2.5 w-3 rounded-[2px] bg-[var(--viz-context-strong)]" aria-hidden />
                   Typical (last {routine.nights_with_data} nights)

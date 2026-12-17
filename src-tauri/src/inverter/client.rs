@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,11 +12,18 @@ use tokio::sync::Mutex;
 
 use super::crypto::{md5_hex, signed_headers, AppIdHeaderMap};
 use super::types::{
-    DeviceDetails, EnergyFlowData, InverterSettings, InverterSnapshot, charger_mode_name, output_mode_name,
+    DeviceDetails, EnergyFlowData, SolarDevice, StationLocation, InverterSettings, InverterSnapshot, charger_mode_name, output_mode_name,
 };
 use super::InverterError;
 
+static BATTERY_FIELDS_LOGGED: AtomicBool = AtomicBool::new(false);
+pub const BATTERY_FIELDS_LOG_TARGET: &str = "battery_fields";
+
 const API_BASE: &str = "https://solar.siseli.com";
+const DEVICE_LIST_ENDPOINT: &str = "/apis/device/list";
+const DEVICE_LIST_PAGE_SIZE: u32 = 10;
+const DEVICE_LIST_MAX_PAGES: u32 = 10;
+const PV_INVERTER_SORT_KEY: &str = "pvInverter";
 const ENERGY_FLOW_MAX_AGE: Duration = Duration::from_secs(120);
 const HISTORY_ENDPOINT: &str = "/apis/deviceState/simple/attribute/keys/history/v1";
 const HISTORY_PAGE_SIZE: u32 = 1500;
@@ -65,8 +73,12 @@ pub struct SolarCredentials {
 
 impl SolarCredentials {
     pub fn time_zone_or_default(&self) -> String {
+        self.time_zone_or(crate::computer::time_zone())
+    }
+
+    pub fn time_zone_or(&self, fallback: Tz) -> String {
         if self.time_zone.is_empty() {
-            "Asia/Karachi".to_string()
+            fallback.name().to_string()
         } else {
             self.time_zone.clone()
         }
@@ -121,7 +133,7 @@ impl SolarClient {
             .await
             .time_zone_or_default()
             .parse()
-            .unwrap_or(chrono_tz::Asia::Karachi)
+            .unwrap_or_else(|_| crate::computer::time_zone())
     }
 
     pub fn is_configured(&self) -> bool {
@@ -135,7 +147,7 @@ impl SolarClient {
             .credentials
             .try_lock()
             .map(|credentials| credentials.time_zone_or_default())
-            .unwrap_or_else(|_| "Asia/Karachi".to_string());
+            .unwrap_or_else(|_| crate::computer::time_zone().name().to_string());
         let tz: Tz = tz_name
             .parse()
             .map_err(|_| InverterError::TimeZone("unknown time zone".into()))?;
@@ -199,7 +211,6 @@ impl SolarClient {
         }
         let password = md5_hex(credentials.password.as_bytes());
         let body = json!({ "account": credentials.user_id, "password": password }).to_string();
-        eprintln!("[inverter] login request: {body}");
         let headers = signed_headers(&body)?;
         let response = self
             .http
@@ -213,7 +224,6 @@ impl SolarClient {
             eprintln!("[inverter] login response was not valid JSON");
             InverterError::Api("login response was not valid JSON".into())
         })?;
-        eprintln!("[inverter] login response: {data}");
         match data.get("code").and_then(|code| code.as_i64().or_else(|| code.as_str()?.parse().ok())) {
             Some(PASSWORD_ERROR_CODE) => {
                 tracing::warn!("inverter: Solar of Things rejected the saved password; no more logins until a new one is saved");
@@ -235,6 +245,39 @@ impl SolarClient {
             .ok_or_else(|| InverterError::Auth("login response did not contain an access token".into()))?;
         *self.token.lock().await = Some(token.to_string());
         Ok(())
+    }
+
+    pub async fn list_devices(&self) -> Result<Vec<SolarDevice>, InverterError> {
+        let mut items: Vec<Value> = Vec::new();
+        for page in 1..=DEVICE_LIST_MAX_PAGES {
+            let data = self
+                .solar_request(DEVICE_LIST_ENDPOINT, Method::POST, device_list_body(page))
+                .await?;
+            let body = data.get("data").unwrap_or(&Value::Null);
+            let total = body.get("total").and_then(Value::as_u64).unwrap_or(0);
+            let list = body.get("list").and_then(Value::as_array).cloned().unwrap_or_default();
+            let empty = list.is_empty();
+            items.extend(list);
+            if empty || items.len() as u64 >= total {
+                break;
+            }
+        }
+        Ok(parse_device_list(&items))
+    }
+
+    pub async fn station_location(&self, station_id: &str) -> Result<StationLocation, InverterError> {
+        let endpoint = format!("/apis/station/details?stationId={}", urlencode(station_id));
+        let data = self.solar_request(&endpoint, Method::GET, Value::Null).await?;
+        let body = data.get("data").unwrap_or(&Value::Null);
+        let number = |key: &str| {
+            body.get(key)
+                .and_then(|value| value.as_f64().or_else(|| value.as_str()?.trim().parse().ok()))
+        };
+        Ok(StationLocation {
+            latitude: number("latitude"),
+            longitude: number("longitude"),
+            time_zone: body.get("timezone").and_then(Value::as_str).map(str::to_string),
+        })
     }
 
     async fn solar_request(
@@ -376,6 +419,9 @@ impl SolarClient {
             grid: None,
         };
         snapshot.grid = Some(snapshot.grid_status(None, None));
+        if !BATTERY_FIELDS_LOGGED.swap(true, Ordering::Relaxed) {
+            log_battery_fields(&snapshot);
+        }
         Ok(snapshot)
     }
 
@@ -796,6 +842,18 @@ impl SolarClient {
     }
 }
 
+fn log_battery_fields(snapshot: &InverterSnapshot) {
+    let fields = snapshot.battery_like_fields();
+    let listing: Vec<String> = fields.iter().map(|(name, value)| format!("{name}={value}")).collect();
+    tracing::debug!(
+        target: BATTERY_FIELDS_LOG_TARGET,
+        "Solar of Things battery-like fields ({} of {}): {}",
+        fields.len(),
+        snapshot.fields.len(),
+        listing.join(", ")
+    );
+}
+
 fn ensure_code_ok(data: &Value) -> Result<(), InverterError> {
     match data.get("code") {
         None | Some(Value::Null) => Ok(()),
@@ -845,6 +903,58 @@ fn parse_attribute_history(data: &Value) -> (Vec<HistoryPoint>, u32) {
         })
         .unwrap_or_default();
     (points, pages)
+}
+
+fn device_list_body(page: u32) -> Value {
+    json!({
+        "page": page,
+        "count": DEVICE_LIST_PAGE_SIZE,
+        "state": "",
+        "deviceSortKey": null,
+        "applyModeCategory": 1,
+        "dtuDtuid": "",
+        "exportType": 0,
+        "fieldNames": [],
+        "gatherProtocolNumber": "",
+        "name": "",
+        "orderByCreatedAtAsc": null,
+        "orderByInstalledAtAsc": null,
+        "orderByNameAsc": null,
+        "orderByProducingPowerAsc": null,
+        "orderBySerialNumberAsc": null,
+        "orderByStateAsc": null,
+        "remark": "",
+        "serialNumber": "",
+        "softwareVersion": "",
+        "stationId": ""
+    })
+}
+
+fn parse_device_list(items: &[Value]) -> Vec<SolarDevice> {
+    let text = |item: &Value, key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    let live: Vec<&Value> = items
+        .iter()
+        .filter(|item| item.get("isDeleted").and_then(Value::as_bool) != Some(true))
+        .filter(|item| !text(item, "id").is_empty())
+        .collect();
+    let inverters: Vec<&Value> = live
+        .iter()
+        .copied()
+        .filter(|item| text(item, "deviceSortKey") == PV_INVERTER_SORT_KEY)
+        .collect();
+    let chosen = if inverters.is_empty() { live } else { inverters };
+    chosen
+        .into_iter()
+        .map(|item| SolarDevice {
+            id: text(item, "id"),
+            name: text(item, "name"),
+            station_id: text(item, "stationId"),
+            station_name: text(item, "stationName"),
+            time_zone: text(item, "stationTimezone"),
+            rated_kw: item.get("ratedPower").and_then(Value::as_f64),
+            online: item.get("isOnline").and_then(Value::as_bool).unwrap_or(false),
+        })
+        .collect()
 }
 
 fn clip(text: String, max_chars: usize) -> String {
@@ -922,6 +1032,30 @@ fn urlencode(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn device_list_keeps_live_inverters_and_falls_back_to_all() {
+        let items = vec![
+            json!({"id": "d1", "name": "Inverter A", "deviceSortKey": "pvInverter", "stationId": "s1", "stationName": "Home", "stationTimezone": "Asia/Karachi", "ratedPower": 4.0, "isOnline": true}),
+            json!({"id": "d2", "name": "Old", "deviceSortKey": "pvInverter", "isDeleted": true}),
+            json!({"id": "d3", "name": "Logger", "deviceSortKey": "dtu"}),
+        ];
+        let devices = parse_device_list(&items);
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].id, "d1");
+        assert_eq!(devices[0].rated_kw, Some(4.0));
+        assert!(devices[0].online);
+        let fallback = parse_device_list(&items[2..]);
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].id, "d3");
+    }
+
+    #[test]
+    fn device_list_body_pages() {
+        let body = device_list_body(3);
+        assert_eq!(body["page"], 3);
+        assert_eq!(body["count"], DEVICE_LIST_PAGE_SIZE);
+    }
+
     use super::*;
 
     fn guarded_client(password: &str) -> SolarClient {
@@ -1044,6 +1178,15 @@ mod tests {
             .with_timezone(&Utc);
         let formatted = client.solar_time(instant).unwrap();
         assert!(formatted.starts_with("2026-09-23T05:00:00+05:00"));
+    }
+
+    #[test]
+    fn an_empty_time_zone_follows_the_computer_and_a_saved_one_stays() {
+        let fresh = SolarCredentials::default();
+        assert_eq!(fresh.time_zone_or(chrono_tz::Europe::Berlin), "Europe/Berlin");
+        let saved = SolarCredentials { time_zone: "Asia/Karachi".into(), ..Default::default() };
+        assert_eq!(saved.time_zone_or(chrono_tz::Europe::Berlin), "Asia/Karachi");
+        assert_eq!(fresh.time_zone_or_default(), crate::computer::time_zone().name());
     }
 
     #[test]

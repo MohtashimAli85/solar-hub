@@ -3,8 +3,10 @@ use std::time::{Duration, Instant};
 
 use btleplug::api::{
     Central as _, CentralEvent, CentralState, CharPropFlags, Manager as _, Peripheral as _,
-    RetrievePeripheralsOptions, ScanFilter, WriteType,
+    ScanFilter, WriteType,
 };
+#[cfg(target_os = "macos")]
+use btleplug::api::RetrievePeripheralsOptions;
 use btleplug::platform::{Adapter, Manager, Peripheral, PeripheralId};
 use futures_util::TryFutureExt as _;
 use futures_util::StreamExt as _;
@@ -19,8 +21,9 @@ use super::jbd_protocol::{
 use super::types::{BatterySnapshot, ConnectionStatus, DiscoveredDevice};
 use super::{BatteryMeta, BatteryState};
 use crate::events;
-use crate::notifications::{Notifier, Reading};
-use crate::storage::{SavedBleDevice, load_saved_ble_device, save_saved_ble_device};
+use crate::automation::config::BatterySource;
+use crate::notifications::{Importance, Notifier, Reading};
+use crate::storage::{SavedBleDevice, load_household, load_saved_ble_device, save_saved_ble_device};
 
 const SCAN_DURATION: Duration = Duration::from_millis(6000);
 const RECONNECT_BACKOFF: [u64; 5] = [3, 5, 10, 15, 30];
@@ -70,7 +73,7 @@ async fn get_central(state: &BatteryState) -> Result<Adapter, String> {
             adapters
                 .into_iter()
                 .next()
-                .ok_or_else(|| "No Bluetooth adapter was found on this Mac".to_string())
+                .ok_or_else(|| format!("No Bluetooth adapter was found on {}", crate::computer::this()))
         },
     )
     .await?;
@@ -255,6 +258,7 @@ pub async fn mark_disconnected(
             reconnecting,
         },
     );
+    state.publish_reading(app).await;
     peripheral
 }
 
@@ -291,6 +295,9 @@ async fn bluetooth_powered_off(central: &Adapter) -> bool {
 /// turns it back on, and only asks the user when that doesn't work.
 fn handle_bluetooth_off(state: BatteryState, app: AppHandle) {
     tauri::async_runtime::spawn(async move {
+        if load_household(&app).battery_source() != BatterySource::Ble {
+            return;
+        }
         if !load_saved_ble_device(&app).is_some_and(|device| device.is_set()) {
             return;
         }
@@ -310,7 +317,7 @@ fn handle_bluetooth_off(state: BatteryState, app: AppHandle) {
         }
         tracing::warn!("could not turn Bluetooth on");
         if let Some(notifier) = tauri::Manager::try_state::<Notifier>(&app) {
-            notifier.send("Bluetooth is off", "Turn Bluetooth on so Solar Hub can read the battery.");
+            notifier.send(Importance::Alert, "Bluetooth is off", "Turn Bluetooth on so Solar Hub can read the battery.");
         }
     });
 }
@@ -391,6 +398,9 @@ pub fn spawn_disconnect_watcher(state: BatteryState, app: AppHandle) {
 
 pub fn spawn_reconnect_loop(state: BatteryState, app: AppHandle) {
     tauri::async_runtime::spawn(async move {
+        if load_household(&app).battery_source() != BatterySource::Ble {
+            return;
+        }
         match load_saved_ble_device(&app) {
             Some(device) if device.is_set() => {}
             _ => return,
@@ -425,6 +435,7 @@ pub fn spawn_reconnect_loop(state: BatteryState, app: AppHandle) {
                 reconnecting: true,
             },
         );
+        state.publish_reading(&app).await;
         tracing::info!("reconnect loop started (generation {generation})");
         let mut attempt = 0usize;
         loop {
@@ -619,6 +630,7 @@ pub async fn connect_device(
             reconnecting: false,
         },
     );
+    state.publish_reading(app).await;
     Ok(())
 }
 
@@ -648,6 +660,7 @@ pub async fn disconnect_device(state: &BatteryState, app: &AppHandle) -> Result<
         )
         .await;
     }
+    state.publish_reading(app).await;
     Ok(())
 }
 
@@ -671,7 +684,7 @@ pub async fn reconnect_saved(state: &BatteryState, app: &AppHandle) -> Result<()
         }
     }
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "macos")]
     if let Ok(saved_uuid) = saved.id.parse::<uuid::Uuid>() {
         let central = get_central(state).await?;
         let retrieved = central
@@ -815,6 +828,7 @@ async fn publish_snapshot(state: &BatteryState, app: &AppHandle) {
     }
     *state.inner.latest.lock().await = Some(snapshot.clone());
     events::emit(app, events::BATTERY_SNAPSHOT, snapshot);
+    state.publish_reading(app).await;
 }
 
 fn spawn_polling_task(
