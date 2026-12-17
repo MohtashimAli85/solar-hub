@@ -392,7 +392,7 @@ export function LoadRowView({ item, menu, children, below }: { item: LoadItem; m
         <div className="col-span-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 @lg:contents">
           <div className="min-w-0 flex-1 basis-40 space-y-1 @lg:col-span-5 @lg:row-start-2 @3xl:col-span-1 @3xl:col-start-3 @3xl:row-start-1 @3xl:min-h-8">
             <p className="break-words text-sm">{item.line}</p>
-            {item.status ? <p className="break-words text-xs text-muted-foreground">{item.status}</p> : null}
+            {item.status ? <p className="whitespace-pre-line break-words text-xs text-muted-foreground">{item.status}</p> : null}
           </div>
           {item.primary && Action ? (
             <Button
@@ -704,22 +704,25 @@ export function SolarLoadsCard({
 
   const geyser = loads.geyser;
   const canSwitch = Boolean(config?.geyser_esp32_host);
+  const pressing = geyser.check?.state === "checking" ? geyser.check : null;
+  const pressBadge: BadgeSpec | null = pressing
+    ? { label: pressing.action === "Off" ? "Stopping…" : pressing.action.startsWith("On at") ? "Starting…" : "Checking…", variant: "info" }
+    : null;
+  const heatText = `${geyser.delivered_kwh.toFixed(1)} kWh so far · heats until the thermostat cuts off${loads.geyser_first ? " · before the hotplate today" : ""}`;
   const geyserItem: LoadItem = {
     kind: "geyser",
     icon: Flame,
     name: geyser.auto ? "Geyser · ESP32" : "Geyser",
-    badge: geyser.phase === "ask" ? { label: "Asking", variant: "info" } : LOAD_PHASES[geyser.phase],
-    line: geyser.note ?? "–",
-    status: switchError ?? (geyser.check ? checkText(geyser.check) : undefined),
-    meter:
-      geyser.phase === "off"
-        ? undefined
-        : {
-            name: "Geyser heating today",
-            value: geyser.delivered_kwh,
-            max: geyser.need_kwh,
-            label: `${geyser.delivered_kwh.toFixed(1)} / ${geyser.need_kwh.toFixed(1)} kWh${loads.geyser_first ? " · before the hotplate today" : ""}`,
-          },
+    badge: pressBadge ?? (geyser.phase === "ask" ? { label: "Asking", variant: "info" } : LOAD_PHASES[geyser.phase]),
+    line: pressing
+      ? pressBadge?.label === "Checking…"
+        ? `Checking what the press did… Pressed at ${clock(pressing.sent_at)} · waiting for the inverter reading.`
+        : `Switching ${pressing.action === "Off" ? "off" : "on"}: pressed at ${clock(pressing.sent_at)}, waiting for the inverter reading.`
+      : (geyser.note ?? "–"),
+    status:
+      [switchError ?? (geyser.check && !pressing ? checkText(geyser.check) : undefined), geyser.phase === "off" || pressing ? undefined : heatText]
+        .filter(Boolean)
+        .join("\n") || undefined,
     lights:
       config && (geyser.elements || canSwitch)
         ? {
@@ -735,7 +738,7 @@ export function SolarLoadsCard({
         : undefined,
     extras: [
       ...((geyser.asking_since || geyser.rainy_plan) && !quiet ? [{ value: "x:not-today", label: "Not today", run: () => onGeyserCloudy(false) }] : []),
-      ...(canSwitch
+      ...(canSwitch && !pressing
         ? [
             ...geyserLevels.map((watts) => ({ value: `x:on-${watts}`, label: `Switch on at ${watts} W`, run: () => onSwitchGeyser(watts) })),
             { value: "x:off", label: "Switch off", run: () => onSwitchGeyser(null) },

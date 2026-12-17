@@ -224,7 +224,7 @@ export function GeyserSettings({ config, saving, onSave, actions }: SettingsProp
         <NumberField
           id="geyser-kwh"
           label="Energy to heat it (kWh)"
-          help="Roughly what a day's heating takes. The card shows what it really used when the thermostat cut out."
+          help="A planning estimate only: heating never stops when it is reached. The card shows what it really used when the thermostat cut out."
           value={form.geyser_daily_kwh}
           error={errors.geyser_daily_kwh}
           onChange={(value) => set("geyser_daily_kwh", value)}

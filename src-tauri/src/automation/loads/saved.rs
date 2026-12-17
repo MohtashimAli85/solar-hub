@@ -197,6 +197,18 @@ impl LoadsMemory {
             };
         }
         self.restore_geyser(saved.geyser, now);
+        let off_confirmed_later = self
+            .geyser
+            .check
+            .as_ref()
+            .filter(|check| check.state == CheckState::Confirmed && check.action == "Off")
+            .and_then(|check| check.checked_at)
+            .is_some_and(|checked| self.elements.at.is_none_or(|changed| checked > changed));
+        if off_confirmed_later && self.elements.selected.is_some_and(|(low, high)| low || high) {
+            self.elements.selected = Some((false, false));
+            self.elements.unsure = true;
+            self.elements.why = "remembered as on from before the app restarted, but its last confirmed check says off".into();
+        }
         self.holds = saved.holds.into_iter().filter(|hold| hold.since <= now).collect();
         self.ev.soc = saved.ev.soc;
         self.ev.last_reading_at = saved.ev.last_reading_at;
