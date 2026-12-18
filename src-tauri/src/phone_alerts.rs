@@ -296,7 +296,19 @@ impl Check {
 
 static WATCHER: Mutex<Option<Watcher>> = Mutex::new(None);
 
+/// Tuya alerts waiting to be posted; the phone drains these every few seconds.
+pub fn tuya_alerts(app: &AppHandle) -> Vec<Alert> {
+    let Some(tuya) = app.try_state::<crate::tuya::TuyaState>() else { return Vec::new() };
+    tuya.take_alerts().into_iter().map(|(title, body)| Alert { tag: format!("tuya:{title}"), title, body }).collect()
+}
+
 pub async fn check(app: &AppHandle) -> Check {
+    let mut check = check_inverters(app).await;
+    check.alerts.extend(tuya_alerts(app));
+    check
+}
+
+async fn check_inverters(app: &AppHandle) -> Check {
     let Some(watchpower) = app.try_state::<WatchPowerClient>() else {
         return Check::quiet("Starting");
     };

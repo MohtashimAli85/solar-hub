@@ -43,14 +43,18 @@ tracing-subscriber = { version = "0.3", features = ["fmt"] }
 tracing-appender = "0.2"
 axum = "0.8"
 local-ip-address = "0.6"
+aes-gcm = "0.10"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["default-tls", "macos-system-configuration"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+pulsar = { version = "6.9.1", default-features = false, features = ["tokio-runtime"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 jni = "0.22"
+# rustls with bundled roots, since Android has no OpenSSL.
+pulsar = { version = "6.9.1", default-features = false, features = ["tokio-rustls-runtime-ring"] }
 
 [profile.release]
 codegen-units = 16

@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod push;
 pub mod runner;
 pub mod schedule;
 
@@ -53,6 +54,25 @@ pub struct TuyaDevice {
     pub cut_on_outage: bool,
     #[serde(default)]
     pub scales: HashMap<String, i32>,
+    /// A water-level sensor that stops this device when the tank is full.
+    #[serde(default)]
+    pub tank_sensor: Option<String>,
+}
+
+impl TuyaDevice {
+    /// A water sensor has no switch.
+    pub fn is_sensor(&self) -> bool {
+        self.switch_code.is_empty()
+    }
+}
+
+/// What a tank's water sensor says.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Tank {
+    Dry,
+    Full,
+    /// Offline or no reading, with the reason.
+    Unknown(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -104,6 +124,9 @@ pub struct DeviceState {
     pub voltage_v: Option<f64>,
     pub current_a: Option<f64>,
     pub energy_kwh: Option<f64>,
+    /// Water sensors: true when the pins are wet.
+    pub wet: Option<bool>,
+    pub battery_pct: Option<f64>,
     /// Unix seconds when a timed run ends.
     pub off_at: Option<i64>,
     pub error: Option<String>,
@@ -146,6 +169,12 @@ pub struct TuyaState {
     /// Why each schedule is waiting or failing, by schedule id.
     pub notes: Arc<Mutex<HashMap<String, String>>>,
     http: reqwest::Client,
+    /// Fired by the push listener when a guarded device reports something.
+    pub wake: Arc<tokio::sync::Notify>,
+    /// True while the push connection is up, so polling can relax.
+    pub push_up: Arc<std::sync::atomic::AtomicBool>,
+    /// Alerts the phone's watch service posts, because the phone build has no notification plugin.
+    outbox: Arc<std::sync::Mutex<Vec<(String, String)>>>,
 }
 
 /// Tuya signs the query parameters in alphabetical order.
@@ -179,12 +208,27 @@ impl TuyaState {
             log: Arc::new(Mutex::new(Vec::new())),
             notes: Arc::new(Mutex::new(HashMap::new())),
             http: reqwest::Client::builder().timeout(TIMEOUT).build().unwrap_or_default(),
+            wake: Arc::new(tokio::sync::Notify::new()),
+            push_up: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            outbox: Arc::new(std::sync::Mutex::new(Vec::new())),
         }
     }
 
     pub async fn set_secret(&self, secret: String) {
         *self.secret.lock().await = secret;
         *self.token.lock().await = None;
+    }
+
+    pub fn queue_alert(&self, title: &str, body: &str) {
+        let mut outbox = self.outbox.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        outbox.push((title.to_string(), body.to_string()));
+        if outbox.len() > 20 {
+            outbox.remove(0);
+        }
+    }
+
+    pub fn take_alerts(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut *self.outbox.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
     }
 
     pub async fn has_secret(&self) -> bool {
@@ -302,15 +346,26 @@ impl TuyaState {
 
     pub async fn raw_status(&self, id: &str) -> Result<Vec<(String, Value)>, String> {
         let result = self.call("GET", &format!("/v1.0/devices/{id}/status"), None).await?;
-        Ok(result
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| Some((item.get("code")?.as_str()?.to_string(), item.get("value")?.clone())))
-                    .collect()
-            })
-            .unwrap_or_default())
+        Ok(parse_status(&result))
+    }
+
+    /// Unlike `raw_status`, this says whether Tuya currently sees the device online.
+    pub async fn device_info(&self, id: &str) -> Result<(bool, Vec<(String, Value)>), String> {
+        let result = self.call("GET", &format!("/v1.0/devices/{id}"), None).await?;
+        let online = result.get("online").and_then(Value::as_bool).unwrap_or(true);
+        Ok((online, result.get("status").map(parse_status).unwrap_or_default()))
+    }
+
+    pub async fn tank_level(&self, sensor_id: &str) -> Tank {
+        match self.device_info(sensor_id).await {
+            Ok((true, status)) => match water_wet(&status) {
+                Some(true) => Tank::Full,
+                Some(false) => Tank::Dry,
+                None => Tank::Unknown("the water sensor sent no reading".into()),
+            },
+            Ok((false, _)) => Tank::Unknown("the water sensor is offline".into()),
+            Err(error) => Tank::Unknown(format!("the water sensor could not be read ({error})")),
+        }
     }
 
     pub async fn scales(&self, id: &str) -> HashMap<String, i32> {
@@ -449,9 +504,22 @@ impl TuyaState {
             voltage_v: None,
             current_a: None,
             energy_kwh: None,
+            wet: None,
+            battery_pct: None,
             off_at: self.config.lock().await.pending_off.get(&device.id).copied(),
             error: None,
         };
+        if device.is_sensor() {
+            match self.device_info(&device.id).await {
+                Ok((online, status)) => {
+                    state.online = online;
+                    state.wet = water_wet(&status);
+                    state.battery_pct = scaled(&status, device, "battery_percentage", 0);
+                }
+                Err(error) => state.error = Some(error),
+            }
+            return state;
+        }
         match self.raw_status(&device.id).await {
             Ok(status) => {
                 state.online = true;
@@ -564,6 +632,31 @@ fn decode_phase(encoded: &str) -> Option<(f64, f64, f64)> {
 
 /// The code that switches the device: `switch_1` on breakers and plugs,
 /// `switch` on some, in that order.
+fn parse_status(value: &Value) -> Vec<(String, Value)> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| Some((item.get("code")?.as_str()?.to_string(), item.get("value")?.clone())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// True when a water sensor reports water ("alarm"), false when dry ("normal").
+pub fn water_wet(status: &[(String, Value)]) -> Option<bool> {
+    status.iter().find(|(code, _)| matches!(code.as_str(), "watersensor_state" | "water_sensor_state" | "water_state")).and_then(|(_, value)| match value {
+        Value::Bool(wet) => Some(*wet),
+        Value::String(text) => match text.to_ascii_lowercase().as_str() {
+            "alarm" | "wet" | "1" | "true" => Some(true),
+            "normal" | "dry" | "0" | "false" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
 pub fn pick_switch_code(status: &[(String, Value)]) -> Option<String> {
     ["switch_1", "switch"]
         .into_iter()
@@ -589,6 +682,7 @@ mod tests {
             watts: None,
             cut_below_soc: None,
             cut_on_outage: false,
+            tank_sensor: None,
             scales: HashMap::new(),
         }
     }
@@ -600,6 +694,15 @@ mod tests {
             string_to_sign("GET", "", "/v1.0/token?grant_type=1"),
             "GET\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n\n/v1.0/token?grant_type=1"
         );
+    }
+
+    #[test]
+    fn water_sensor_alarm_means_wet() {
+        let status = |value: &str| vec![("watersensor_state".to_string(), json!(value))];
+        assert_eq!(water_wet(&status("alarm")), Some(true));
+        assert_eq!(water_wet(&status("normal")), Some(false));
+        assert_eq!(water_wet(&status("???")), None);
+        assert_eq!(water_wet(&[("switch_1".to_string(), json!(true))]), None);
     }
 
     #[test]
@@ -631,6 +734,8 @@ mod tests {
             voltage_v: None,
             current_a: None,
             energy_kwh: None,
+            wet: None,
+            battery_pct: None,
             off_at: None,
             error: None,
         };
@@ -658,6 +763,8 @@ mod tests {
             voltage_v: None,
             current_a: None,
             energy_kwh: None,
+            wet: None,
+            battery_pct: None,
             off_at: None,
             error: None,
         };

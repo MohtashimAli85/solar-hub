@@ -338,8 +338,9 @@ export const findTuyaDevices = () => invoke<TuyaCloudDevice[]>("find_tuya_device
 export const addTuyaDevice = (id: string, name: string, watts: number | null) =>
   invoke<TuyaView>("add_tuya_device", { id, name, watts });
 
-export const updateTuyaDevice = (id: string, name: string, watts: number | null, cutBelowSoc: number | null, cutOnOutage: boolean) =>
-  invoke<TuyaView>("update_tuya_device", { id, name, watts, cutBelowSoc, cutOnOutage });
+export const updateTuyaDevice = (id: string, name: string, watts: number | null, cutBelowSoc: number | null, cutOnOutage: boolean,
+  tankSensor: string | null,
+) => invoke<TuyaView>("update_tuya_device", { id, name, watts, cutBelowSoc, cutOnOutage, tankSensor });
 
 export const removeTuyaDevice = (id: string) => invoke<TuyaView>("remove_tuya_device", { id });
 

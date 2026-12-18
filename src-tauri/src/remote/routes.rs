@@ -356,7 +356,7 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "find_tuya_devices" => to_json(tuya::find_tuya_devices(app.state()).await),
         "add_tuya_device" => to_json(tuya::add_tuya_device(app.clone(), app.state(), arg(args, "id")?, arg(args, "name")?, arg(args, "watts")?).await),
         "update_tuya_device" => to_json(
-            tuya::update_tuya_device(app.clone(), app.state(), arg(args, "id")?, arg(args, "name")?, arg(args, "watts")?, arg(args, "cutBelowSoc")?, arg(args, "cutOnOutage")?)
+            tuya::update_tuya_device(app.clone(), app.state(), arg(args, "id")?, arg(args, "name")?, arg(args, "watts")?, arg(args, "cutBelowSoc")?, arg(args, "cutOnOutage")?, arg(args, "tankSensor")?)
                 .await,
         ),
         "remove_tuya_device" => to_json(tuya::remove_tuya_device(app.clone(), app.state(), arg(args, "id")?).await),

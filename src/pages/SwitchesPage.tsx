@@ -1,7 +1,7 @@
 import { SectionTitle } from "@/components/automation/shared";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AddTuyaDevice, TuyaAccountCard } from "@/components/tuya/TuyaAccount";
-import { TuyaDeviceCard } from "@/components/tuya/TuyaDeviceCard";
+import { TuyaDeviceCard, TuyaSensorCard } from "@/components/tuya/TuyaDeviceCard";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -37,9 +37,14 @@ export function SwitchesPage() {
         <Skeleton className="h-48 w-full" />
       ) : (
         <>
-          {view.devices.map((device) => (
-            <TuyaDeviceCard key={device.id} device={device} state={states.data?.find((state) => state.id === device.id)} hook={hook} />
-          ))}
+          {view.devices.map((device) => {
+            const state = states.data?.find((entry) => entry.id === device.id);
+            return device.switch_code === "" ? (
+              <TuyaSensorCard key={device.id} device={device} state={state} hook={hook} />
+            ) : (
+              <TuyaDeviceCard key={device.id} device={device} state={state} hook={hook} />
+            );
+          })}
 
           {configured ? (
             <section className="space-y-3">

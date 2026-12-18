@@ -20,6 +20,8 @@ import {
   setTuyaSwitch,
   updateTuyaDevice,
 } from "@/lib/tauri";
+import { useEffect } from "react";
+import { listen } from "@/lib/transport";
 import type { TuyaView } from "@/lib/types";
 
 export const TUYA_KEY = ["tuya"] as const;
@@ -40,6 +42,17 @@ export function useTuya() {
   const notes = useQuery({ queryKey: ["tuya", "notes"], queryFn: getTuyaNotes, enabled: hasDevices, refetchInterval: STATES_EVERY });
   const energy = useQuery({ queryKey: ["tuya", "energy"], queryFn: getTuyaEnergy, enabled: hasDevices, refetchInterval: 60_000 });
   const log = useQuery({ queryKey: ["tuya", "log"], queryFn: getTuyaLog, refetchInterval: STATES_EVERY });
+
+  // The push listener announces a device change; refresh at once instead of waiting for the poll.
+  useEffect(() => {
+    const unlisten = listen("tuya://changed", () => {
+      void queryClient.invalidateQueries({ queryKey: ["tuya", "states"] });
+      void queryClient.invalidateQueries({ queryKey: ["tuya", "log"] });
+    });
+    return () => {
+      void unlisten.then((fn) => fn());
+    };
+  }, [queryClient]);
 
   const settle = (next: TuyaView) => queryClient.setQueryData(TUYA_KEY, next);
   const refreshStates = () => {
@@ -68,8 +81,8 @@ export function useTuya() {
     },
   });
   const updateDevice = useMutation({
-    mutationFn: (input: { id: string; name: string; watts: number | null; cutBelowSoc: number | null; cutOnOutage: boolean }) =>
-      updateTuyaDevice(input.id, input.name, input.watts, input.cutBelowSoc, input.cutOnOutage),
+    mutationFn: (input: { id: string; name: string; watts: number | null; cutBelowSoc: number | null; cutOnOutage: boolean; tankSensor: string | null }) =>
+      updateTuyaDevice(input.id, input.name, input.watts, input.cutBelowSoc, input.cutOnOutage, input.tankSensor),
     onSuccess: settle,
   });
   const removeDevice = useMutation({ mutationFn: removeTuyaDevice, onSuccess: settle });

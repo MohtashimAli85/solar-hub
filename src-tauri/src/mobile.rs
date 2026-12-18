@@ -226,3 +226,22 @@ pub extern "system" fn Java_com_mohtashimali_solarhub_SolarWatchService_checkAle
     })
     .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }
+
+/// Called by `SolarWatchService` every few seconds. Returns the waiting
+/// switch alerts (tank full, motor off...) as a JSON array, so they don't wait
+/// for the slower inverter check.
+#[no_mangle]
+pub extern "system" fn Java_com_mohtashimali_solarhub_SolarWatchService_takeSwitchAlerts<'local>(
+    mut env: jni::EnvUnowned<'local>,
+    _service: jni::objects::JObject<'local>,
+) -> jni::objects::JString<'local> {
+    env.with_env(|env| -> jni::errors::Result<_> {
+        let app = APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let json = match app {
+            Some(app) => serde_json::to_string(&crate::phone_alerts::tuya_alerts(&app)).unwrap_or_default(),
+            None => String::new(),
+        };
+        env.new_string(json)
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}

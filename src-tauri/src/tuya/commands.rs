@@ -2,7 +2,7 @@ use serde::Serialize;
 use tauri::{AppHandle, State};
 
 use super::schedule::Schedule;
-use super::{CloudDevice, CloudScene, DeviceEnergy, DeviceState, LogEntry, TuyaConfig, TuyaDevice, TuyaState, REGIONS};
+use super::{Tank, CloudDevice, CloudScene, DeviceEnergy, DeviceState, LogEntry, TuyaConfig, TuyaDevice, TuyaState, REGIONS};
 use crate::storage::{save_tuya_config, save_tuya_secret};
 
 #[derive(Debug, Clone, Serialize)]
@@ -54,6 +54,13 @@ pub async fn switch(app: &AppHandle, state: &TuyaState, id: &str, on: bool, minu
         .find(|device| device.id == id)
         .cloned()
         .ok_or("That device is not in the list.")?;
+    if let Some(sensor) = device.tank_sensor.as_deref().filter(|_| on) {
+        match state.tank_level(sensor).await {
+            Tank::Dry => {}
+            Tank::Full => return Err("The tank is full (the water sensor is wet), so it was not switched on.".into()),
+            Tank::Unknown(why) => return Err(format!("Not switched on: {why}. Unlink the tank sensor in Settings to run it without one.")),
+        }
+    }
     state.set_switch(&device, on).await?;
     let off_at = (on && minutes.is_some_and(|m| m > 0)).then(|| chrono::Utc::now().timestamp() + i64::from(minutes.unwrap_or(0)) * 60);
     change(app, state, |config| match off_at {
@@ -124,12 +131,16 @@ pub async fn add_tuya_device(
     watts: Option<f64>,
 ) -> Result<TuyaView, String> {
     let status = state.raw_status(&id).await?;
-    let switch_code = super::pick_switch_code(&status).ok_or("That device has no on/off switch.")?;
+    let switch_code = match super::pick_switch_code(&status) {
+        Some(code) => code,
+        None if super::water_wet(&status).is_some() => String::new(),
+        None => return Err("That device has no on/off switch and isn't a water sensor.".into()),
+    };
     let scales = state.scales(&id).await;
     let name = if name.trim().is_empty() { id.clone() } else { name.trim().to_string() };
     change(&app, &state, |config| {
         config.devices.retain(|device| device.id != id);
-        config.devices.push(TuyaDevice { id, name, switch_code, watts: watts.filter(|w| *w > 0.0), cut_below_soc: None, cut_on_outage: false, scales });
+        config.devices.push(TuyaDevice { id, name, switch_code, watts: watts.filter(|w| *w > 0.0), cut_below_soc: None, cut_on_outage: false, scales, tank_sensor: None });
     })
     .await?;
     Ok(view(&state).await)
@@ -144,8 +155,10 @@ pub async fn update_tuya_device(
     watts: Option<f64>,
     cut_below_soc: Option<f64>,
     cut_on_outage: bool,
+    tank_sensor: Option<String>,
 ) -> Result<TuyaView, String> {
     change(&app, &state, |config| {
+        let sensor = tank_sensor.filter(|sensor| *sensor != id && config.devices.iter().any(|device| device.id == *sensor && device.is_sensor()));
         if let Some(device) = config.devices.iter_mut().find(|device| device.id == id) {
             if !name.trim().is_empty() {
                 device.name = name.trim().to_string();
@@ -153,6 +166,7 @@ pub async fn update_tuya_device(
             device.watts = watts.filter(|w| *w > 0.0);
             device.cut_below_soc = cut_below_soc.filter(|soc| *soc > 0.0 && *soc <= 100.0);
             device.cut_on_outage = cut_on_outage;
+            device.tank_sensor = if device.is_sensor() { None } else { sensor };
         }
     })
     .await?;
@@ -163,6 +177,9 @@ pub async fn update_tuya_device(
 pub async fn remove_tuya_device(app: AppHandle, state: State<'_, TuyaState>, id: String) -> Result<TuyaView, String> {
     change(&app, &state, |config| {
         config.devices.retain(|device| device.id != id);
+        for device in config.devices.iter_mut().filter(|device| device.tank_sensor.as_deref() == Some(id.as_str())) {
+            device.tank_sensor = None;
+        }
         config.schedules.retain(|schedule| schedule.device_id != id);
         config.pending_off.remove(&id);
     })

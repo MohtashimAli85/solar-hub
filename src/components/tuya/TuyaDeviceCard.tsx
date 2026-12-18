@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Input, Label } from "@/components/ui/input";
+import { Input, Label, Select } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import type { useTuya } from "@/hooks/useTuya";
 import { cn } from "@/lib/utils";
@@ -55,14 +55,48 @@ function EnergyBars({ days }: { days: [string, number][] }) {
   );
 }
 
+export function TuyaSensorCard({ device, state, hook }: { device: TuyaDevice; state?: TuyaDeviceState; hook: Hook }) {
+  const { removeDevice } = hook;
+  const offline = state ? !state.online : false;
+  return (
+    <Card>
+      <CardContent className="flex flex-wrap items-center gap-3 pt-4 sm:pt-5">
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-base font-semibold">{device.name}</p>
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            {!state ? (
+              <Badge variant="secondary">Checking…</Badge>
+            ) : offline ? (
+              <Badge variant="destructive">
+                <WifiOff className="size-3" /> Offline
+              </Badge>
+            ) : (
+              <Badge variant={state.wet ? "info" : "success"}>{state.wet === null ? "No reading" : state.wet ? "Wet (tank full)" : "Dry"}</Badge>
+            )}
+            {state?.battery_pct != null ? <span className="text-xs text-muted-foreground">Battery {state.battery_pct.toFixed(0)}%</span> : null}
+          </div>
+          {state?.error ? <p className="mt-1 text-xs text-destructive">{state.error}</p> : null}
+        </div>
+        <Button size="sm" variant="destructive" onClick={() => removeDevice.mutate(device.id)} disabled={removeDevice.isPending}>
+          <Trash2 /> Remove
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
 export function TuyaDeviceCard({ device, state, hook }: { device: TuyaDevice; state?: TuyaDeviceState; hook: Hook }) {
-  const { toggle, cancelCountdown, updateDevice, removeDevice, saveSchedule, removeSchedule, tuya, notes, energy } = hook;
+  const { toggle, cancelCountdown, updateDevice, removeDevice, saveSchedule, removeSchedule, tuya, notes, energy, states } = hook;
   const usage = energy.data?.find((entry) => entry.id === device.id);
   const price = tuya.data?.price_per_kwh ?? null;
   const [name, setName] = useState(device.name);
   const [watts, setWatts] = useState(device.watts?.toString() ?? "");
   const [cut, setCut] = useState(device.cut_below_soc?.toString() ?? "");
   const [outage, setOutage] = useState(device.cut_on_outage);
+  const [tank, setTank] = useState(device.tank_sensor ?? "");
+  const sensors = tuya.data?.devices.filter((other) => other.switch_code === "") ?? [];
+  const tankState = device.tank_sensor ? states.data?.find((entry) => entry.id === device.tank_sensor) : undefined;
+  const tankName = sensors.find((sensor) => sensor.id === device.tank_sensor)?.name ?? "water sensor";
   const [open, setOpen] = useState(false);
   const [, tick] = useState(0);
   useEffect(() => {
@@ -106,6 +140,15 @@ export function TuyaDeviceCard({ device, state, hook }: { device: TuyaDevice; st
             aria-label={`Switch ${device.name}`}
           />
         </div>
+
+        {device.tank_sensor ? (
+          <p className="text-sm text-muted-foreground">
+            Stops when {tankName} is wet, or if it is offline for a minute. Tank:{" "}
+            <span className="font-medium text-foreground">
+              {!tankState ? "checking…" : !tankState.online ? "sensor offline" : tankState.wet ? "full" : tankState.wet === false ? "not full" : "no reading"}
+            </span>
+          </p>
+        ) : null}
 
         {state?.online && (state.power_w !== null || state.energy_kwh !== null) ? (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -194,6 +237,19 @@ export function TuyaDeviceCard({ device, state, hook }: { device: TuyaDevice; st
                 <Label htmlFor={`cut-${device.id}`}>Switch off below battery (%)</Label>
                 <Input id={`cut-${device.id}`} className="w-28" inputMode="numeric" placeholder="never" value={cut} onChange={(event) => setCut(event.target.value)} />
               </div>
+              {sensors.length > 0 ? (
+                <div className="space-y-1.5">
+                  <Label htmlFor={`tank-${device.id}`}>Tank full sensor</Label>
+                  <Select id={`tank-${device.id}`} className="w-48" value={tank} onChange={(event) => setTank(event.target.value)}>
+                    <option value="">None</option>
+                    {sensors.map((sensor) => (
+                      <option key={sensor.id} value={sensor.id}>
+                        {sensor.name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              ) : null}
               <label className="flex items-center gap-2 pb-2 text-sm">
                 <Switch checked={outage} onCheckedChange={setOutage} aria-label="Switch off when the grid goes off" /> Off when grid fails
               </label>
@@ -201,7 +257,7 @@ export function TuyaDeviceCard({ device, state, hook }: { device: TuyaDevice; st
                 size="sm"
                 disabled={updateDevice.isPending}
                 onClick={() =>
-                  updateDevice.mutate({ id: device.id, name, watts: Number(watts) || null, cutBelowSoc: Number(cut) || null, cutOnOutage: outage })
+                  updateDevice.mutate({ id: device.id, name, watts: Number(watts) || null, cutBelowSoc: Number(cut) || null, cutOnOutage: outage, tankSensor: tank || null })
                 }
               >
                 Save

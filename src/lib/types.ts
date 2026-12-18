@@ -1013,6 +1013,8 @@ export interface TuyaDevice {
   watts: number | null;
   cut_below_soc: number | null;
   cut_on_outage: boolean;
+  /** Id of a water sensor that stops this device when the tank is full. */
+  tank_sensor: string | null;
 }
 
 export interface TuyaSmartRule {
@@ -1053,6 +1055,9 @@ export interface TuyaDeviceState {
   voltage_v: number | null;
   current_a: number | null;
   energy_kwh: number | null;
+  /** Water sensors: true when the pins are wet. */
+  wet: boolean | null;
+  battery_pct: number | null;
   /** Unix seconds when a timed run ends. */
   off_at: number | null;
   error: string | null;

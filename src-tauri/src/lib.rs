@@ -119,6 +119,7 @@ pub fn run() {
             let tuya_secret = storage::get_tuya_secret().ok().flatten().unwrap_or_default();
             let tuya = tuya::TuyaState::new(storage::load_tuya_config(&handle), tuya_secret);
             app.manage(tuya.clone());
+            tuya::push::spawn(tuya.clone(), handle.clone());
             tuya::runner::spawn(tuya, automation.clone(), None, handle.clone());
             app.manage(automation);
             app.manage(energy.clone());
@@ -304,6 +305,7 @@ pub fn run() {
             let tuya_secret = storage::get_tuya_secret().ok().flatten().unwrap_or_default();
             let tuya = tuya::TuyaState::new(storage::load_tuya_config(&handle), tuya_secret);
             app.manage(tuya.clone());
+            tuya::push::spawn(tuya.clone(), handle.clone());
             tuya::runner::spawn(tuya, automation.clone(), Some(notifier.clone()), handle.clone());
             automation::runner::spawn(automation, client, battery, scooter, notifier, site_weather, handle.clone());
             Ok(())

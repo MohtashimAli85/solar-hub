@@ -15,6 +15,7 @@ import android.os.PowerManager
 import android.util.Log
 import android.webkit.JavascriptInterface
 import androidx.core.app.NotificationCompat
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -26,6 +27,7 @@ import org.json.JSONObject
 class SolarWatchService : Service() {
   @Volatile private var running = false
   private var worker: Thread? = null
+  private var switchWorker: Thread? = null
   private var wakeLock: PowerManager.WakeLock? = null
   private var multicastLock: WifiManager.MulticastLock? = null
 
@@ -59,6 +61,8 @@ class SolarWatchService : Service() {
     running = false
     worker?.interrupt()
     worker = null
+    switchWorker?.interrupt()
+    switchWorker = null
     wakeLock?.let { if (it.isHeld) it.release() }
     wakeLock = null
     multicastLock?.let { if (it.isHeld) it.release() }
@@ -85,6 +89,29 @@ class SolarWatchService : Service() {
     }
     running = true
     worker = Thread({ loop() }, "solar-watch").apply { start() }
+    if (switchWorker?.isAlive != true) {
+      switchWorker = Thread({ switchLoop() }, "solar-switch-alerts").apply { start() }
+    }
+  }
+
+  /** Posts switch alerts (tank full, motor off) within seconds instead of waiting for the inverter check. */
+  private fun switchLoop() {
+    while (running) {
+      try {
+        val json = takeSwitchAlerts()
+        if (json.isNotEmpty()) {
+          val alerts = JSONArray(json)
+          for (index in 0 until alerts.length()) alerts.optJSONObject(index)?.let { post(it) }
+        }
+      } catch (error: Throwable) {
+        Log.w(TAG, "switch alerts failed", error)
+      }
+      try {
+        Thread.sleep(SWITCH_EVERY_MS)
+      } catch (_: InterruptedException) {
+        return
+      }
+    }
   }
 
   private fun loop() {
@@ -116,21 +143,23 @@ class SolarWatchService : Service() {
     manager.notify(WATCHING_ID, watchingNotification(check.optString("status", "Watching")))
     SolarWidget.save(this, check.optJSONObject("widget"))
     val alerts = check.optJSONArray("alerts") ?: return true
-    for (index in 0 until alerts.length()) {
-      val alert = alerts.optJSONObject(index) ?: continue
-      val notification = NotificationCompat.Builder(this, ALERTS_CHANNEL)
-        .setSmallIcon(R.drawable.ic_stat_solar)
-        .setContentTitle(alert.optString("title"))
-        .setContentText(alert.optString("body"))
-        .setStyle(NotificationCompat.BigTextStyle().bigText(alert.optString("body")))
-        .setPriority(NotificationCompat.PRIORITY_HIGH)
-        .setCategory(NotificationCompat.CATEGORY_STATUS)
-        .setContentIntent(openApp(this))
-        .setAutoCancel(true)
-        .build()
-      manager.notify(alert.optString("tag"), ALERT_ID, notification)
-    }
+    for (index in 0 until alerts.length()) alerts.optJSONObject(index)?.let { post(it) }
     return true
+  }
+
+  private fun post(alert: JSONObject) {
+    val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    val notification = NotificationCompat.Builder(this, ALERTS_CHANNEL)
+      .setSmallIcon(R.drawable.ic_stat_solar)
+      .setContentTitle(alert.optString("title"))
+      .setContentText(alert.optString("body"))
+      .setStyle(NotificationCompat.BigTextStyle().bigText(alert.optString("body")))
+      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setCategory(NotificationCompat.CATEGORY_STATUS)
+      .setContentIntent(openApp(this))
+      .setAutoCancel(true)
+      .build()
+    manager.notify(alert.optString("tag"), ALERT_ID, notification)
   }
 
   private fun watchingNotification(status: String): Notification =
@@ -147,6 +176,7 @@ class SolarWatchService : Service() {
       .build()
 
   private external fun checkAlerts(): String
+  private external fun takeSwitchAlerts(): String
 
   companion object {
     private const val TAG = "SolarWatch"
@@ -156,6 +186,7 @@ class SolarWatchService : Service() {
     private const val ALERT_ID = 2
     private const val CHECK_EVERY_MS = 2 * 60 * 1000L
     private const val LIVE_EVERY_MS = 5 * 1000L
+    private const val SWITCH_EVERY_MS = 3 * 1000L
     private const val RETRY_MS = 15 * 1000L
     private const val PREFS = "solar_watch"
     private const val ENABLED = "enabled"

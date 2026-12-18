@@ -40,6 +40,10 @@ jobs:
         with:
           targets: aarch64-linux-android
 
+      - uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
