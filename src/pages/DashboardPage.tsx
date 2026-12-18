@@ -10,7 +10,6 @@ import { useAutomation } from "@/hooks/useAutomation";
 import { useBattery } from "@/hooks/useBattery";
 import { useInverterSettings } from "@/hooks/useInverterSettings";
 import { useInverterSnapshot } from "@/hooks/useInverterSnapshot";
-import { useLink } from "@/hooks/useLink";
 import type { AutomationConfig } from "@/lib/types";
 
 function geyserLevels(config: AutomationConfig | undefined): number[] {
@@ -25,8 +24,7 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
   const battery = useBattery();
   const inverter = useInverterSnapshot();
   const settingsHook = useInverterSettings();
-  const onItsOwn = useLink().mode === "local";
-  const automation = useAutomation({ withInsights: true, decisionLimit: DASHBOARD_DECISIONS, enabled: !onItsOwn });
+  const automation = useAutomation({ withInsights: true, decisionLimit: DASHBOARD_DECISIONS });
 
   const settings = settingsHook.settings ?? inverter.snapshot?.settings ?? null;
   const gridCharger = settings?.charger_source_priority_value === 1;
@@ -62,7 +60,7 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
       />
 
       <div className="grid gap-4 lg:grid-cols-5">
-        <div className={onItsOwn ? "lg:col-span-5" : "lg:col-span-3"}>
+        <div className="lg:col-span-3">
           <OutputSourcePanel
             className="h-full"
             settings={settings}
@@ -86,15 +84,12 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
             }}
           />
         </div>
-        {onItsOwn ? null : (
-          <div className="lg:col-span-2">
-            <AutomationSummaryCard status={automation.status} gridCharger={gridCharger ? { appDecides, limit: gridLimit } : null} failed={automation.statusFailed} onOpen={onOpenAutomation} />
-          </div>
-        )}
+        <div className="lg:col-span-2">
+          <AutomationSummaryCard status={automation.status} gridCharger={gridCharger ? { appDecides, limit: gridLimit } : null} failed={automation.statusFailed} onOpen={onOpenAutomation} />
+        </div>
       </div>
 
-      {onItsOwn ? null : (
-        <div className="grid gap-4 xl:grid-cols-2">
+      <div className="grid gap-4 xl:grid-cols-2">
           <SunCurveCard
             forecast={automation.insights?.weather?.today_pv}
             measured={automation.insights?.weather?.today_measured}
@@ -137,17 +132,14 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
             namePending={automation.loadName.isPending}
             nameError={automation.loadName.error ? String(automation.loadName.error) : null}
           />
-        </div>
-      )}
+      </div>
 
-      {onItsOwn ? null : (
-        <DecisionTimeline
+      <DecisionTimeline
           decisions={automation.decisions}
           canShowMore={(automation.decisions?.length ?? 0) >= DASHBOARD_DECISIONS}
           onShowMore={onOpenAutomation}
           moreLabel="All decisions"
         />
-      )}
 
       <UnitsCard />
 

@@ -563,11 +563,15 @@ impl AgentRunner for NodeAgent {
 pub const NODE_MISSING: &str = "The AI needs Node.js, which wasn't found. Install it from nodejs.org.";
 const NO_PROVIDER: &str = "Add an AI provider in Settings";
 
-pub fn unavailable_reason(node_path: &str) -> Option<String> {
-    super::node::find_node(node_path).is_none().then(|| NODE_MISSING.to_string())
+pub fn unavailable_reason(app: &tauri::AppHandle) -> Option<String> {
+    if crate::ai::has_provider(app) {
+        None
+    } else {
+        Some(NO_PROVIDER.to_string())
+    }
 }
 
-fn provider_env(app: &tauri::AppHandle) -> Result<Vec<(&'static str, String)>, AgentError> {
+pub(crate) fn provider_env(app: &tauri::AppHandle) -> Result<Vec<(&'static str, String)>, AgentError> {
     let json = crate::ai::provider_env(app).map_err(AgentError::ScriptFailed)?;
     json.map(|json| vec![("SOLAR_HUB_AI_PROVIDERS", json)])
         .ok_or_else(|| AgentError::ScriptFailed(NO_PROVIDER.into()))

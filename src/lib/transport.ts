@@ -337,8 +337,13 @@ function openEvents() {
   };
 }
 
+async function setAutomationMirroring(mirroring: boolean) {
+  await tauriInvoke("set_automation_mirroring", { mirroring }).catch(() => undefined);
+}
+
 async function switchToMac() {
   clearTimeout(probeTimer);
+  await setAutomationMirroring(true);
   detachLocal();
   await tauriInvoke("set_direct_mode", { on: false }).catch(() => undefined);
   setLink({ mode: "mac", offlineSince: null });
@@ -352,6 +357,7 @@ async function switchToDirect() {
   setLink({ mode: "direct", offlineSince: link.offlineSince ?? new Date().toISOString() });
   handlers.forEach((_, name) => attachLocal(name));
   await tauriInvoke("set_direct_mode", { on: true }).catch(() => undefined);
+  await setAutomationMirroring(false);
   scheduleProbe();
 }
 
@@ -380,6 +386,7 @@ async function probeMac() {
 
 export async function startAndroidLink(): Promise<void> {
   if (!isAndroidApp || !hasPhoneToken()) return;
+  await setAutomationMirroring(true);
   if (link.mode === "direct") {
     link = { ...link, mode: "starting" };
   }
@@ -400,6 +407,21 @@ export async function startLocalMode(): Promise<void> {
   localStarted = true;
   await tauriInvoke("start_local_services").catch(() => undefined);
   await tauriInvoke("set_direct_mode", { on: true }).catch(() => undefined);
+  await setAutomationMirroring(false);
+}
+
+export async function usePhoneLocally(): Promise<void> {
+  clearTimeout(probeTimer);
+  probeCount = 0;
+  closeEvents();
+  detachLocal();
+  write(TOKEN_KEY, null);
+  await tauriInvoke("set_direct_mode", { on: true }).catch(() => undefined);
+  await setAutomationMirroring(false);
+  localStarted = false;
+  setLink({ mode: "local", offlineSince: null });
+  handlers.forEach((_, name) => attachLocal(name));
+  await startLocalMode();
 }
 
 export async function listen<T>(event: string, handler: (event: { payload: T }) => void): Promise<UnlistenFn> {

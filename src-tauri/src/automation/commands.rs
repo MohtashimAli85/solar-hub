@@ -381,3 +381,10 @@ pub async fn send_test_notification(notifier: State<'_, Notifier>) -> Result<(),
     );
     Ok(())
 }
+
+#[tauri::command]
+pub async fn set_automation_mirroring(state: State<'_, AutomationState>, mirroring: bool) -> Result<(), String> {
+    state.mirroring_mac.store(mirroring, std::sync::atomic::Ordering::SeqCst);
+    state.wake.notify_one();
+    Ok(())
+}

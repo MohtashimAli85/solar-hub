@@ -20,6 +20,7 @@ class MainActivity : TauriActivity() {
     SolarWatchService.start(this)
   }
 
+
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     webView.addJavascriptInterface(PhoneAlertsBridge(applicationContext), "SolarHubAlerts")

@@ -20,7 +20,7 @@ import { Button } from "@/components/ui/button";
 import { useComputerName } from "@/hooks/useComputerName";
 import { useLink } from "@/hooks/useLink";
 import { useSources } from "@/hooks/useSources";
-import { isAndroidApp, isDesktop } from "@/lib/transport";
+import { isAndroidApp, isDesktop, usePhoneLocally } from "@/lib/transport";
 
 export function SettingsPage() {
   const [showSolar, setShowSolar] = useState(false);
@@ -64,7 +64,13 @@ export function SettingsPage() {
     );
 
   if (pairing) {
-    return <PairScreen onPaired={() => setPairing(false)} onCancel={() => setPairing(false)} />;
+    return (
+      <PairScreen
+        onPaired={() => setPairing(false)}
+        onCancel={() => setPairing(false)}
+        onUseLocally={() => { void usePhoneLocally().then(() => setPairing(false)); }}
+      />
+    );
   }
 
   const computerCard = (
@@ -146,59 +152,49 @@ export function SettingsPage() {
           </section>
         )}
 
-        {onItsOwn ? (
+        {watchpowerOnly ? null : (
           <section className="space-y-4">
-            <SectionTitle eyebrow="App" title="Your computer" />
-            {computerCard}
-            <TourCard />
-          </section>
-        ) : null}
-
-        {watchpowerOnly || onItsOwn ? null : (
-          <>
-            <section className="space-y-4">
-              <SectionTitle eyebrow="Automation" title={`What the automation of ${homeName} plans with`} />
-              <SettingsCard
-                anchor="settings.ai"
-                title="AI providers"
-                description={`The automation of ${homeName} asks an AI to check its plans. WatchPower inverters don't use it. Keys are kept in the computer's password store.`}
-              >
-                <div className="space-y-5">
-                  <AiAutomationBadge />
-                  <AiProvidersForm />
-                </div>
+            <SectionTitle eyebrow="Automation" title={`What the automation of ${homeName} plans with`} />
+            <SettingsCard
+              anchor="settings.ai"
+              title="AI providers"
+              description={`The automation of ${homeName} asks an AI to check its plans. WatchPower inverters don't use it. Keys are kept on this device.`}
+            >
+              <div className="space-y-5">
+                <AiAutomationBadge />
+                <AiProvidersForm />
+              </div>
+            </SettingsCard>
+            {isDesktop ? (
+              <SettingsCard anchor="settings.node" title="Node.js" description="The AI runs on Node.js.">
+                <NodePathForm />
               </SettingsCard>
-              {isDesktop ? (
-                <SettingsCard anchor="settings.node" title="Node.js" description="The AI runs on Node.js.">
-                  <NodePathForm />
-                </SettingsCard>
-              ) : null}
-            </section>
-
-            <section className="space-y-4">
-              <SectionTitle eyebrow="App" title="Reminders and phone" />
-              <GoToAnchor id="settings.reminders">
-                <RemindersCard />
-              </GoToAnchor>
-              <TourCard />
-              {isDesktop ? (
-                <GoToAnchor id="settings.phone-access">
-                  <PhoneAccessCard />
-                </GoToAnchor>
-              ) : null}
-              {isAndroidApp ? (
-                <GoToAnchor id="settings.computer">
-                  <PhoneLinkCard />
-                </GoToAnchor>
-              ) : null}
-            </section>
-          </>
+            ) : null}
+          </section>
         )}
-        {watchpowerOnly && isAndroidApp && !onItsOwn ? (
-          <GoToAnchor id="settings.computer">
-            <PhoneLinkCard />
-          </GoToAnchor>
-        ) : null}
+
+        <section className="space-y-4">
+          <SectionTitle eyebrow="App" title="Reminders and phone" />
+          {watchpowerOnly ? null : (
+            <GoToAnchor id="settings.reminders">
+              <RemindersCard />
+            </GoToAnchor>
+          )}
+          <TourCard />
+          {isDesktop ? (
+            <GoToAnchor id="settings.phone-access">
+              <PhoneAccessCard />
+            </GoToAnchor>
+          ) : null}
+          {isAndroidApp && !onItsOwn ? (
+            <GoToAnchor id="settings.computer">
+              <PhoneLinkCard />
+            </GoToAnchor>
+          ) : null}
+          {isAndroidApp && onItsOwn ? (
+            <GoToAnchor id="settings.computer">{computerCard}</GoToAnchor>
+          ) : null}
+        </section>
         {phoneAlertsAvailable ? (
           <section className="space-y-4">
             <SectionTitle eyebrow="Phone" title="Alerts on this phone" />

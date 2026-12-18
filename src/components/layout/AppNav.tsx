@@ -19,8 +19,8 @@ export const TABS: { id: Tab; label: string; icon: typeof Gauge }[] = [
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
-/** A phone on its own has no automation or household pages; it does run its own Switches. */
-export const LOCAL_TABS = TABS.filter(({ id }) => id !== "automation" && id !== "devices");
+/** A phone on its own runs the same things the desktop does. */
+export const LOCAL_TABS = TABS;
 
 /** A WatchPower inverter has no battery, automation or advanced pages here. */
 export const WATCHPOWER_TABS = TABS.filter(({ id }) => id === "dashboard" || id === "devices" || id === "switches" || id === "settings");

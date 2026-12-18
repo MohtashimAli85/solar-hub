@@ -29,7 +29,7 @@ import { SwipeIndicator } from "@/components/layout/SwipeIndicator";
 import { DecisionBanner, LinkBanner } from "@/components/remote/LinkBanner";
 import { NowToasts } from "@/components/dashboard/NowStrip";
 import { PairScreen } from "@/components/remote/PairScreen";
-import { isAndroidApp, isDesktop, listen, onLinkChange, onPairingNeeded, startAndroidLink, startLocalMode } from "@/lib/transport";
+import { isAndroidApp, isDesktop, listen, onLinkChange, onPairingNeeded, startAndroidLink, startLocalMode, usePhoneLocally } from "@/lib/transport";
 import { DashboardPage } from "@/pages/DashboardPage";
 import { SetupPrompt, SetupWizard } from "@/components/setup/SetupWizard";
 
@@ -171,6 +171,12 @@ function Shell({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }
         onPaired={() => {
           queryClient.clear();
           setPaired(true);
+        }}
+        onUseLocally={() => {
+          void usePhoneLocally().then(() => {
+            queryClient.clear();
+            setPaired(true);
+          });
         }}
       />
     );

@@ -11,10 +11,8 @@ import { useBattery } from "@/hooks/useBattery";
 import { useCanEdit } from "@/hooks/useCanEdit";
 import { useEnergyUnits } from "@/hooks/useEnergyUnits";
 import { useGoTo } from "@/hooks/useGoTo";
-import { useLink } from "@/hooks/useLink";
 import { useSetupChecklistHidden } from "@/hooks/useSetupChecklistHidden";
 import { useSources, useWatchpowerOutlook } from "@/hooks/useSources";
-import { isDesktop } from "@/lib/transport";
 
 interface Step {
   key: string;
@@ -68,8 +66,7 @@ function WatchpowerChecklist({ sn }: { sn: string }) {
 }
 
 function Checklist() {
-  const onItsOwn = useLink().mode === "local";
-  const automation = useAutomation({ enabled: !onItsOwn });
+  const automation = useAutomation();
   const batterySource = useBattery().setup?.source ?? null;
   const { hidden, hide } = useSetupChecklistHidden();
   const sources = useSources();
@@ -78,9 +75,8 @@ function Checklist() {
   const status = automation.status;
   const config = automation.config;
 
-  const watchAi = isDesktop && !onItsOwn;
-  const ready =
-    sources.data && appSettings && energy && batterySource != null && (!watchAi || status) && (onItsOwn || config);
+  const watchAi = true;
+  const ready = sources.data && appSettings && energy && batterySource != null && status && config;
   if (hidden || !ready) return null;
 
   const steps: Step[] = [
@@ -124,7 +120,7 @@ function Checklist() {
     tab: "settings",
     section: "settings.meters",
   });
-  if (!onItsOwn && config?.geyser_enabled) {
+  if (config?.geyser_enabled) {
     steps.push({
       key: "geyser",
       label: "Connect the geyser switch",

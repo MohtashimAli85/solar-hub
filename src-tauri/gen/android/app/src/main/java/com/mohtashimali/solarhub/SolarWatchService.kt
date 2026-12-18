@@ -32,10 +32,6 @@ class SolarWatchService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    if (!isEnabled(this)) {
-      stopSelf()
-      return START_NOT_STICKY
-    }
     createChannels(this)
     val notification = watchingNotification("Starting")
     try {
@@ -50,9 +46,7 @@ class SolarWatchService : Service() {
       return START_NOT_STICKY
     }
     startWorker()
-    // The checks need the app's Rust side, which only runs after the app has
-    // been opened, so the service isn't restarted on its own.
-    return START_NOT_STICKY
+    return START_STICKY
   }
 
   override fun onDestroy() {
@@ -116,6 +110,7 @@ class SolarWatchService : Service() {
     manager.notify(WATCHING_ID, watchingNotification(check.optString("status", "Watching")))
     SolarWidget.save(this, check.optJSONObject("widget"))
     val alerts = check.optJSONArray("alerts") ?: return true
+    if (!alertsEnabled(this)) return true
     for (index in 0 until alerts.length()) {
       val alert = alerts.optJSONObject(index) ?: continue
       val notification = NotificationCompat.Builder(this, ALERTS_CHANNEL)
@@ -154,6 +149,7 @@ class SolarWatchService : Service() {
     private const val ALERTS_CHANNEL = "alerts"
     private const val WATCHING_ID = 1
     private const val ALERT_ID = 2
+    private const val TAP_ID = 3
     private const val CHECK_EVERY_MS = 2 * 60 * 1000L
     private const val LIVE_EVERY_MS = 5 * 1000L
     private const val RETRY_MS = 15 * 1000L
@@ -163,14 +159,14 @@ class SolarWatchService : Service() {
     fun isEnabled(context: Context): Boolean =
       context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(ENABLED, true)
 
+    fun alertsEnabled(context: Context): Boolean = isEnabled(context)
+
     fun setEnabled(context: Context, on: Boolean) {
       context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(ENABLED, on).apply()
-      if (on) start(context) else context.stopService(Intent(context, SolarWatchService::class.java))
+      start(context)
     }
 
-    /** Only call while the app is in the foreground; Android blocks it otherwise. */
     fun start(context: Context) {
-      if (!isEnabled(context)) return
       val intent = Intent(context, SolarWatchService::class.java)
       try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -181,6 +177,20 @@ class SolarWatchService : Service() {
       } catch (error: Exception) {
         Log.w(TAG, "couldn't start the watch service", error)
       }
+    }
+
+    fun showTapToStart(context: Context) {
+      createChannels(context)
+      val notification = NotificationCompat.Builder(context, ALERTS_CHANNEL)
+        .setSmallIcon(R.drawable.ic_stat_solar)
+        .setContentTitle("Solar Hub")
+        .setContentText("Tap to start Solar Hub")
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .setContentIntent(openApp(context))
+        .setAutoCancel(true)
+        .build()
+      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      manager.notify(TAP_ID, notification)
     }
 
     private fun createChannels(context: Context) {
@@ -219,4 +229,21 @@ class PhoneAlertsBridge(private val context: Context) {
 
   @JavascriptInterface
   fun setOn(on: Boolean) = SolarWatchService.setEnabled(context, on)
+
+  @JavascriptInterface
+  fun requestBatteryOptOut() {
+    try {
+      val pm = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+      if (pm.isIgnoringBatteryOptimizations(context.packageName)) return
+      val prefs = context.getSharedPreferences("solar_watch", Context.MODE_PRIVATE)
+      if (prefs.getBoolean("battery_opt_asked", false)) return
+      prefs.edit().putBoolean("battery_opt_asked", true).apply()
+      val intent = android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+        .setData(android.net.Uri.parse("package:" + context.packageName))
+        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+      context.startActivity(intent)
+    } catch (error: Exception) {
+      android.util.Log.w("SolarWatch", "battery optimisation request failed", error)
+    }
+  }
 }

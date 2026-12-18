@@ -12,7 +12,7 @@ function takePinFromUrl(): string | null {
   return match[1];
 }
 
-export function PairScreen({ onPaired, onCancel }: { onPaired: () => void; onCancel?: () => void }) {
+export function PairScreen({ onPaired, onCancel, onUseLocally }: { onPaired: () => void; onCancel?: () => void; onUseLocally?: () => void }) {
   const computer = useComputerName();
   const [pin, setPin] = useState("");
   const [pending, setPending] = useState(false);
@@ -111,6 +111,11 @@ export function PairScreen({ onPaired, onCancel }: { onPaired: () => void; onCan
           <Button type="submit" variant="outline" className="w-full" disabled={searching || !address.trim()}>
             Use this address
           </Button>
+          {onUseLocally ? (
+            <Button type="button" variant="ghost" className="w-full" onClick={onUseLocally}>
+              Use this phone on its own
+            </Button>
+          ) : null}
           {onCancel ? (
             <Button type="button" variant="ghost" className="w-full" onClick={onCancel}>
               Back
@@ -167,6 +172,11 @@ export function PairScreen({ onPaired, onCancel }: { onPaired: () => void; onCan
         <Button type="submit" className="w-full" size="lg" disabled={pending || pin.length !== 6}>
           {pending ? "Pairing…" : "Pair"}
         </Button>
+        {onUseLocally ? (
+          <Button type="button" variant="ghost" className="w-full" onClick={onUseLocally}>
+            Use this phone on its own
+          </Button>
+        ) : null}
         {onCancel ? (
           <Button type="button" variant="ghost" className="w-full" onClick={onCancel}>
             Back

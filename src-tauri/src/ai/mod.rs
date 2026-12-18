@@ -1,4 +1,7 @@
 pub mod commands;
+pub mod llm;
+pub mod system_prompt;
+pub mod tasks;
 
 use std::sync::Mutex;
 
@@ -385,6 +388,10 @@ pub fn save_providers(app: &AppHandle, inputs: &[AiProviderInput]) -> Result<Vec
 
 pub fn reorder_providers(app: &AppHandle, ids: &[String]) -> Result<Vec<AiProviderEntry>, String> {
     locked(|| reorder_entries(&AppBackend(app), ids))
+}
+
+pub fn has_provider(app: &AppHandle) -> bool {
+    provider_env(app).ok().flatten().is_some()
 }
 
 pub fn provider_env(app: &AppHandle) -> Result<Option<String>, String> {
@@ -789,5 +796,40 @@ mod tests {
         let unknown = AutomationState::new(AutomationConfig::default(), HistoryStore::new(std::env::temp_dir()), SavedDays::default());
         unknown.set_ai_providers(0).await;
         assert!(!unknown.ai_configured());
+    }
+}
+
+pub struct RustAgent {
+    app: tauri::AppHandle,
+}
+
+impl RustAgent {
+    pub fn new(app: tauri::AppHandle) -> Self {
+        Self { app }
+    }
+
+    fn keys(&self) -> Result<Vec<(&'static str, String)>, crate::automation::agent::AgentError> {
+        crate::automation::agent::provider_env(&self.app)
+    }
+}
+
+impl crate::automation::agent::AgentRunner for RustAgent {
+    fn run_sun(&self, input: crate::automation::agent::SunInput) -> futures_util::future::BoxFuture<'_, Result<crate::automation::agent::SunInfo, crate::automation::agent::AgentError>> {
+        Box::pin(async move { tasks::sun::run(&input) })
+    }
+
+    fn run_night(&self, input: crate::automation::agent::NightInput) -> futures_util::future::BoxFuture<'_, Result<crate::automation::agent::NightPlan, crate::automation::agent::AgentError>> {
+        let keys = self.keys();
+        Box::pin(async move { tasks::night::run(&input, &keys?).await })
+    }
+
+    fn run_day(&self, input: crate::automation::agent::DayInput) -> futures_util::future::BoxFuture<'_, Result<crate::automation::agent::DayDecision, crate::automation::agent::AgentError>> {
+        let keys = self.keys();
+        Box::pin(async move { tasks::day::run(&input, &keys?).await })
+    }
+
+    fn run_loads(&self, input: crate::automation::agent::LoadsAiInput) -> futures_util::future::BoxFuture<'_, Result<crate::automation::agent::LoadsDecision, crate::automation::agent::AgentError>> {
+        let keys = self.keys();
+        Box::pin(async move { tasks::loads::run(&input, &keys?).await })
     }
 }

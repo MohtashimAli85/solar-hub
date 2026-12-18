@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input, Label, Select } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { isDesktop } from "@/lib/transport";
+import { isDesktop, isPhoneOnItsOwn } from "@/lib/transport";
 import type { AutomationConfig } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { ChevronDown } from "lucide-react";
@@ -296,7 +296,7 @@ export function AutomationSettingsForm({ config, saving, testing, onSave, onTest
               <p className="text-micro text-muted-foreground">Banners for every switch, plus battery and grid alerts.</p>
             </div>
             <div className="flex items-center gap-3">
-              {isDesktop ? (
+              {isDesktop || isPhoneOnItsOwn() ? (
                 <Button variant="ghost" size="sm" onClick={onTestNotification} disabled={testing}>
                   Send test
                 </Button>

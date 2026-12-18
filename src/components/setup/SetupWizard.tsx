@@ -286,8 +286,9 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
   const [panelValues, setPanelValues] = useState<Record<string, string>>({});
   const [battery, setBattery] = useState<BatterySource | null>(null);
   const onItsOwn = useLink().mode === "local";
-  const steps = STEPS[provider ?? "watchpower"].filter((entry) => !onItsOwn || (entry.id !== "ai" && entry.id !== "live"));
-  const afterBattery: Step = onItsOwn ? "done" : "ai";
+  const steps = STEPS[provider ?? "watchpower"].filter((entry) => !(onItsOwn && entry.id === "live"));
+  const afterBattery: Step = "ai";
+  const afterAi: Step = onItsOwn ? "done" : "live";
   const queryClient = useQueryClient();
   const [goingLive, setGoingLive] = useState(false);
   const [wentLive, setWentLive] = useState(false);
@@ -427,9 +428,9 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
             title="AI for the automation"
             description="The automation asks an AI to check its plans. Without one the app still shows readings and alerts, but won't switch anything. You can add one later in Settings."
           >
-            <AiProvidersForm submitLabel="Continue" onSaved={() => setStep("live")}>
+            <AiProvidersForm submitLabel="Continue" onSaved={() => setStep(afterAi)}>
               <BackButton onClick={() => setStep("battery")} />
-              <Button type="button" variant="ghost" onClick={() => setStep("live")}>
+              <Button type="button" variant="ghost" onClick={() => setStep(afterAi)}>
                 Skip, no automation
               </Button>
             </AiProvidersForm>
@@ -509,27 +510,25 @@ export function SetupWizard({ onFinish }: { onFinish: () => void }) {
                     {panelsSaved ? "Panel size saved" : "No panel size yet. It can be added later on the Devices tab."}
                   </SummaryRow>
                   <SummaryRow done={battery != null}>{batterySummary(battery)}</SummaryRow>
+                  <SummaryRow done={aiProviders > 0}>
+                    {aiProviders > 0
+                      ? `${aiProviders} AI ${aiProviders === 1 ? "provider" : "providers"} saved`
+                      : "No AI provider yet. The automation stays off; readings and alerts still work. Add one in Settings."}
+                  </SummaryRow>
                   {onItsOwn ? null : (
-                    <>
-                      <SummaryRow done={aiProviders > 0}>
-                        {aiProviders > 0
-                          ? `${aiProviders} AI ${aiProviders === 1 ? "provider" : "providers"} saved`
-                          : "No AI provider yet. The automation stays off; readings and alerts still work. Add one in Settings."}
-                      </SummaryRow>
-                      <SummaryRow done={wentLive}>
-                        {wentLive
-                          ? "The automation is on and out of dry run."
-                          : "The automation is off and in dry run until you turn it on in the Automation tab."}
-                      </SummaryRow>
-                      <SummaryRow done={false}>
-                        The geyser, scooter, hotplate and water motor start off. Add them later on the Devices tab.
-                      </SummaryRow>
-                    </>
+                    <SummaryRow done={wentLive}>
+                      {wentLive
+                        ? "The automation is on and out of dry run."
+                        : "The automation is off and in dry run until you turn it on in the Automation tab."}
+                    </SummaryRow>
                   )}
+                  <SummaryRow done={false}>
+                    The geyser, scooter, hotplate and water motor start off. Add them later on the Devices tab.
+                  </SummaryRow>
                 </ul>
               )}
               <div className="flex flex-wrap items-center justify-end gap-2">
-                <BackButton onClick={() => setStep(provider === "solar_of_things" ? (onItsOwn ? "battery" : "live") : "panels")} />
+                <BackButton onClick={() => setStep(provider === "solar_of_things" ? (onItsOwn ? "ai" : "live") : "panels")} />
                 <Button onClick={onFinish}>
                   Open dashboard <ArrowRight />
                 </Button>

@@ -1,4 +1,4 @@
-import { listen, type UnlistenFn } from "@/lib/transport";
+import { isAndroidApp, listen, type UnlistenFn } from "@/lib/transport";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -101,6 +101,12 @@ export function useAutomation({ withInsights = false, decisionLimit = 0, enabled
     return () => unlisten?.();
   }, [queryClient, enabled]);
 
+  useEffect(() => {
+    if (isAndroidApp && configQuery.data?.enabled) {
+      (window as unknown as { SolarHubAlerts?: { requestBatteryOptOut?: () => void } }).SolarHubAlerts?.requestBatteryOptOut?.();
+    }
+  }, [configQuery.data?.enabled]);
+
   const saveConfig = useMutation({
     mutationFn: (config: AutomationConfig) => updateAutomationConfig(config),
     onSuccess: (config) => {
@@ -110,6 +116,9 @@ export function useAutomation({ withInsights = false, decisionLimit = 0, enabled
         previous ? { ...previous, enabled: config.enabled, dry_run: config.dry_run } : previous,
       );
       void queryClient.invalidateQueries({ queryKey: ["household"] });
+      if (isAndroidApp && config.enabled) {
+        (window as unknown as { SolarHubAlerts?: { requestBatteryOptOut?: () => void } }).SolarHubAlerts?.requestBatteryOptOut?.();
+      }
     },
   });
 

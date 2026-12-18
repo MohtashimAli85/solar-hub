@@ -178,7 +178,7 @@ pub fn spawn(
     app: AppHandle,
 ) {
     tauri::async_runtime::spawn(async move {
-        let agent = agent::NodeAgent::new(app.clone());
+        let agent = crate::ai::RustAgent::new(app.clone());
         let mut memory = EngineMemory::default();
         loop {
             let mut config = state.config().await;
@@ -973,6 +973,15 @@ async fn tick_inner(
     settings: &AppSettings,
     memory: &mut EngineMemory,
 ) -> Duration {
+    if state.mirroring_mac.load(std::sync::atomic::Ordering::SeqCst) {
+        state
+            .set_status(|status| {
+                status.phase = Phase::Paused;
+                status.blocked_reason = Some("This phone is mirroring the Mac.".into());
+            })
+            .await;
+        return Duration::from_secs(30);
+    }
     let now = Local::now().naive_local().with_nanosecond(0).unwrap_or_else(|| Local::now().naive_local());
     let started = *memory.started_at.get_or_insert_with(Instant::now);
     memory.settling = false;
@@ -1057,10 +1066,7 @@ async fn tick_inner(
     let sun = match ensure_sun(memory, services.agent, latitude, longitude).await {
         Ok(sun) => sun,
         Err(error) if config.enabled => {
-            let reason = match error {
-                AgentError::NodeNotFound => agent::NODE_MISSING.to_string(),
-                other => format!("Could not read sun times: {other}"),
-            };
+            let reason = format!("Could not read sun times: {}", error.user_reason());
             let cap = grid_charge_release(&engine, memory, &reading, now, services.client).await;
             return capped(enter_blocked(state, services.notifier, memory, &reason).await, cap);
         }
@@ -1109,7 +1115,7 @@ async fn tick_inner(
 
     let sleep_for = if !config.enabled {
         capped(idle(&engine, memory).await, grid_cap)
-    } else if let Some(reason) = agent::unavailable_reason(&settings.node_path).filter(|_| config.battery_source.reads_battery()) {
+    } else if let Some(reason) = agent::unavailable_reason(services.app).filter(|_| config.battery_source.reads_battery()) {
         let cap = grid_charge_release(&engine, memory, &reading, now, services.client).await;
         capped(enter_blocked(state, services.notifier, memory, &reason).await, cap)
     } else {
@@ -1497,7 +1503,7 @@ async fn loads_reminder(
             ev_checked_on,
             answer,
             edits: &edits,
-            ai_available: agent::unavailable_reason(&crate::storage::load_app_settings(services.app).node_path).is_none() && !no_battery,
+            ai_available: agent::unavailable_reason(services.app).is_none() && !no_battery,
             recent: &ctx.samples[recent_from..],
             ev_reading,
             ev_reader_busy,
