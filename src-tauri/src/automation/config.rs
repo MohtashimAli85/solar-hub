@@ -360,6 +360,13 @@ mod tests {
     }
 
     #[test]
+    fn phone_first_run_starts_with_automation_off() {
+        assert!(!AutomationConfig::from_saved(None).enabled);
+        assert!(!AutomationConfig::fresh().enabled);
+        assert!(!AutomationConfig::default().enabled);
+    }
+
+    #[test]
     fn a_saved_file_missing_a_device_flag_keeps_it_on() {
         for missing in DEVICE_FLAGS {
             let mut saved = serde_json::to_value(AutomationConfig::default()).unwrap();

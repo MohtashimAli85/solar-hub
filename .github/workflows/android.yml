@@ -75,6 +75,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish to the Dev build release
+        if: github.ref == 'refs/heads/dev'
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/publish-dev-build.sh solar-hub-dev-arm64.apk
