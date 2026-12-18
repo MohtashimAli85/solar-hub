@@ -335,7 +335,7 @@ pub async fn on_resume(state: BatteryState, app: AppHandle) {
     }
 }
 
-pub fn spawn_disconnect_watcher(state: BatteryState, app: AppHandle) {
+pub fn spawn_disconnect_watcher(state: BatteryState, app: AppHandle) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         tracing::info!("disconnect watcher started");
         loop {
@@ -393,7 +393,7 @@ pub fn spawn_disconnect_watcher(state: BatteryState, app: AppHandle) {
                 }
             }
         }
-    });
+    })
 }
 
 pub fn spawn_reconnect_loop(state: BatteryState, app: AppHandle) {

@@ -142,7 +142,7 @@ impl WatchPowerEnergy {
     }
 }
 
-pub fn spawn(energy: WatchPowerEnergy, app: AppHandle) {
+pub fn spawn(energy: WatchPowerEnergy, app: AppHandle) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         loop {
             let configured = refresh_all(&energy, &app).await;
@@ -152,7 +152,7 @@ pub fn spawn(energy: WatchPowerEnergy, app: AppHandle) {
                 _ = energy.wake.notified() => {}
             }
         }
-    });
+    })
 }
 
 async fn refresh_all(energy: &WatchPowerEnergy, app: &AppHandle) -> bool {

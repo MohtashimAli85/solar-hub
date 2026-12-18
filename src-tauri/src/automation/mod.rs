@@ -187,6 +187,7 @@ pub struct AutomationState {
     pub cloud_filled_at: Arc<std::sync::Mutex<Option<NaiveDateTime>>>,
     pub catching_up: Arc<AtomicBool>,
     pub mirroring_mac: Arc<AtomicBool>,
+    pub phone_direct: Arc<AtomicBool>,
 }
 
 impl AutomationState {
@@ -230,6 +231,7 @@ impl AutomationState {
             cloud_filled_at: Arc::new(std::sync::Mutex::new(None)),
             catching_up: Arc::new(AtomicBool::new(false)),
             mirroring_mac: Arc::new(AtomicBool::new(false)),
+            phone_direct: Arc::new(AtomicBool::new(false)),
         }
     }
 

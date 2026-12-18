@@ -21,7 +21,7 @@ mod share;
 
 use super::types::MAINS_PRESENT_VOLTS;
 use super::watchpower::{status_name, WatchPowerReading};
-use crate::storage::{load_local_settings, save_local_settings as store_local_settings};
+use crate::storage::save_local_settings as store_local_settings;
 
 const UDP_PORT: u16 = 58899;
 const TCP_PORT: u16 = 8899;
@@ -270,6 +270,13 @@ impl LocalLink {
             let state = self.state.clone();
             *self.task.lock().unwrap() = Some(tauri::async_runtime::spawn(share::run(state, settings)));
         }
+    }
+
+    pub fn stop(&self) {
+        if let Some(task) = self.task.lock().unwrap().take() {
+            task.abort();
+        }
+        self.state.lock().unwrap().phase = Phase::Off;
     }
 
     pub fn fresh(&self) -> Option<(LiveValues, Duration, Option<String>)> {
@@ -625,7 +632,7 @@ fn parse_fws(body: &str) -> Option<(u32, u32)> {
 }
 
 /// Tells the notifier the moment the grid drops or returns, not minutes later.
-fn watch_grid(app: AppHandle, link: LocalLink) {
+pub fn watch_grid(app: AppHandle, link: LocalLink) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         let mut last: Option<bool> = None;
         loop {
@@ -639,7 +646,7 @@ fn watch_grid(app: AppHandle, link: LocalLink) {
                 }
             }
         }
-    });
+    })
 }
 
 #[tauri::command]
@@ -670,14 +677,6 @@ pub fn save_local_settings(
     store_local_settings(&app, &settings)?;
     local.configure(settings);
     Ok(local.status())
-}
-
-/// Starts the link with the saved settings.
-pub fn start(app: &AppHandle) {
-    let link = LocalLink::new();
-    link.configure(load_local_settings(app));
-    watch_grid(app.clone(), link.clone());
-    app.manage(link);
 }
 
 #[cfg(test)]

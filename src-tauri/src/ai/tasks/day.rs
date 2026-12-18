@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use crate::ai::llm::{generate_structured, StructuredRequest};
 use crate::automation::agent::{AgentError, DayDecision, DayHistoryRow, DayInput, DaySwitchRow, RecentDayRow};
 
-use super::prompt::{lines, n, pad};
+use super::prompt::{n, pad};
 
 pub fn day_schema() -> Value {
     json!({

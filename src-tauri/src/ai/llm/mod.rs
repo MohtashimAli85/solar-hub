@@ -83,52 +83,34 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+fn take_number<'a>(text: &'a str, allow_dot: bool, unit: char, not_followed_by: Option<char>) -> Option<(f64, &'a str)> {
+    let digits = text.chars().take_while(|c| c.is_ascii_digit() || (allow_dot && *c == '.')).count();
+    if digits == 0 {
+        return None;
+    }
+    let after = text[digits..].strip_prefix(unit)?;
+    if not_followed_by.is_some_and(|c| after.starts_with(c)) {
+        return None;
+    }
+    Some((text[..digits].parse().unwrap_or(0.0), after))
+}
+
 fn cooldown_ms(message: &str) -> u64 {
-    let mut hours: u64 = 0;
-    let mut minutes: u64 = 0;
-    let mut seconds: f64 = 0.0;
-    let mut found = false;
-    let lower = message.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i].is_ascii_digit() || (bytes[i] == b'.' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit()) {
-            let start = i;
-            i += 1;
-            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
-                i += 1;
-            }
-            let num: f64 = lower[start..i].parse().unwrap_or(0.0);
-            let rest = lower[i..].trim_start();
-            if rest.starts_with('h') && !rest.starts_with("http") {
-                hours = num as u64;
-                found = true;
-                i += 1;
-                continue;
-            } else if rest.starts_with("ms") {
-                i += 2;
-                continue;
-            } else if rest.starts_with('m') {
-                minutes = num as u64;
-                found = true;
-                i += 1;
-                continue;
-            } else if rest.starts_with('s') {
-                seconds = num;
-                found = true;
-                i += 1;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    if !found {
+    const HINT: &str = "try again in ";
+    let Some(position) = message.find(HINT) else {
         return DEFAULT_COOLDOWN_MS;
-    }
-    if hours == 0 && minutes == 0 && seconds == 0.0 {
+    };
+    let rest = &message[position + HINT.len()..];
+    let hours = take_number(rest, false, 'h', None);
+    let rest = hours.map_or(rest, |(_, after)| after);
+    let minutes = take_number(rest, false, 'm', Some('s'));
+    let rest = minutes.map_or(rest, |(_, after)| after);
+    let seconds = take_number(rest, true, 's', None);
+    if hours.is_none() && minutes.is_none() && seconds.is_none() {
         return 60_000;
     }
-    let total = ((hours * 60 + minutes) * 60) as f64 * 1000.0 + seconds * 1000.0 + 5_000.0;
+    let value = |part: Option<(f64, &str)>| part.map_or(0.0, |(number, _)| number);
+    let total = ((value(hours) * 60.0 + value(minutes)) * 60.0 + value(seconds)) * 1000.0 + 5_000.0;
     (total as u64).min(MAX_COOLDOWN_MS)
 }
 
@@ -206,7 +188,7 @@ pub async fn generate_structured(
 
     let deadline = Instant::now() + Duration::from_millis(TOTAL_BUDGET_MS);
     let mut failed_slots: HashSet<String> = HashSet::new();
-    let mut last_error: Option<AgentError> = None;
+    let mut failures: Vec<String> = Vec::new();
     let total = available.len();
     for (index, target) in available.into_iter().enumerate() {
         let timeout = match attempt_timeout(index + 1 == total, deadline, choose_timeout_ms_from_target(&target)) {
@@ -234,12 +216,22 @@ pub async fn generate_structured(
                 } else if status.is_some_and(provider_fatal_status) && !is_json_failure(&message, response_body.as_deref()) {
                     failed_slots.insert(target.slot.clone());
                 }
-                last_error = Some(err);
+                failures.push(format!("{label} failed: {}", failure_text(&err, &message)));
             }
         }
     }
     write_key_state(&state);
-    Err(last_error.unwrap_or_else(|| AgentError::ScriptFailed("no model could be tried in time".into())))
+    if failures.is_empty() {
+        return Err(AgentError::ScriptFailed("no model could be tried in time".into()));
+    }
+    Err(AgentError::ScriptFailed(failures.join("\n")))
+}
+
+fn failure_text(err: &AgentError, message: &str) -> String {
+    match err {
+        AgentError::Timeout => "TimeoutError: the operation was aborted due to timeout".into(),
+        _ => message.to_string(),
+    }
 }
 
 fn choose_timeout_ms_from_target(target: &providers::Target) -> u64 {
@@ -410,16 +402,19 @@ async fn call_openai_responses(
     parse_json_object(&content)
 }
 
-async fn call_openai_compatible(
-    target: &providers::Target,
-    model: &str,
-    instructions: &str,
-    prompt: &str,
-    schema: &Value,
-) -> Result<Value, AgentError> {
-    let base = providers::base_url(target);
-    let url = format!("{}/chat/completions", base.trim_end_matches('/'));
-    let body = json!({
+fn openai_compatible_body(provider: &str, model: &str, instructions: &str, prompt: &str, schema: &Value) -> Value {
+    if provider == "deepseek" {
+        return json!({
+            "model": model,
+            "messages": [
+                {"role": "system", "content": format!("Return JSON that conforms to the following schema: {schema}")},
+                {"role": "system", "content": instructions},
+                {"role": "user", "content": prompt}
+            ],
+            "response_format": {"type": "json_object"}
+        });
+    }
+    json!({
         "model": model,
         "messages": [
             {"role": "system", "content": instructions},
@@ -433,7 +428,19 @@ async fn call_openai_compatible(
                 "schema": schema
             }
         }
-    });
+    })
+}
+
+async fn call_openai_compatible(
+    target: &providers::Target,
+    model: &str,
+    instructions: &str,
+    prompt: &str,
+    schema: &Value,
+) -> Result<Value, AgentError> {
+    let base = providers::base_url(target);
+    let url = format!("{}/chat/completions", base.trim_end_matches('/'));
+    let body = openai_compatible_body(&target.provider, model, instructions, prompt, schema);
     let mut req = http_client().post(url).json(&body);
     if let Some(key) = &target.api_key {
         req = req.bearer_auth(key);
@@ -652,11 +659,7 @@ async fn call_gemini(
         base.trim_end_matches('/'),
         model.trim_start_matches("models/")
     );
-    let body = json!({
-        "systemInstruction": {"parts": [{"text": instructions}]},
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": gemini_generation_config(schema)
-    });
+    let body = gemini_body(model, instructions, prompt, schema);
     let mut req = http_client().post(url).json(&body);
     if let Some(key) = &target.api_key {
         req = req.header("x-goog-api-key", key);
@@ -668,11 +671,35 @@ async fn call_gemini(
         return Err(AgentError::ScriptFailed(format!("status: {} {}", status.as_u16(), truncate(&text, 500))));
     }
     let value: Value = serde_json::from_str(&text).map_err(AgentError::Json)?;
-    let content = value
-        .pointer("/candidates/0/content/parts/0/text")
-        .and_then(Value::as_str)
+    let content = gemini_answer_text(&value)
         .ok_or_else(|| AgentError::ScriptFailed(format!("status: {} missing content", status.as_u16())))?;
-    parse_json_object(content)
+    parse_json_object(&content)
+}
+
+fn gemini_body(model: &str, instructions: &str, prompt: &str, schema: &Value) -> Value {
+    let generation_config = gemini_generation_config(schema);
+    if model.to_ascii_lowercase().starts_with("gemma-") {
+        return json!({
+            "contents": [{"role": "user", "parts": [{"text": format!("{instructions}\n\n")}, {"text": prompt}]}],
+            "generationConfig": generation_config
+        });
+    }
+    json!({
+        "systemInstruction": {"parts": [{"text": instructions}]},
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": generation_config
+    })
+}
+
+fn gemini_answer_text(value: &Value) -> Option<String> {
+    let parts = value.pointer("/candidates/0/content/parts")?.as_array()?;
+    Some(
+        parts
+            .iter()
+            .filter(|part| part.get("thought").and_then(Value::as_bool) != Some(true))
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect(),
+    )
 }
 
 fn parse_json_object(text: &str) -> Result<Value, AgentError> {
@@ -858,6 +885,75 @@ mod tests {
         assert_eq!(cooldown_ms("try again in 1h2m3s"), 3_728_000);
         assert_eq!(cooldown_ms("no hint"), DEFAULT_COOLDOWN_MS);
         assert_eq!(cooldown_ms("try again in 999h"), MAX_COOLDOWN_MS);
+        assert_eq!(cooldown_ms("try again in 1.5s"), 6_500);
+        assert_eq!(cooldown_ms("try again in 0s"), 5_000);
+        assert_eq!(cooldown_ms("try again in 30ms"), 60_000);
+        assert_eq!(cooldown_ms("try again in soon"), 60_000);
+        assert_eq!(cooldown_ms("Try again in 30s"), DEFAULT_COOLDOWN_MS);
+    }
+
+    #[test]
+    fn cooldown_ignores_durations_that_do_not_follow_try_again_in() {
+        let gemini = "status: 429 {\"error\":{\"code\":429,\"message\":\"You exceeded your current quota. Please retry in 25.6s.\",\"details\":[{\"retryDelay\":\"25s\"}]}} \"retryDelay\":\"25s\"";
+        assert_eq!(cooldown_ms(gemini), DEFAULT_COOLDOWN_MS);
+        assert_eq!(cooldown_ms("limit hit, took 30s. try again in 2m"), 125_000);
+    }
+
+    #[test]
+    fn deepseek_gets_json_object_with_the_schema_in_a_system_message() {
+        let schema = json!({"type": "object", "properties": {"ok": {"type": "boolean"}}});
+        let body = openai_compatible_body("deepseek", "deepseek-v4-flash", "be brief", "answer", &schema);
+        assert_eq!(body["response_format"], json!({"type": "json_object"}));
+        assert_eq!(
+            body["messages"],
+            json!([
+                {"role": "system", "content": format!("Return JSON that conforms to the following schema: {}", schema)},
+                {"role": "system", "content": "be brief"},
+                {"role": "user", "content": "answer"}
+            ])
+        );
+    }
+
+    #[test]
+    fn other_openai_compatible_providers_keep_the_json_schema_format() {
+        let schema = json!({"type": "object"});
+        let body = openai_compatible_body("groq", "m", "be brief", "answer", &schema);
+        assert_eq!(body["response_format"]["type"], json!("json_schema"));
+        assert_eq!(body["response_format"]["json_schema"]["schema"], schema);
+        assert_eq!(body["messages"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn gemini_answer_joins_every_non_thought_text_part() {
+        let value = json!({"candidates": [{"content": {"parts": [
+            {"text": "thinking", "thought": true},
+            {"text": "{\"a\":"},
+            {"text": "", "thoughtSignature": "x"},
+            {"text": "1}"},
+            {"text": "more thinking", "thought": true}
+        ]}}]});
+        assert_eq!(gemini_answer_text(&value).as_deref(), Some("{\"a\":1}"));
+        assert_eq!(gemini_answer_text(&json!({"candidates": []})), None);
+    }
+
+    #[test]
+    fn gemma_gets_the_system_prompt_as_the_first_user_part() {
+        let schema = json!({"type": "object"});
+        let body = gemini_body("gemma-4-26b-a4b-it", "rules", "question", &schema);
+        assert!(body.get("systemInstruction").is_none());
+        assert_eq!(
+            body["contents"],
+            json!([{"role": "user", "parts": [{"text": "rules\n\n"}, {"text": "question"}]}])
+        );
+        assert_eq!(body["generationConfig"], gemini_generation_config(&schema));
+    }
+
+    #[test]
+    fn gemini_keeps_the_system_instruction() {
+        let schema = json!({"type": "object"});
+        let body = gemini_body("gemini-3.5-flash", "rules", "question", &schema);
+        assert_eq!(body["systemInstruction"], json!({"parts": [{"text": "rules"}]}));
+        assert_eq!(body["contents"], json!([{"role": "user", "parts": [{"text": "question"}]}]));
     }
 
     #[test]

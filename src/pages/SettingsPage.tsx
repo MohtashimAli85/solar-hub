@@ -180,12 +180,16 @@ export function SettingsPage() {
               <RemindersCard />
             </GoToAnchor>
           )}
-          <TourCard />
-          {isDesktop ? (
-            <GoToAnchor id="settings.phone-access">
-              <PhoneAccessCard />
-            </GoToAnchor>
-          ) : null}
+          {watchpowerOnly ? null : (
+            <>
+              <TourCard />
+              {isDesktop ? (
+                <GoToAnchor id="settings.phone-access">
+                  <PhoneAccessCard />
+                </GoToAnchor>
+              ) : null}
+            </>
+          )}
           {isAndroidApp && !onItsOwn ? (
             <GoToAnchor id="settings.computer">
               <PhoneLinkCard />

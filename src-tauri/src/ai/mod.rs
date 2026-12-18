@@ -799,6 +799,8 @@ mod tests {
     }
 }
 
+use crate::automation::agent::retry_twice;
+
 pub struct RustAgent {
     app: tauri::AppHandle,
 }
@@ -820,16 +822,25 @@ impl crate::automation::agent::AgentRunner for RustAgent {
 
     fn run_night(&self, input: crate::automation::agent::NightInput) -> futures_util::future::BoxFuture<'_, Result<crate::automation::agent::NightPlan, crate::automation::agent::AgentError>> {
         let keys = self.keys();
-        Box::pin(async move { tasks::night::run(&input, &keys?).await })
+        Box::pin(async move {
+            let keys = keys?;
+            retry_twice("night", || tasks::night::run(&input, &keys)).await
+        })
     }
 
     fn run_day(&self, input: crate::automation::agent::DayInput) -> futures_util::future::BoxFuture<'_, Result<crate::automation::agent::DayDecision, crate::automation::agent::AgentError>> {
         let keys = self.keys();
-        Box::pin(async move { tasks::day::run(&input, &keys?).await })
+        Box::pin(async move {
+            let keys = keys?;
+            retry_twice("day", || tasks::day::run(&input, &keys)).await
+        })
     }
 
     fn run_loads(&self, input: crate::automation::agent::LoadsAiInput) -> futures_util::future::BoxFuture<'_, Result<crate::automation::agent::LoadsDecision, crate::automation::agent::AgentError>> {
         let keys = self.keys();
-        Box::pin(async move { tasks::loads::run(&input, &keys?).await })
+        Box::pin(async move {
+            let keys = keys?;
+            retry_twice("loads", || tasks::loads::run(&input, &keys)).await
+        })
     }
 }

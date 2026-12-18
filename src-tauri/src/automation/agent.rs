@@ -624,6 +624,42 @@ where
     Err(last_error)
 }
 
+pub(crate) fn user_facing(error: AgentError) -> AgentError {
+    match error {
+        AgentError::ScriptFailed(raw) => AgentError::ScriptFailed(classify_failure(&raw).into()),
+        other => other,
+    }
+}
+
+pub(crate) async fn retry_twice<T, F, Fut>(task: &str, run: F) -> Result<T, AgentError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, AgentError>>,
+{
+    retry_after(task, RETRY_DELAY, run).await
+}
+
+async fn retry_after<T, F, Fut>(task: &str, delay: Duration, mut run: F) -> Result<T, AgentError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, AgentError>>,
+{
+    let mut attempt = 1;
+    loop {
+        match run().await {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                tracing::warn!("{task} attempt {attempt}/2 failed: {error}");
+                if attempt == 2 {
+                    return Err(user_facing(error));
+                }
+            }
+        }
+        attempt += 1;
+        tokio::time::sleep(delay).await;
+    }
+}
+
 pub async fn run_tool(script: &str, payload: &[u8], node_path: &str) -> Result<Vec<u8>, AgentError> {
     run_once(script, payload, &[], node_path).await
 }
@@ -704,5 +740,37 @@ mod tests {
         let offline = "TypeError: fetch failed at node:internal/deps/undici ENOTFOUND generativelanguage.googleapis.com";
         assert_eq!(classify_failure(offline), "no internet connection", "a node stack trace isn't a server error");
         assert_eq!(classify_failure("ApiError: {\"error\":{\"code\":500,\"status\":\"INTERNAL\"}}"), "the AI models are busy or down");
+    }
+
+    #[test]
+    fn provider_errors_reach_the_user_as_a_short_cause() {
+        let raw = "gemini-3.5-flash failed: status: 429 {\"error\":{\"code\":429,\"status\":\"RESOURCE_EXHAUSTED\",\"message\":\"Please retry in 25.6s\"}}";
+        let AgentError::ScriptFailed(short) = user_facing(AgentError::ScriptFailed(raw.into())) else { panic!("kept the kind") };
+        assert_eq!(short, "the AI quota or rate limit was reached");
+        assert!(matches!(user_facing(AgentError::Timeout), AgentError::Timeout));
+    }
+
+    #[tokio::test]
+    async fn a_task_is_tried_twice_and_the_failure_is_named_by_its_cause() {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let result: Result<(), AgentError> = retry_after("night", Duration::from_millis(1), || {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { Err(AgentError::ScriptFailed("status: 503 UNAVAILABLE {\"error\":{}}".into())) }
+        })
+        .await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(result.unwrap_err().user_reason(), "the AI models are busy or down");
+    }
+
+    #[tokio::test]
+    async fn a_second_attempt_that_works_is_returned() {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let result = retry_after("day", Duration::from_millis(1), || {
+            let attempt = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move { if attempt == 0 { Err(AgentError::Timeout) } else { Ok(7) } }
+        })
+        .await;
+        assert_eq!(result.unwrap(), 7);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }

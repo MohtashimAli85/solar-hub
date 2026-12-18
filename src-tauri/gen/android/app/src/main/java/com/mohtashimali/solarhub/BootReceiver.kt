@@ -10,17 +10,14 @@ class BootReceiver : BroadcastReceiver() {
     val action = intent?.action ?: return
     if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) return
     try {
-      SolarWatchService.start(context)
+      SolarWatchService.startIfNeeded(context)
     } catch (error: Exception) {
       Log.w("SolarWatch", "could not start service on boot", error)
     }
     try {
-      val launch = Intent(context, MainActivity::class.java)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-      context.startActivity(launch)
+      SolarWatchService.bringUp(context)
     } catch (error: Exception) {
       Log.w("SolarWatch", "could not open app on boot", error)
-      SolarWatchService.showTapToStart(context)
     }
   }
 }

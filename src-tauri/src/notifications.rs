@@ -457,6 +457,8 @@ impl Notifier {
         }
         play_alert_sound();
         tracing::info!("asking: {title}: {body}");
+        #[cfg(not(target_os = "macos"))]
+        self.send(Importance::Action, title, body);
         let (title, body) = (title.to_string(), body.to_string());
         self.track_ask(true);
         let notifier = self.clone();

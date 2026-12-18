@@ -974,10 +974,15 @@ async fn tick_inner(
     memory: &mut EngineMemory,
 ) -> Duration {
     if state.mirroring_mac.load(std::sync::atomic::Ordering::SeqCst) {
+        let reason = if state.phone_direct.load(std::sync::atomic::Ordering::SeqCst) {
+            "The Mac is out of reach, so this phone only shows values."
+        } else {
+            "This phone is mirroring the Mac."
+        };
         state
             .set_status(|status| {
                 status.phase = Phase::Paused;
-                status.blocked_reason = Some("This phone is mirroring the Mac.".into());
+                status.blocked_reason = Some(reason.into());
             })
             .await;
         return Duration::from_secs(30);

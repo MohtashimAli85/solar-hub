@@ -55,14 +55,14 @@ struct Memory {
     last_sample: Instant,
 }
 
-pub fn spawn(state: TuyaState, automation: AutomationState, notifier: Option<Notifier>, app: AppHandle) {
+pub fn spawn(state: TuyaState, automation: AutomationState, notifier: Option<Notifier>, app: AppHandle) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         let mut memory = Memory { outage_cut: HashSet::new(), last_sample: Instant::now() };
         loop {
             tokio::time::sleep(TICK).await;
             tick(&state, &automation, &notifier, &app, &mut memory).await;
         }
-    });
+    })
 }
 
 async fn tick(state: &TuyaState, automation: &AutomationState, notifier: &Option<Notifier>, app: &AppHandle, memory: &mut Memory) {

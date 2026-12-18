@@ -15,7 +15,7 @@ const PROBE_EVERY: Duration = Duration::from_secs(20);
 const ASLEEP_GAP_SECS: i64 = 60;
 const SETTLE: Duration = Duration::from_secs(15);
 
-pub fn spawn(app: AppHandle, automation: AutomationState, energy: EnergyState, battery: BatteryState, client: SolarClient) {
+pub fn spawn(app: AppHandle, automation: AutomationState, energy: EnergyState, battery: BatteryState, client: SolarClient) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         let mut last = Utc::now();
         loop {
@@ -34,5 +34,5 @@ pub fn spawn(app: AppHandle, automation: AutomationState, energy: EnergyState, b
             events::emit(&app, events::SYSTEM_RESUMED, gap);
             last = Utc::now();
         }
-    });
+    })
 }

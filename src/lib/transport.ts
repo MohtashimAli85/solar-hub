@@ -54,6 +54,8 @@ type Handler = (event: { payload: unknown }) => void;
 
 export type Link = { mode: "mac" | "direct" | "starting" | "local"; offlineSince: string | null };
 
+type PhoneMode = "mirroring" | "direct" | "standalone";
+
 const handlers = new Map<string, Set<Handler>>();
 const attached = new Set<string>();
 const localUnlisteners = new Map<string, Promise<UnlistenFn>>();
@@ -337,15 +339,16 @@ function openEvents() {
   };
 }
 
-async function setAutomationMirroring(mirroring: boolean) {
-  await tauriInvoke("set_automation_mirroring", { mirroring }).catch(() => undefined);
+async function setPhoneMode(mode: PhoneMode) {
+  const alerts = (window as unknown as { SolarHubAlerts?: { setStandalone?: (on: boolean) => void } }).SolarHubAlerts;
+  alerts?.setStandalone?.(mode !== "mirroring");
+  await tauriInvoke("set_phone_mode", { mode }).catch(() => undefined);
 }
 
 async function switchToMac() {
   clearTimeout(probeTimer);
-  await setAutomationMirroring(true);
   detachLocal();
-  await tauriInvoke("set_direct_mode", { on: false }).catch(() => undefined);
+  await setPhoneMode("mirroring");
   setLink({ mode: "mac", offlineSince: null });
   openEvents();
   void importMacSetup().catch(() => undefined);
@@ -356,8 +359,7 @@ async function switchToDirect() {
   closeEvents();
   setLink({ mode: "direct", offlineSince: link.offlineSince ?? new Date().toISOString() });
   handlers.forEach((_, name) => attachLocal(name));
-  await tauriInvoke("set_direct_mode", { on: true }).catch(() => undefined);
-  await setAutomationMirroring(false);
+  await setPhoneMode("direct");
   scheduleProbe();
 }
 
@@ -386,7 +388,7 @@ async function probeMac() {
 
 export async function startAndroidLink(): Promise<void> {
   if (!isAndroidApp || !hasPhoneToken()) return;
-  await setAutomationMirroring(true);
+  await setPhoneMode("mirroring");
   if (link.mode === "direct") {
     link = { ...link, mode: "starting" };
   }
@@ -405,9 +407,7 @@ export async function startAndroidLink(): Promise<void> {
 export async function startLocalMode(): Promise<void> {
   if (!isAndroidApp || link.mode !== "local" || localStarted) return;
   localStarted = true;
-  await tauriInvoke("start_local_services").catch(() => undefined);
-  await tauriInvoke("set_direct_mode", { on: true }).catch(() => undefined);
-  await setAutomationMirroring(false);
+  await setPhoneMode("standalone");
 }
 
 export async function usePhoneLocally(): Promise<void> {
@@ -416,8 +416,6 @@ export async function usePhoneLocally(): Promise<void> {
   closeEvents();
   detachLocal();
   write(TOKEN_KEY, null);
-  await tauriInvoke("set_direct_mode", { on: true }).catch(() => undefined);
-  await setAutomationMirroring(false);
   localStarted = false;
   setLink({ mode: "local", offlineSince: null });
   handlers.forEach((_, name) => attachLocal(name));

@@ -1,5 +1,4 @@
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -10,12 +9,8 @@ use tauri::{AppHandle, State};
 use crate::automation::config::BatterySource;
 use crate::automation::AutomationState;
 use crate::battery::commands::apply_battery_change;
-use crate::battery::manager::{disconnect_device, spawn_reconnect_loop};
 use crate::battery::BatteryState;
-use crate::energy::watchpower::WatchPowerEnergy;
-use crate::energy::{self, EnergyState};
 use crate::inverter::client::SolarCredentials;
-use crate::inverter::sources::spawn_watchpower_recorder;
 use crate::household::BatterySpec;
 use crate::inverter::watchpower::{WatchPowerClient, WatchPowerCredentials};
 use crate::inverter::InverterState;
@@ -25,8 +20,6 @@ use crate::storage::{
 };
 
 const MAC_PORT: u16 = 8787;
-
-static LOCAL_SERVICES_STARTED: AtomicBool = AtomicBool::new(false);
 
 /// The running app, for the alert service, which calls in from its own thread.
 static APP: Mutex<Option<AppHandle>> = Mutex::new(None);
@@ -159,37 +152,6 @@ pub async fn import_mac_setup(
         Ok(sources)
     })?;
     apply_battery_change(&app, battery.inner(), automation.inner(), &household, old, new).await
-}
-
-#[tauri::command]
-pub fn start_local_services(
-    app: AppHandle,
-    inverter: State<'_, InverterState>,
-    energy: State<'_, EnergyState>,
-    watchpower_energy: State<'_, WatchPowerEnergy>,
-) {
-    if LOCAL_SERVICES_STARTED.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    spawn_watchpower_recorder(app.clone());
-    energy::runner::spawn(energy.inner().clone(), inverter.solar_client(), app.clone());
-    energy::watchpower::spawn(watchpower_energy.inner().clone(), app);
-}
-
-#[tauri::command]
-pub async fn set_direct_mode(app: AppHandle, battery: State<'_, BatteryState>, on: bool) -> Result<(), String> {
-    if on {
-        if !battery.connection_status().await.connected {
-            spawn_reconnect_loop(battery.inner().clone(), app);
-        }
-        return Ok(());
-    }
-    *battery.inner.reconnect_generation.lock().await += 1;
-    *battery.inner.reconnecting.lock().await = false;
-    if battery.inner.connected.lock().await.is_some() {
-        disconnect_device(&battery, &app).await?;
-    }
-    Ok(())
 }
 
 #[no_mangle]

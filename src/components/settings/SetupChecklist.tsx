@@ -11,8 +11,10 @@ import { useBattery } from "@/hooks/useBattery";
 import { useCanEdit } from "@/hooks/useCanEdit";
 import { useEnergyUnits } from "@/hooks/useEnergyUnits";
 import { useGoTo } from "@/hooks/useGoTo";
+import { useLink } from "@/hooks/useLink";
 import { useSetupChecklistHidden } from "@/hooks/useSetupChecklistHidden";
 import { useSources, useWatchpowerOutlook } from "@/hooks/useSources";
+import { isDesktop } from "@/lib/transport";
 
 interface Step {
   key: string;
@@ -74,9 +76,11 @@ function Checklist() {
   const energy = useEnergyUnits().summary;
   const status = automation.status;
   const config = automation.config;
+  const onItsOwn = useLink().mode === "local";
 
   const watchAi = true;
-  const ready = sources.data && appSettings && energy && batterySource != null && status && config;
+  const statusLoaded = isDesktop || onItsOwn;
+  const ready = sources.data && appSettings && energy && batterySource != null && (!statusLoaded || status) && config;
   if (hidden || !ready) return null;
 
   const steps: Step[] = [

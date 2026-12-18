@@ -599,6 +599,15 @@ pub fn save_tuya_config(app: &AppHandle, config: &crate::tuya::TuyaConfig) -> Re
     store.save().map_err(|error| error.to_string())
 }
 
+const PHONE_STORE: &str = "phone.json";
+
+pub fn load_phone_mirroring(app: &AppHandle) -> Option<bool> {
+    app.store(PHONE_STORE)
+        .ok()
+        .and_then(|store| store.get("mirroring"))
+        .and_then(|value| value.as_bool())
+}
+
 const KEYCHAIN_SERVICE: &str = PRODUCTION_IDENTIFIER;
 
 #[cfg(not(target_os = "android"))]
@@ -656,40 +665,70 @@ pub fn init_secrets_file(path: std::path::PathBuf) {
     let _ = SECRETS_FILE.set(path);
 }
 
+#[cfg(any(target_os = "android", test))]
+fn load_secrets_file(path: &std::path::Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(error) => return Err(error.to_string()),
+    };
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Default::default());
+    }
+    serde_json::from_slice(&bytes).map_err(|error| {
+        tracing::error!("the secrets file {} can't be read, so it is left as it is: {error}", path.display());
+        format!("the secrets file can't be read: {error}")
+    })
+}
+
+#[cfg(any(target_os = "android", test))]
+fn save_secrets_file(path: &std::path::Path, secrets: &serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    use std::io::Write as _;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    }
+    let bytes = serde_json::to_vec(secrets).map_err(|error| error.to_string())?;
+    let temp = path.with_extension("json.tmp");
+    let mut file = std::fs::File::create(&temp).map_err(|error| error.to_string())?;
+    file.write_all(&bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|error| error.to_string())?;
+    drop(file);
+    std::fs::rename(&temp, path).map_err(|error| {
+        tracing::error!("could not replace the secrets file {}: {error}", path.display());
+        error.to_string()
+    })
+}
+
 #[cfg(target_os = "android")]
-fn read_secrets() -> serde_json::Map<String, serde_json::Value> {
-    SECRETS_FILE
-        .get()
-        .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+fn read_secrets() -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    match SECRETS_FILE.get() {
+        Some(path) => load_secrets_file(path),
+        None => Ok(Default::default()),
+    }
 }
 
 #[cfg(target_os = "android")]
 fn write_secrets(secrets: &serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
     let path = SECRETS_FILE.get().ok_or("Secret storage is not ready yet")?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-    }
-    let bytes = serde_json::to_vec(secrets).map_err(|error| error.to_string())?;
-    std::fs::write(path, bytes).map_err(|error| error.to_string())
+    save_secrets_file(path, secrets)
 }
 
 #[cfg(target_os = "android")]
 fn keychain_get(account: &str) -> Result<Option<String>, String> {
-    Ok(read_secrets().get(account).and_then(|value| value.as_str()).map(str::to_string))
+    Ok(read_secrets()?.get(account).and_then(|value| value.as_str()).map(str::to_string))
 }
 
 #[cfg(target_os = "android")]
 fn keychain_set(account: &str, value: &str) -> Result<(), String> {
-    let mut secrets = read_secrets();
+    let mut secrets = read_secrets()?;
     secrets.insert(account.to_string(), json!(value));
     write_secrets(&secrets)
 }
 
 #[cfg(target_os = "android")]
 fn keychain_clear(account: &str) -> Result<(), String> {
-    let mut secrets = read_secrets();
+    let mut secrets = read_secrets()?;
     if secrets.remove(account).is_some() {
         write_secrets(&secrets)?;
     }
@@ -803,5 +842,48 @@ mod tests {
         assert_eq!(cleared.latitude, settings.latitude);
         assert_eq!(cleared.longitude, settings.longitude);
         assert_eq!(cleared.saved_ble_device_id, settings.saved_ble_device_id);
+    }
+
+    fn secrets_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("solar-hub-secrets-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn secrets_round_trip_and_keep_the_other_accounts() {
+        let path = secrets_dir("round-trip").join("secrets.json");
+        let mut first = serde_json::Map::new();
+        first.insert("solar-password".into(), json!("one"));
+        save_secrets_file(&path, &first).unwrap();
+        first.insert("tuya-access-secret".into(), json!("two"));
+        save_secrets_file(&path, &first).unwrap();
+        let loaded = load_secrets_file(&path).unwrap();
+        assert_eq!(loaded.get("solar-password"), Some(&json!("one")));
+        assert_eq!(loaded.get("tuya-access-secret"), Some(&json!("two")));
+        assert!(!path.with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn a_missing_or_empty_secrets_file_reads_as_no_secrets() {
+        let dir = secrets_dir("empty");
+        assert!(load_secrets_file(&dir.join("secrets.json")).unwrap().is_empty());
+        let path = dir.join("cut-short.json");
+        std::fs::write(&path, b"  \n").unwrap();
+        assert!(load_secrets_file(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_secrets_file_is_never_overwritten() {
+        let path = secrets_dir("unreadable").join("secrets.json");
+        std::fs::write(&path, b"{\"solar-password\": \"kept\"").unwrap();
+        assert!(load_secrets_file(&path).is_err());
+        let saved = load_secrets_file(&path).and_then(|mut secrets| {
+            secrets.insert("tuya-access-secret".into(), json!("new"));
+            save_secrets_file(&path, &secrets)
+        });
+        assert!(saved.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"solar-password\": \"kept\"");
     }
 }

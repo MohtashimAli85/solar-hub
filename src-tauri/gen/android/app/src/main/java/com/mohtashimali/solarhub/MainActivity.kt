@@ -17,13 +17,17 @@ class MainActivity : TauriActivity() {
 
   override fun onResume() {
     super.onResume()
-    SolarWatchService.start(this)
+    SolarWatchService.startIfNeeded(this)
   }
 
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     webView.addJavascriptInterface(PhoneAlertsBridge(applicationContext), "SolarHubAlerts")
+    if (intent?.getBooleanExtra(SolarWatchService.EXTRA_FROM_BOOT, false) == true) {
+      intent?.removeExtra(SolarWatchService.EXTRA_FROM_BOOT)
+      moveTaskToBack(true)
+    }
   }
 
   private fun requestAccess() {

@@ -28,7 +28,7 @@ const EMPTY_DAY_SAVE_AFTER_DAYS: i64 = 2;
 const SAMPLE_BACKFILL_DAYS: i64 = 7;
 const SAMPLE_BACKFILL_AGAIN_MINUTES: i64 = 30;
 
-pub fn spawn(state: EnergyState, client: SolarClient, app: AppHandle) {
+pub fn spawn(state: EnergyState, client: SolarClient, app: AppHandle) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         let mut sample_fill = SampleFill::default();
         loop {
@@ -39,7 +39,7 @@ pub fn spawn(state: EnergyState, client: SolarClient, app: AppHandle) {
                 _ = state.wake.notified() => {}
             }
         }
-    });
+    })
 }
 
 async fn publish(state: &EnergyState, app: &AppHandle) {

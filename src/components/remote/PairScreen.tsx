@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
 import { SolarHubMark } from "@/components/layout/SolarHubMark";
 import { useComputerName } from "@/hooks/useComputerName";
+import { useLink } from "@/hooks/useLink";
 import { findMac, getMacAddress, isAndroidApp, pairPhone, setMacAddress } from "@/lib/transport";
 
 function takePinFromUrl(): string | null {
@@ -14,6 +15,7 @@ function takePinFromUrl(): string | null {
 
 export function PairScreen({ onPaired, onCancel, onUseLocally }: { onPaired: () => void; onCancel?: () => void; onUseLocally?: () => void }) {
   const computer = useComputerName();
+  const onItsOwn = useLink().mode === "local";
   const [pin, setPin] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -164,6 +166,7 @@ export function PairScreen({ onPaired, onCancel, onUseLocally }: { onPaired: () 
             </p>
           ) : null}
         </div>
+        {onItsOwn ? <p className="text-sm font-medium">{"Pairing replaces this phone's own setup with the computer's."}</p> : null}
         {error ? (
           <p role="alert" className="text-sm text-destructive">
             {error}

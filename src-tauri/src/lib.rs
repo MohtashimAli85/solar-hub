@@ -14,6 +14,7 @@ pub mod ai;
 pub mod automation;
 pub mod battery;
 pub mod computer;
+pub mod device_services;
 pub mod energy;
 pub mod events;
 pub mod geyser;
@@ -87,7 +88,7 @@ fn start_logging(app: &tauri::App) -> tauri::AppHandle {
     handle
 }
 
-fn start_core(app: &tauri::App, handle: &tauri::AppHandle, records_root: std::path::PathBuf, mirroring_mac: bool) -> (SolarClient, BatteryState) {
+fn start_core(app: &tauri::App, handle: &tauri::AppHandle, records_root: std::path::PathBuf, mode: device_services::PhoneMode) -> (SolarClient, BatteryState) {
     let client = solar_client(handle);
 
     let inverter = InverterState::new(client.clone());
@@ -100,7 +101,9 @@ fn start_core(app: &tauri::App, handle: &tauri::AppHandle, records_root: std::pa
     let watchpower_energy = energy::watchpower::WatchPowerEnergy::new(handle, history.root().to_path_buf());
     let automation =
         AutomationState::new(automation_config, history, storage::load_saved_days(handle));
-    automation.mirroring_mac.store(mirroring_mac, std::sync::atomic::Ordering::SeqCst);
+    let paused = mode.automation_paused();
+    automation.mirroring_mac.store(paused, std::sync::atomic::Ordering::SeqCst);
+    automation.phone_direct.store(mode == device_services::PhoneMode::Direct, std::sync::atomic::Ordering::SeqCst);
     match ai::provider_count(handle) {
         Ok(count) => automation.init_ai_providers(count),
         Err(error) => {
@@ -124,23 +127,19 @@ fn start_core(app: &tauri::App, handle: &tauri::AppHandle, records_root: std::pa
     app.manage(scooter.clone());
     app.manage(site_weather.clone());
     app.manage(inverter::watchpower_history::WatchPowerHistory::new());
-    inverter::local::start(handle);
-    inverter::sources::spawn_watchpower_recorder(handle.clone());
-    battery::manager::spawn_disconnect_watcher(battery.clone(), handle.clone());
-    battery::manager::spawn_reconnect_loop(battery.clone(), handle.clone());
+    app.manage(inverter::local::LocalLink::new());
+    app.manage(device_services::DeviceServices::default());
     app.manage(AppState {
         inverter,
         battery: battery.clone(),
         automation: automation.clone(),
     });
-
-    resume::spawn(handle.clone(), automation.clone(), energy.clone(), battery.clone(), client.clone());
-    energy::runner::spawn(energy, client.clone(), handle.clone());
-    energy::watchpower::spawn(watchpower_energy, handle.clone());
     let tuya_secret = storage::get_tuya_secret().ok().flatten().unwrap_or_default();
-    let tuya = tuya::TuyaState::new(storage::load_tuya_config(handle), tuya_secret);
-    app.manage(tuya.clone());
-    tuya::runner::spawn(tuya, automation.clone(), Some(notifier.clone()), handle.clone());
+    app.manage(tuya::TuyaState::new(storage::load_tuya_config(handle), tuya_secret));
+    if !paused {
+        app.state::<device_services::DeviceServices>().start(handle);
+        battery::manager::spawn_reconnect_loop(battery.clone(), handle.clone());
+    }
     automation::runner::spawn(automation, client.clone(), battery.clone(), scooter, notifier, site_weather, handle.clone());
 
     (client, battery)
@@ -240,7 +239,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         automation::commands::switch_geyser,
         automation::commands::toggle_geyser_element,
         automation::commands::send_test_notification,
-        automation::commands::set_automation_mirroring,
+        device_services::set_phone_mode,
         energy::commands::get_energy_summary,
         energy::commands::set_bill_reading,
         energy::commands::set_active_meter,
@@ -373,7 +372,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         automation::commands::switch_geyser,
         automation::commands::toggle_geyser_element,
         automation::commands::send_test_notification,
-        automation::commands::set_automation_mirroring,
+        device_services::set_phone_mode,
         energy::commands::get_energy_summary,
         energy::commands::set_bill_reading,
         energy::commands::set_active_meter,
@@ -411,9 +410,16 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         tuya::commands::run_tuya_scene,
         mobile::find_mac,
         mobile::import_mac_setup,
-        mobile::set_direct_mode,
-        mobile::start_local_services,
     ]
+}
+
+#[cfg(target_os = "android")]
+fn bring_back_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let Some(config) = app.config().app.windows.iter().find(|window| window.label == "main") else {
+        return Ok(());
+    };
+    tauri::WebviewWindowBuilder::from_config(app, config)?.build()?;
+    Ok(())
 }
 
 #[cfg(target_os = "android")]
@@ -434,7 +440,8 @@ pub fn run() {
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir())
                 .join("records");
-            start_core(app, &handle, records_root, true);
+            let mode = device_services::PhoneMode::load(&handle);
+            start_core(app, &handle, records_root, mode);
             let remote = remote::RemoteState::new(load_remote_config(&handle).unwrap_or_default());
             app.manage(remote);
             mobile::remember_app(&handle);
@@ -443,11 +450,33 @@ pub fn run() {
         .invoke_handler(commands())
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app, event| {
-            if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
-                if code.is_none() {
-                    api.prevent_exit();
+        .run({
+            let mut main_gone = false;
+            let mut skip_this_loop = false;
+            move |app, event| match &event {
+                tauri::RunEvent::ExitRequested { api, code, .. } => {
+                    if code.is_none() {
+                        api.prevent_exit();
+                    }
                 }
+                tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main" => {
+                    main_gone = true;
+                    skip_this_loop = true;
+                }
+                tauri::RunEvent::MainEventsCleared if main_gone => {
+                    if std::mem::take(&mut skip_this_loop) {
+                        return;
+                    }
+                    if app.get_webview_window("main").is_some() {
+                        main_gone = false;
+                    } else {
+                        match bring_back_main_window(app) {
+                            Ok(()) => main_gone = false,
+                            Err(error) => tracing::warn!("could not bring the app window back yet: {error}"),
+                        }
+                    }
+                }
+                _ => {}
             }
         });
 }
@@ -472,7 +501,7 @@ pub fn run() {
                 .document_dir()
                 .unwrap_or_else(|_| std::env::temp_dir())
                 .join(&handle.package_info().name);
-            start_core(app, &handle, records_root, false);
+            start_core(app, &handle, records_root, device_services::PhoneMode::Standalone);
 
             let remote = remote::RemoteState::new(load_remote_config(&handle).unwrap_or_default());
             app.manage(remote.clone());

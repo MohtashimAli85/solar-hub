@@ -388,13 +388,13 @@ pub async fn remove_watchpower_appliance(app: AppHandle, id: String) -> Result<H
 
 const WATCHPOWER_RECORD_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
-pub fn spawn_watchpower_recorder(app: AppHandle) {
+pub fn spawn_watchpower_recorder(app: AppHandle) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         loop {
             record_all_watchpower(&app).await;
             tokio::time::sleep(WATCHPOWER_RECORD_EVERY).await;
         }
-    });
+    })
 }
 
 async fn record_all_watchpower(app: &AppHandle) {

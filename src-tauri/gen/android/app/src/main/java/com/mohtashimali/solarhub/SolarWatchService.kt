@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import android.net.wifi.WifiManager
 import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
 import android.webkit.JavascriptInterface
 import androidx.core.app.NotificationCompat
@@ -28,6 +29,7 @@ class SolarWatchService : Service() {
   private var worker: Thread? = null
   private var wakeLock: PowerManager.WakeLock? = null
   private var multicastLock: WifiManager.MulticastLock? = null
+  private var lastBringUp = 0L
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -85,10 +87,13 @@ class SolarWatchService : Service() {
     while (running) {
       val json = try {
         checkAlerts()
+      } catch (_: UnsatisfiedLinkError) {
+        ""
       } catch (error: Throwable) {
         Log.w(TAG, "check failed", error)
         ""
       }
+      if (json.isEmpty()) bringUpIfDue()
       val ready = json.isNotEmpty() && handle(json)
       val live = ready && JSONObject(json).optBoolean("live", false)
       try {
@@ -97,6 +102,13 @@ class SolarWatchService : Service() {
         return
       }
     }
+  }
+
+  private fun bringUpIfDue() {
+    val now = System.currentTimeMillis()
+    if (now - lastBringUp < BRING_UP_EVERY_MS) return
+    lastBringUp = now
+    bringUp(this)
   }
 
   private fun handle(json: String): Boolean {
@@ -108,6 +120,7 @@ class SolarWatchService : Service() {
     }
     val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     manager.notify(WATCHING_ID, watchingNotification(check.optString("status", "Watching")))
+    manager.cancel(TAP_ID)
     SolarWidget.save(this, check.optJSONObject("widget"))
     val alerts = check.optJSONArray("alerts") ?: return true
     if (!alertsEnabled(this)) return true
@@ -153,17 +166,36 @@ class SolarWatchService : Service() {
     private const val CHECK_EVERY_MS = 2 * 60 * 1000L
     private const val LIVE_EVERY_MS = 5 * 1000L
     private const val RETRY_MS = 15 * 1000L
+    private const val BRING_UP_EVERY_MS = 5 * 60 * 1000L
+    const val EXTRA_FROM_BOOT = "from_boot"
     private const val PREFS = "solar_watch"
     private const val ENABLED = "enabled"
+    private const val STANDALONE = "standalone"
 
     fun isEnabled(context: Context): Boolean =
       context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(ENABLED, true)
 
     fun alertsEnabled(context: Context): Boolean = isEnabled(context)
 
+    fun isStandalone(context: Context): Boolean =
+      context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(STANDALONE, false)
+
     fun setEnabled(context: Context, on: Boolean) {
       context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(ENABLED, on).apply()
-      start(context)
+      startIfNeeded(context)
+    }
+
+    fun setStandalone(context: Context, on: Boolean) {
+      context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(STANDALONE, on).apply()
+      startIfNeeded(context)
+    }
+
+    fun startIfNeeded(context: Context) {
+      if (isStandalone(context) || isEnabled(context)) start(context) else stop(context)
+    }
+
+    fun stop(context: Context) {
+      context.stopService(Intent(context, SolarWatchService::class.java))
     }
 
     fun start(context: Context) {
@@ -179,6 +211,18 @@ class SolarWatchService : Service() {
       }
     }
 
+    fun bringUp(context: Context) {
+      if (Settings.canDrawOverlays(context)) {
+        try {
+          context.startActivity(appIntent(context, fromBoot = true))
+          return
+        } catch (error: Exception) {
+          Log.w(TAG, "couldn't open the app in the background", error)
+        }
+      }
+      showTapToStart(context)
+    }
+
     fun showTapToStart(context: Context) {
       createChannels(context)
       val notification = NotificationCompat.Builder(context, ALERTS_CHANNEL)
@@ -187,6 +231,8 @@ class SolarWatchService : Service() {
         .setContentText("Tap to start Solar Hub")
         .setPriority(NotificationCompat.PRIORITY_HIGH)
         .setContentIntent(openApp(context))
+        .setFullScreenIntent(openApp(context), true)
+        .setOnlyAlertOnce(true)
         .setAutoCancel(true)
         .build()
       val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -209,13 +255,16 @@ class SolarWatchService : Service() {
       )
     }
 
-    private fun openApp(context: Context): PendingIntent {
-      val intent = Intent(context, MainActivity::class.java)
+    private fun appIntent(context: Context, fromBoot: Boolean): Intent =
+      Intent(context, MainActivity::class.java)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        .putExtra(EXTRA_FROM_BOOT, fromBoot)
+
+    private fun openApp(context: Context): PendingIntent {
       return PendingIntent.getActivity(
         context,
         0,
-        intent,
+        appIntent(context, fromBoot = false),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
       )
     }
@@ -231,6 +280,9 @@ class PhoneAlertsBridge(private val context: Context) {
   fun setOn(on: Boolean) = SolarWatchService.setEnabled(context, on)
 
   @JavascriptInterface
+  fun setStandalone(on: Boolean) = SolarWatchService.setStandalone(context, on)
+
+  @JavascriptInterface
   fun requestBatteryOptOut() {
     try {
       val pm = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
@@ -244,6 +296,22 @@ class PhoneAlertsBridge(private val context: Context) {
       context.startActivity(intent)
     } catch (error: Exception) {
       android.util.Log.w("SolarWatch", "battery optimisation request failed", error)
+    }
+  }
+
+  @JavascriptInterface
+  fun requestOverlayPermission() {
+    try {
+      if (android.provider.Settings.canDrawOverlays(context)) return
+      val prefs = context.getSharedPreferences("solar_watch", Context.MODE_PRIVATE)
+      if (prefs.getBoolean("overlay_asked", false)) return
+      prefs.edit().putBoolean("overlay_asked", true).apply()
+      val intent = android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+        .setData(android.net.Uri.parse("package:" + context.packageName))
+        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+      context.startActivity(intent)
+    } catch (error: Exception) {
+      android.util.Log.w("SolarWatch", "overlay permission request failed", error)
     }
   }
 }
