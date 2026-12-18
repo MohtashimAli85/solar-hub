@@ -339,9 +339,24 @@ function openEvents() {
   };
 }
 
+interface PhoneBridge {
+  setStandalone?: (on: boolean) => void;
+  setAutomationOn?: (on: boolean) => void;
+  setNotificationsOn?: (on: boolean) => void;
+}
+
+function phoneBridge(): PhoneBridge | undefined {
+  return (window as unknown as { SolarHubAlerts?: PhoneBridge }).SolarHubAlerts;
+}
+
+export function mirrorAutomationToPhone(config: { enabled: boolean; notifications_enabled: boolean }) {
+  const alerts = phoneBridge();
+  alerts?.setAutomationOn?.(config.enabled);
+  alerts?.setNotificationsOn?.(config.notifications_enabled);
+}
+
 async function setPhoneMode(mode: PhoneMode) {
-  const alerts = (window as unknown as { SolarHubAlerts?: { setStandalone?: (on: boolean) => void } }).SolarHubAlerts;
-  alerts?.setStandalone?.(mode !== "mirroring");
+  phoneBridge()?.setStandalone?.(mode !== "mirroring");
   await tauriInvoke("set_phone_mode", { mode }).catch(() => undefined);
 }
 

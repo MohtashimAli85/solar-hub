@@ -11,8 +11,14 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    SolarWatchService.activityAlive = true
     requestAccess()
     initBluetooth()
+  }
+
+  override fun onDestroy() {
+    SolarWatchService.activityAlive = false
+    super.onDestroy()
   }
 
   override fun onResume() {

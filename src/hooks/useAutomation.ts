@@ -1,4 +1,4 @@
-import { isPhoneOnItsOwn, listen, type UnlistenFn } from "@/lib/transport";
+import { isPhoneOnItsOwn, listen, mirrorAutomationToPhone, type UnlistenFn } from "@/lib/transport";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -73,6 +73,11 @@ export function useAutomation({ withInsights = false, decisionLimit = 0, enabled
     queryFn: getAutomationConfig,
   });
 
+  const loadedConfig = configQuery.data;
+  useEffect(() => {
+    if (loadedConfig) mirrorAutomationToPhone(loadedConfig);
+  }, [loadedConfig]);
+
   const insightsQuery = useQuery({
     queryKey: INSIGHTS_KEY,
     queryFn: getAutomationInsights,
@@ -111,9 +116,10 @@ export function useAutomation({ withInsights = false, decisionLimit = 0, enabled
         previous ? { ...previous, enabled: config.enabled, dry_run: config.dry_run } : previous,
       );
       void queryClient.invalidateQueries({ queryKey: ["household"] });
+      mirrorAutomationToPhone(config);
       if (isPhoneOnItsOwn() && !wasEnabled && config.enabled) {
         (window as unknown as { SolarHubAlerts?: { requestBatteryOptOut?: () => void } }).SolarHubAlerts?.requestBatteryOptOut?.();
-        (window as unknown as { SolarHubAlerts?: { requestOverlayPermission?: () => void } }).SolarHubAlerts?.requestOverlayPermission?.();
+        (window as unknown as { SolarHubAlerts?: { requestOverlayPermissionOnce?: () => void } }).SolarHubAlerts?.requestOverlayPermissionOnce?.();
       }
     },
   });
