@@ -339,6 +339,7 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "save_last_bill_units" => {
             to_json(en::save_last_bill_units(app.clone(), app.state(), app.state(), arg(args, "start")?, arg(args, "values")?, arg(args, "sn")?).await)
         }
+        "onboard_bill" => to_json(en::onboard_bill(app.clone(), app.state(), app.state(), arg(args, "entry")?, arg(args, "sn")?).await),
         "set_meters" => to_json(en::set_meters(app.clone(), app.state(), app.state(), arg(args, "meters")?, arg(args, "sn")?).await),
         "set_bill_rates" => to_json(
             en::set_bill_rates(app.clone(), app.state(), app.state(), arg(args, "fpa")?, arg(args, "qtr")?, arg(args, "adjustment")?, arg(args, "sn")?).await,

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import {
   assignMeterRange,
+  onboardBill,
   getEnergySummary,
   removeMeterAssignment,
   removeMeterReading,
@@ -15,7 +16,7 @@ import {
   setStandbyWatts,
   setMeterAlert,
 } from "@/lib/tauri";
-import type { EnergySummary, MeterInfo, MeterNumber } from "@/lib/types";
+import type { BillEntry, EnergySummary, MeterInfo, MeterNumber } from "@/lib/types";
 
 export function energyEventName(sn?: string): string {
   if (sn === undefined) return "energy://updated";
@@ -111,6 +112,11 @@ export function useEnergyUnits(sn?: string) {
     onSuccess: store,
   });
 
+  const saveBill = useMutation({
+    mutationFn: (entry: BillEntry) => onboardBill(entry, sn),
+    onSuccess: store,
+  });
+
   const removeReading = useMutation({
     mutationFn: (at: string) => removeMeterReading(at, sn),
     onSuccess: store,
@@ -130,5 +136,6 @@ export function useEnergyUnits(sn?: string) {
     saveBillUnits,
     saveMeters,
     saveRates,
+    saveBill,
   };
 }

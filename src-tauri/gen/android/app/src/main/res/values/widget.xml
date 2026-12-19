@@ -2,6 +2,8 @@
 <resources>
     <string name="widget_title">Solar Hub</string>
     <string name="widget_description">Solar, load, battery and grid at a glance</string>
+    <string name="bill_widget_title">Electricity bill</string>
+    <string name="bill_widget_description">Expected bill and units on each meter</string>
 
     <style name="WidgetStat">
         <item name="android:layout_width">0dp</item>

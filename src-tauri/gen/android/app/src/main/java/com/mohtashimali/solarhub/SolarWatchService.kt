@@ -142,6 +142,7 @@ class SolarWatchService : Service() {
     val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     manager.notify(WATCHING_ID, watchingNotification(check.optString("status", "Watching")))
     SolarWidget.save(this, check.optJSONObject("widget"))
+    BillWidget.save(this, check.optJSONObject("bill"))
     val alerts = check.optJSONArray("alerts") ?: return true
     for (index in 0 until alerts.length()) alerts.optJSONObject(index)?.let { post(it) }
     return true

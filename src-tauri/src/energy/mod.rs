@@ -15,7 +15,7 @@ use tokio::sync::{Mutex, Notify};
 
 use crate::automation::history::HistoryStore;
 use records::EnergyRecords;
-use tariff::{expected_bill, savings, BillEstimate, BillRates, PeriodSavings, PeriodUsage};
+use tariff::{expected_bill, savings, BillEstimate, BillRates, BillStatement, PeriodSavings, PeriodUsage};
 use units::{
     bill_period, compute_day, counted_since, meter_balance, meters_now, per_meter, split_day, BillPeriod, DayUnits, HourUnits, MeterAssignment,
     BilledUnits, MeterBalance, MeterReading, MetersNow, PerMeter, Reading, UnitPoint, MAX_METERS,
@@ -75,6 +75,9 @@ pub struct EnergyConfig {
     /// Alert when the meter in use passes this many units in a bill; `None` is off.
     #[serde(default = "default_meter_alert_units")]
     pub meter_alert_units: Option<f64>,
+    /// The printed bills entered so far, oldest first, that the rates are tuned to.
+    #[serde(default)]
+    pub statements: Vec<BillStatement>,
 }
 
 impl Default for EnergyConfig {
@@ -86,6 +89,7 @@ impl Default for EnergyConfig {
             rates: BillRates::default(),
             meters: vec![MeterInfo { id: 1, name: None }],
             meter_alert_units: default_meter_alert_units(),
+            statements: Vec::new(),
         }
     }
 }
@@ -612,6 +616,7 @@ mod tests {
             rates: BillRates::default(),
             meters: Vec::new(),
             meter_alert_units: None,
+            statements: Vec::new(),
         };
         assert_eq!(odd.reading(), Reading { day: 28, time: NaiveTime::MIN });
     }

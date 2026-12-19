@@ -7,6 +7,7 @@ import type {
   AiProviderTestResult,
   ApplianceSpec,
   AppSettings,
+  BillEntry,
   AutomationConfig,
   AutomationDecision,
   AutomationInsights,
@@ -289,6 +290,8 @@ export const saveMeterReadings = (
 
 export const saveLastBillUnits = (start: string | null, values: Record<number, number>, sn?: string) =>
   invoke<EnergySummary>("save_last_bill_units", withSn({ start, values }, sn));
+
+export const onboardBill = (entry: BillEntry, sn?: string) => invoke<EnergySummary>("onboard_bill", withSn({ entry }, sn));
 
 export const setBillRates = (fpa: number, qtr: number, adjustment: number, sn?: string) =>
   invoke<EnergySummary>("set_bill_rates", withSn({ fpa, qtr, adjustment }, sn));

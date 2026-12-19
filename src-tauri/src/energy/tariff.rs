@@ -1,4 +1,4 @@
-use chrono::NaiveDateTime;
+use chrono::{NaiveDate, NaiveDateTime};
 use serde::ser::{SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
 
@@ -34,13 +34,77 @@ pub struct BillRates {
     pub fpa_per_unit: f64,
     pub qtr_per_unit: f64,
     pub adjustment_per_unit: f64,
+    /// How far the printed bills run from the slab table above (subsidy
+    /// changes, rounding in the tariff order), learned from the bills entered.
+    #[serde(default = "no_scale")]
+    pub scale: f64,
+    /// The newer bills charge the fuel adjustment (FFCA) on this bill's own
+    /// units rather than the units of two bills back.
+    #[serde(default)]
+    pub fpa_current: bool,
+}
+
+fn no_scale() -> f64 {
+    1.0
 }
 
 impl Default for BillRates {
     /// From the Sep 2026 bills.
     fn default() -> Self {
-        Self { fpa_per_unit: 2.0581, qtr_per_unit: 0.43, adjustment_per_unit: -0.3695 }
+        Self { fpa_per_unit: 2.0581, qtr_per_unit: 0.43, adjustment_per_unit: -0.3695, scale: 1.0, fpa_current: false }
     }
+}
+
+/// What one printed bill said, kept so the rates can be tuned to it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct BillStatement {
+    #[serde(default = "first_meter")]
+    pub meter: u8,
+    pub reading_date: NaiveDate,
+    pub units: f64,
+    pub protected: bool,
+    /// Grand total, without arrears.
+    pub total: f64,
+    /// Fuel adjustment (FPA/FFCA) in rupees, with its taxes, and the units it was charged on.
+    pub fpa: f64,
+    pub fpa_units: f64,
+}
+
+fn first_meter() -> u8 {
+    1
+}
+
+const SCALE_STATEMENTS: usize = 3;
+
+impl BillStatement {
+    fn modelled(&self, rates: &BillRates) -> f64 {
+        meter_bill(self.units, 0.0, self.protected, &BillRates { scale: 1.0, ..*rates }).total
+    }
+}
+
+/// Tunes `rates` to the bills entered (oldest first): the fuel adjustment from
+/// the newest bill that has one, and the scale from the last few bills'
+/// charges against what the slab table says.
+pub fn calibrate(statements: &[BillStatement], rates: &BillRates) -> BillRates {
+    let mut tuned = *rates;
+    if let Some(bill) = statements.iter().rev().find(|bill| bill.fpa > 0.0 && bill.fpa_units > 0.0) {
+        tuned.fpa_per_unit = bill.fpa / (bill.fpa_units * (1.0 + ED_RATE + GST_RATE));
+        tuned.fpa_current = bill.fpa_units.round() == bill.units.round();
+    }
+    let scales: Vec<f64> = statements
+        .iter()
+        .rev()
+        .take(SCALE_STATEMENTS)
+        .filter(|bill| bill.units > 0.0)
+        .filter_map(|bill| {
+            let modelled = bill.modelled(rates);
+            (modelled > 0.0 && bill.total > bill.fpa).then(|| (bill.total - bill.fpa) / modelled)
+        })
+        .collect();
+    if !scales.is_empty() {
+        tuned.scale = (scales.iter().sum::<f64>() / scales.len() as f64).clamp(0.5, 2.0);
+    }
+    tuned
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
@@ -82,7 +146,7 @@ pub fn meter_bill(units: f64, fpa_units: f64, protected: bool, rates: &BillRates
             .unwrap_or(UNPROTECTED_SLABS[UNPROTECTED_SLABS.len() - 1]);
         (units * rate, fixed)
     };
-    let fixed = fixed_per_kw * SANCTIONED_LOAD_KW;
+    let (energy, fixed) = (energy * rates.scale, fixed_per_kw * SANCTIONED_LOAD_KW * rates.scale);
     let adjustment = units * rates.adjustment_per_unit;
     let surcharges = units * rates.qtr_per_unit + adjustment;
     let duty = (energy + adjustment) * ED_RATE;
@@ -161,8 +225,14 @@ fn protected_at(units: &[PerMeter], index: usize, meter: u8) -> bool {
     units[from..=index].iter().all(|period| per_meter(period, meter) <= PROTECTED_LIMIT_UNITS)
 }
 
+/// The units the fuel adjustment is charged on for the period at `index`.
+fn fpa_basis(units: &[PerMeter], index: usize, rates: &BillRates) -> PerMeter {
+    let back = if rates.fpa_current { Some(index) } else { index.checked_sub(2) };
+    back.map_or([0.0; MAX_METERS], |back| units[back])
+}
+
 fn bills_for(units: &[PerMeter], index: usize, meters: &[u8], rates: &BillRates) -> f64 {
-    let fpa = index.checked_sub(2).map_or([0.0; MAX_METERS], |back| units[back]);
+    let fpa = fpa_basis(units, index, rates);
     meters.iter().fold(0.0, |total, id| {
         total + meter_bill(per_meter(&units[index], *id), per_meter(&fpa, *id), protected_at(units, index, *id), rates).total
     })
@@ -247,7 +317,7 @@ pub fn expected_bill(
     let mut units: Vec<PerMeter> = history.iter().map(|period| period.units).collect();
     let index = units.len() - 1;
     units[index] = expected;
-    let fpa = index.checked_sub(2).map_or([0.0; MAX_METERS], |back| units[back]);
+    let fpa = fpa_basis(&units, index, rates);
     let bills: Vec<(u8, MeterBill)> = meters
         .iter()
         .map(|id| (*id, meter_bill(per_meter(&expected, *id), per_meter(&fpa, *id), protected_at(&units, index, *id), rates)))
@@ -280,11 +350,45 @@ mod tests {
 
     #[test]
     fn matches_the_jul_2026_bill_above_100_units() {
-        let rates = BillRates { fpa_per_unit: 0.3364, qtr_per_unit: 0.43, adjustment_per_unit: -206.51 / 104.0 };
+        let rates = BillRates { fpa_per_unit: 0.3364, qtr_per_unit: 0.43, adjustment_per_unit: -206.51 / 104.0, ..BillRates::default() };
         let bill = meter_bill(104.0, 63.0, true, &rates);
         assert!(near(bill.energy, 1106.04, 0.01), "first 100 units keep the 10.54 rate");
         assert!(near(bill.fixed, 600.0, 0.01));
         assert!(near(bill.total, 1863.0, 1.0), "bill says 1863, got {}", bill.total);
+    }
+
+    fn statement(month: u32, units: f64, total: f64, fpa: f64, fpa_units: f64) -> BillStatement {
+        let reading_date = NaiveDate::from_ymd_opt(2026, month, 13).unwrap();
+        BillStatement { meter: 1, reading_date, units, protected: false, total, fpa, fpa_units }
+    }
+
+    #[test]
+    fn calibrated_rates_predict_the_nov_and_dec_2026_bills_within_5_percent() {
+        let nov = statement(11, 61.0, 2708.0, 258.65, 91.0);
+        let dec = statement(12, 41.0, 1976.0, 140.02, 41.0);
+        let rates = calibrate(&[nov, dec], &BillRates::default());
+        assert!(rates.fpa_current, "the Dec bill charges the FFCA on its own 41 units");
+        let guess = |units: f64, fpa_units: f64| meter_bill(units, fpa_units, false, &rates).total;
+        for (bill, fpa_units) in [(nov, 91.0), (dec, 41.0)] {
+            let guess = guess(bill.units, fpa_units);
+            assert!((guess - bill.total).abs() / bill.total < 0.05, "{} units: bill says {}, got {guess}", bill.units, bill.total);
+        }
+    }
+
+    #[test]
+    fn one_bill_is_enough_to_tune_the_slab_table_for_the_next() {
+        let rates = calibrate(&[statement(11, 61.0, 2708.0, 258.65, 91.0)], &BillRates::default());
+        assert!(!rates.fpa_current);
+        let dec = meter_bill(41.0, 0.0, false, &rates).total + 140.02;
+        assert!((dec - 1976.0).abs() / 1976.0 < 0.05, "Dec bill says 1976, got {dec}");
+    }
+
+    #[test]
+    fn fpa_follows_the_bills_own_units_once_the_bill_says_so() {
+        let current = BillRates { fpa_current: true, ..BillRates::default() };
+        let units = [[10.0, 0.0, 0.0, 0.0], [20.0, 0.0, 0.0, 0.0], [30.0, 0.0, 0.0, 0.0]];
+        assert_eq!(fpa_basis(&units, 2, &current)[0], 30.0);
+        assert_eq!(fpa_basis(&units, 2, &BillRates::default())[0], 10.0);
     }
 
     #[test]

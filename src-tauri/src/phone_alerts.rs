@@ -9,6 +9,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use crate::energy::watchpower::WatchPowerEnergy;
+use crate::energy::EnergySummary;
 use crate::inverter::local::LocalLink;
 use crate::inverter::sources::{load_saved_login, without_hidden};
 use crate::inverter::watchpower::{WatchPowerClient, WatchPowerDevice, WatchPowerReading};
@@ -256,6 +257,54 @@ pub struct Check {
     pub live: bool,
     /// What the home-screen widget shows; `None` until an inverter has been read.
     pub widget: Option<WidgetSnapshot>,
+    /// What the bill widget shows; `None` while the phone has no unit counts.
+    pub bill: Option<BillSnapshot>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct BillMeterSnapshot {
+    pub name: String,
+    pub units: f64,
+    pub bill: Option<f64>,
+    pub active: bool,
+}
+
+/// This bill's units and expected amount, for the bill home-screen widget.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct BillSnapshot {
+    pub total: Option<f64>,
+    pub until: Option<String>,
+    pub meters: Vec<BillMeterSnapshot>,
+    pub today_kwh: Option<f64>,
+}
+
+impl BillSnapshot {
+    fn new(summary: &EnergySummary) -> Option<Self> {
+        if !summary.configured || summary.bill.is_none() {
+            return None;
+        }
+        let many = summary.configured_meters.len() > 1;
+        let meters = summary
+            .configured_meters
+            .iter()
+            .map(|meter| BillMeterSnapshot {
+                name: match meter.name.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
+                    Some(name) => name.to_string(),
+                    None if many => format!("Meter {}", meter.id),
+                    None => "Meter".to_string(),
+                },
+                units: summary.meter_units(meter.id),
+                bill: summary.expected_bill.as_ref().map(|estimate| estimate.meter(meter.id).total),
+                active: many && summary.active_meter == Some(meter.id),
+            })
+            .collect();
+        Some(BillSnapshot {
+            total: summary.expected_bill.as_ref().map(|estimate| estimate.total),
+            until: summary.expected_bill.as_ref().map(|estimate| estimate.end.format("%-d %b").to_string()),
+            meters,
+            today_kwh: summary.today.as_ref().map(|today| today.grid.grid_kwh),
+        })
+    }
 }
 
 /// Totals across the inverters, for the home-screen widget.
@@ -290,7 +339,7 @@ impl WidgetSnapshot {
 
 impl Check {
     fn quiet(status: &str) -> Self {
-        Check { status: status.to_string(), alerts: Vec::new(), live: false, widget: None }
+        Check { status: status.to_string(), alerts: Vec::new(), live: false, widget: None, bill: None }
     }
 }
 
@@ -378,12 +427,16 @@ async fn check_inverters(app: &AppHandle) -> Check {
             })
             .collect()
     };
+    let mut bill = None;
     if let Some(energy) = app.try_state::<WatchPowerEnergy>() {
         for device in &devices {
             // The units are only counted here when the phone runs on its own;
             // a phone paired with a computer has no summary and stays quiet.
             let Some(state) = energy.existing(&device.sn).await else { continue };
             let Some(summary) = state.summary().await else { continue };
+            if bill.is_none() {
+                bill = BillSnapshot::new(&summary);
+            }
             if let Some(alert) = state.due_meter_alert(&summary).await {
                 alerts.push(Alert {
                     tag: format!("{}:meter", device.sn),
@@ -398,7 +451,7 @@ async fn check_inverters(app: &AppHandle) -> Check {
         [device] => format!("Watching {}", device.display_name()),
         _ => format!("Watching {} inverters", devices.len()),
     };
-    Check { status, alerts, live, widget }
+    Check { status, alerts, live, widget, bill }
 }
 
 #[cfg(test)]

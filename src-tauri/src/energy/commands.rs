@@ -2,10 +2,11 @@ use std::collections::HashMap;
 
 use tauri::{AppHandle, State};
 
-use chrono::NaiveDateTime;
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
+use serde::Deserialize;
 
-use super::tariff::BillRates;
-use super::units::{per_meter_from, BilledUnits, MeterAssignment, MeterReading, MeterSwitch, MAX_METERS};
+use super::tariff::{calibrate, BillRates, BillStatement, PROTECTED_LIMIT_UNITS, PROTECTED_MONTHS};
+use super::units::{BilledUnits, MeterAssignment, MeterReading, MeterSwitch, PerMeter, Reading, MAX_METERS, per_meter_from};
 use super::watchpower::{event_name, WatchPowerEnergy};
 use super::{parse_reading_time, switch_time, EnergyConfig, MeterInfo, EnergyState, EnergySummary, MAX_METER_ALERT_UNITS, MAX_STANDBY_W};
 use crate::events;
@@ -329,6 +330,155 @@ pub async fn save_last_bill_units(
     Ok(summary)
 }
 
+/// One printed bill, as typed in. Everything but the readings is optional:
+/// more of it gives better forecasts, none of it blocks the setup.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BillEntry {
+    /// The meter's number; one that isn't set up yet is added (with `name`).
+    pub meter: u8,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The bill's reading date, `YYYY-MM-DD`.
+    pub reading_date: String,
+    pub previous_reading: f64,
+    pub present_reading: f64,
+    /// Units billed; the difference of the readings when not given.
+    #[serde(default)]
+    pub units: Option<f64>,
+    /// Grand total, without arrears.
+    #[serde(default)]
+    pub total: Option<f64>,
+    /// Fuel adjustment (FPA or FFCA) in rupees, and the units it was charged on.
+    #[serde(default)]
+    pub fpa: Option<f64>,
+    #[serde(default)]
+    pub fpa_units: Option<f64>,
+    /// Units of the months before this bill, oldest first (the bill's history table).
+    #[serde(default)]
+    pub history: Vec<f64>,
+}
+
+/// Starts of the bill periods ending at `end`, newest first: the bill's own
+/// period, then the ones before it.
+fn periods_back(reading: Reading, end: NaiveDateTime, count: usize) -> Vec<NaiveDateTime> {
+    let mut starts = Vec::with_capacity(count);
+    let mut edge = end;
+    for _ in 0..count {
+        edge = reading.period_start(edge - Duration::seconds(1));
+        starts.push(edge);
+    }
+    starts
+}
+
+/// Whether the meter was still on protected rates for the bill: no month over
+/// the limit in the bill and the months before it (those known).
+fn protected_for(units: f64, history: &[f64]) -> bool {
+    let known = history.len().min(PROTECTED_MONTHS - 1);
+    units <= PROTECTED_LIMIT_UNITS && history[history.len() - known..].iter().all(|month| *month <= PROTECTED_LIMIT_UNITS)
+}
+
+fn reading_with(existing: &[MeterReading], at: NaiveDateTime, meter: u8, value: f64) -> MeterReading {
+    let mut registers = existing.iter().find(|reading| reading.at == at).map_or([0.0; MAX_METERS], |reading| reading.registers);
+    registers[usize::from(meter) - 1] = value;
+    MeterReading { at, registers }
+}
+
+fn billed_with(existing: &[BilledUnits], start: NaiveDateTime, meter: u8, units: f64) -> BilledUnits {
+    let mut all: PerMeter = existing.iter().find(|bill| bill.start.date() == start.date()).map_or([0.0; MAX_METERS], |bill| bill.units);
+    all[usize::from(meter) - 1] = units;
+    BilledUnits { start, units: all }
+}
+
+/// Sets a meter up from its printed bill in one go: the meter itself, the
+/// reading day, the readings on both ends of the bill (so tracking starts at
+/// the bill's present reading), the units of this and the earlier months, and
+/// the rates tuned to the bill's charges.
+#[tauri::command]
+pub async fn onboard_bill(
+    app: AppHandle,
+    state: State<'_, EnergyState>,
+    watchpower: State<'_, WatchPowerEnergy>,
+    entry: BillEntry,
+    sn: Option<String>,
+) -> Result<EnergySummary, String> {
+    let target = target(&app, &state, &watchpower, sn).await?;
+    let state = &target.state;
+    let numbers = [entry.previous_reading, entry.present_reading];
+    let optional = [entry.units, entry.total, entry.fpa, entry.fpa_units];
+    if numbers.iter().chain(entry.history.iter()).chain(optional.iter().flatten()).any(|value| !value.is_finite() || *value < 0.0) {
+        return Err("Enter the readings, units and charges as plain numbers.".into());
+    }
+    if entry.present_reading < entry.previous_reading {
+        return Err("The present reading can't be lower than the previous one.".into());
+    }
+    if !(1..=MAX_METERS as u8).contains(&entry.meter) {
+        return Err(format!("Meter numbers run from 1 to {MAX_METERS}."));
+    }
+    let date = NaiveDate::parse_from_str(entry.reading_date.trim(), "%Y-%m-%d").map_err(|_| "Pick the bill's reading date.".to_string())?;
+    let now = state.now().await;
+    if date > now.date() {
+        return Err("The reading date hasn't come yet.".into());
+    }
+
+    let mut config = state.config().await;
+    let name = entry.name.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(str::to_string);
+    match config.meters.iter_mut().find(|meter| meter.id == entry.meter) {
+        Some(meter) => {
+            if name.is_some() {
+                meter.name = name;
+            }
+        }
+        None => config.meters.push(MeterInfo { id: entry.meter, name }),
+    }
+    config.meters = clean_meters(config.meters)?;
+    config.bill_reading_day = date.day().clamp(1, 28);
+    let reading = config.reading();
+    let end = reading.period_start(date.and_hms_opt(23, 59, 59).unwrap_or_default());
+
+    let units = entry.units.unwrap_or_else(|| (entry.present_reading - entry.previous_reading).round()).round();
+    let starts = periods_back(reading, end, entry.history.len() + 1);
+    let start = starts[0];
+
+    let readings = state.records.meter_readings();
+    let current_start = reading.period_start(now);
+    if end == current_start {
+        for old in readings.iter().filter(|old| old.at != end && (old.at - end).num_days().abs() <= OPENING_WINDOW_DAYS) {
+            state.records.remove_reading(old.at)?;
+        }
+    }
+    state.records.add_reading(reading_with(&readings, start, entry.meter, entry.previous_reading))?;
+    state.records.add_reading(reading_with(&readings, end, entry.meter, entry.present_reading))?;
+
+    let billed = state.records.billed_units();
+    let months = std::iter::once(units).chain(entry.history.iter().rev().copied());
+    let bills: Vec<BilledUnits> = starts.iter().zip(months).map(|(start, units)| billed_with(&billed, *start, entry.meter, units)).collect();
+    state.records.set_many_billed_units(bills)?;
+
+    if let Some(total) = entry.total.filter(|total| *total > 0.0) {
+        let statement = BillStatement {
+            meter: entry.meter,
+            reading_date: end.date(),
+            units,
+            protected: protected_for(units, &entry.history),
+            total,
+            fpa: entry.fpa.unwrap_or(0.0),
+            fpa_units: entry.fpa_units.unwrap_or(0.0),
+        };
+        config.statements.retain(|old| (old.reading_date, old.meter) != (statement.reading_date, statement.meter));
+        config.statements.push(statement);
+        config.statements.sort_by_key(|old| old.reading_date);
+        let skip = config.statements.len().saturating_sub(MAX_STATEMENTS);
+        config.statements.drain(..skip);
+        config.rates = calibrate(&config.statements, &config.rates);
+    }
+
+    let summary = save(&app, &target, config).await?;
+    state.wake.notify_one();
+    Ok(summary)
+}
+
+const MAX_STATEMENTS: usize = 8;
+
 #[tauri::command]
 pub async fn set_bill_rates(
     app: AppHandle,
@@ -344,9 +494,9 @@ pub async fn set_bill_rates(
     if [fpa, qtr, adjustment].iter().any(|value| !value.is_finite()) {
         return Err("Enter each rate as a number.".into());
     }
-    let rates = BillRates { fpa_per_unit: fpa, qtr_per_unit: qtr, adjustment_per_unit: adjustment };
-    let config = EnergyConfig { rates, ..state.config().await };
-    save(&app, &target, config).await
+    let current = state.config().await;
+    let rates = BillRates { fpa_per_unit: fpa, qtr_per_unit: qtr, adjustment_per_unit: adjustment, ..current.rates };
+    save(&app, &target, EnergyConfig { rates, ..current }).await
 }
 
 #[tauri::command]
@@ -371,6 +521,24 @@ mod tests {
 
     fn meter(id: u8, name: Option<&str>) -> MeterInfo {
         MeterInfo { id, name: name.map(str::to_string) }
+    }
+
+    #[test]
+    fn bill_periods_run_back_from_the_reading_date() {
+        let reading = Reading { day: 13, time: chrono::NaiveTime::from_hms_opt(11, 57, 0).unwrap() };
+        let end = NaiveDate::from_ymd_opt(2026, 12, 13).unwrap().and_hms_opt(11, 57, 0).unwrap();
+        let starts: Vec<String> = periods_back(reading, end, 3).iter().map(|start| start.format("%Y-%m-%d").to_string()).collect();
+        assert_eq!(starts, ["2026-11-13", "2026-10-13", "2026-09-13"]);
+    }
+
+    #[test]
+    fn one_month_over_200_in_the_last_six_keeps_the_meter_unprotected() {
+        let history = [28.0, 88.0, 67.0, 78.0, 108.0, 168.0, 184.0, 176.0, 215.0, 91.0, 209.0, 61.0];
+        assert!(!protected_for(41.0, &history));
+        assert!(protected_for(41.0, &history[..5]));
+        assert!(protected_for(41.0, &[]));
+        assert!(!protected_for(250.0, &[]));
+        assert!(protected_for(41.0, &[300.0, 50.0, 50.0, 50.0, 50.0, 50.0]));
     }
 
     #[test]

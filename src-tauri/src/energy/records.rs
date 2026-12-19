@@ -176,9 +176,16 @@ impl EnergyRecords {
 
     /// Saves one bill's units, replacing whatever was saved for the same bill.
     pub fn set_billed_units(&self, bill: BilledUnits) -> Result<(), String> {
+        self.set_many_billed_units(vec![bill])
+    }
+
+    /// Saves several bills' units at once, replacing whatever was saved for the same bills.
+    pub fn set_many_billed_units(&self, bills: Vec<BilledUnits>) -> Result<(), String> {
         let mut billed = self.billed_units();
-        billed.retain(|existing| existing.start.date() != bill.start.date());
-        billed.push(bill);
+        for bill in bills {
+            billed.retain(|existing| existing.start.date() != bill.start.date());
+            billed.push(bill);
+        }
         billed.sort_by_key(|bill| bill.start);
         let path = self.billed_path();
         let units: Vec<PerMeter> = billed.iter().map(|bill| bill.units).collect();

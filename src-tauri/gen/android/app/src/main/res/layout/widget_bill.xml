@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/bill_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_background"
+    android:orientation="vertical"
+    android:padding="14dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/bill_widget_title"
+            android:textColor="#8A9094"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/bill_updated"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text=""
+            android:textColor="#8A9094"
+            android:textSize="11sp" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/bill_total"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:maxLines="1"
+        android:text="--"
+        android:textColor="#FFFFFF"
+        android:textSize="30sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/bill_until"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:maxLines="1"
+        android:text=""
+        android:textColor="#8A9094"
+        android:textSize="12sp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="bottom"
+        android:orientation="horizontal"
+        android:paddingTop="8dp">
+
+        <LinearLayout android:id="@+id/bill_meter_1" style="@style/WidgetStat" android:visibility="gone">
+            <TextView android:id="@+id/bill_units_1" style="@style/WidgetValue" android:text="--" />
+            <TextView android:id="@+id/bill_name_1" style="@style/WidgetLabel" android:maxLines="1" android:ellipsize="end" />
+        </LinearLayout>
+
+        <LinearLayout android:id="@+id/bill_meter_2" style="@style/WidgetStat" android:visibility="gone">
+            <TextView android:id="@+id/bill_units_2" style="@style/WidgetValue" android:text="--" />
+            <TextView android:id="@+id/bill_name_2" style="@style/WidgetLabel" android:maxLines="1" android:ellipsize="end" />
+        </LinearLayout>
+
+        <LinearLayout android:id="@+id/bill_meter_3" style="@style/WidgetStat" android:visibility="gone">
+            <TextView android:id="@+id/bill_units_3" style="@style/WidgetValue" android:text="--" />
+            <TextView android:id="@+id/bill_name_3" style="@style/WidgetLabel" android:maxLines="1" android:ellipsize="end" />
+        </LinearLayout>
+
+        <LinearLayout android:id="@+id/bill_meter_4" style="@style/WidgetStat" android:visibility="gone">
+            <TextView android:id="@+id/bill_units_4" style="@style/WidgetValue" android:text="--" />
+            <TextView android:id="@+id/bill_name_4" style="@style/WidgetLabel" android:maxLines="1" android:ellipsize="end" />
+        </LinearLayout>
+
+        <LinearLayout android:id="@+id/bill_meter_today" style="@style/WidgetStat">
+            <TextView android:id="@+id/bill_units_today" style="@style/WidgetValue" android:text="--" />
+            <TextView style="@style/WidgetLabel" android:text="Today" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

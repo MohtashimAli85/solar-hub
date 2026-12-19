@@ -1,5 +1,6 @@
 import { CircleCheck, TriangleAlert } from "lucide-react";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
+import { BillSetup } from "@/components/settings/BillSetup";
 import { SettingsCard } from "@/components/settings/SettingsCard";
 import { FormFooter } from "@/components/settings/SettingsForms";
 import { InfoHint } from "@/components/shared/InfoHint";
@@ -393,6 +394,14 @@ function MeterSettings({ sn }: { sn?: string }) {
 
   return (
     <FieldGroup className="gap-6">
+      <SettingsSection
+        title="Set up from a bill"
+        hint="Type in a printed bill and the app sets up the rest."
+        info="Fills in the reading day, the meter's readings and units, and tunes the bill forecast to the charges on the bill. Enter the latest bill; older months can come from its history table."
+      >
+        <BillSetup sn={sn} />
+      </SettingsSection>
+      <FieldSeparator />
       <SettingsSection title="Reading day" hint="When the meters are read each month.">
         <ReadingPicker
           day={summary.bill_reading_day}

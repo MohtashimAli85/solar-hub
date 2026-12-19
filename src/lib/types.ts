@@ -733,6 +733,21 @@ export interface BillRates {
   fpa_per_unit: number;
   qtr_per_unit: number;
   adjustment_per_unit: number;
+  scale: number;
+  fpa_current: boolean;
+}
+
+export interface BillEntry {
+  meter: MeterNumber;
+  name: string | null;
+  reading_date: string;
+  previous_reading: number;
+  present_reading: number;
+  units: number | null;
+  total: number | null;
+  fpa: number | null;
+  fpa_units: number | null;
+  history: number[];
 }
 
 export interface MeterBill {
