@@ -2,8 +2,10 @@ use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
 
 use super::{
+    belief::{By, GeyserNow, OffHold},
+    boost::BoostState,
     load_options, Appliance, BurstSlot, CheckState, Change, Detector, ElementsBelief, EvCheck, EvDecision, EvSoc, GeyserCheck, GeyserIntent,
-    topups::TopUps, HotplateRun, Hold, LoadKind, LoadsMemory, HOTPLATE_CONFIRM_MINUTES, HOTPLATE_MAX_W, HOTPLATE_MIN_W, MAX_GAP_MINUTES, SAVED_LOADS_FRESH_MINUTES,
+    topups::TopUps, HotplateRun, Hold, LoadKind, LoadsMemory, HOLD_HEAT_MINUTES, HOTPLATE_CONFIRM_MINUTES, HOTPLATE_MAX_W, HOTPLATE_MIN_W, MAX_GAP_MINUTES, SAVED_LOADS_FRESH_MINUTES,
 };
 use crate::automation::config::AutomationConfig;
 use crate::automation::history::Sample;
@@ -25,6 +27,10 @@ struct SavedGeyser {
     night_warned_at: Option<NaiveDate>,
     #[serde(default)]
     night_until: Option<NaiveDateTime>,
+    #[serde(default)]
+    run_minutes: Option<i64>,
+    #[serde(default)]
+    run_day: bool,
     off_known_at: Option<NaiveDateTime>,
     no_draw: u32,
     on_now: bool,
@@ -38,7 +44,9 @@ struct SavedGeyser {
     #[serde(default)]
     topups: TopUps,
     #[serde(default)]
-    resolve: Option<(NaiveDate, u8)>,
+    asked_unsure_on: Option<NaiveDate>,
+    #[serde(default)]
+    unproven: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -89,6 +97,22 @@ pub struct SavedDay {
     hotplate: SavedHotplate,
     #[serde(default)]
     holds: Vec<Hold>,
+    #[serde(default)]
+    elements_hot: bool,
+    #[serde(default)]
+    elements_drawing: bool,
+    #[serde(default)]
+    no_room_s: f64,
+    #[serde(default)]
+    stranger_w: Option<f64>,
+    #[serde(default)]
+    held: Option<OffHold>,
+    #[serde(default)]
+    boost: BoostState,
+    #[serde(default)]
+    by: Option<(By, NaiveDateTime)>,
+    #[serde(default)]
+    seen: Option<GeyserNow>,
 }
 
 impl SavedDay {
@@ -139,7 +163,9 @@ impl LoadsMemory {
                 night_done: geyser.night_done,
                 night_off_at: geyser.night_off_at,
                 night_warned_at: geyser.night_warned_at,
-                night_until: geyser.night_hold,
+                night_until: geyser.run_end,
+                run_minutes: geyser.run_end.map(|_| geyser.run_minutes),
+                run_day: geyser.run_day,
                 off_known_at: geyser.off_known_at,
                 no_draw: geyser.no_draw,
                 on_now: geyser.on_now,
@@ -148,7 +174,8 @@ impl LoadsMemory {
                 burst_run: geyser.burst_run,
                 burst_day: geyser.burst_day,
                 topups: geyser.topups.clone(),
-                resolve: geyser.resolve,
+                asked_unsure_on: geyser.asked_unsure_on,
+                unproven: geyser.unproven,
             },
             ev: SavedEv {
                 soc: self.ev.soc.clone(),
@@ -169,6 +196,14 @@ impl LoadsMemory {
                 weak_notified: self.hotplate.weak_notified,
             },
             holds: self.holds.clone(),
+            elements_hot: self.elements.hot,
+            elements_drawing: self.detector.running(LoadKind::Geyser).is_some(),
+            no_room_s: geyser.no_room.filter(|(at, _)| *at == self.elements.at).map_or(0.0, |(_, seconds)| seconds),
+            stranger_w: geyser.stranger_w,
+            held: self.held,
+            boost: self.boost.clone(),
+            by: self.by,
+            seen: self.seen.clone(),
         })
     }
 
@@ -180,6 +215,9 @@ impl LoadsMemory {
             return false;
         }
         let today = now.date();
+        self.held = saved.held;
+        self.boost = saved.boost.clone();
+        self.restore_elements(&saved, now);
         if saved.day != today {
             return self.restore_night(saved, today);
         }
@@ -187,15 +225,8 @@ impl LoadsMemory {
         self.last_at = Some(self.last_at.map_or(saved.at, |at| at.max(saved.at)));
         self.geyser_delivered_wh = self.geyser_delivered_wh.max(saved.delivered_wh);
         self.geyser_heated_at = self.geyser_heated_at.or(saved.heated_at);
-        let stale = now - saved.at > Duration::minutes(SAVED_LOADS_FRESH_MINUTES);
-        if saved.elements.is_some() || saved.elements_unsure {
-            self.elements = ElementsBelief {
-                selected: saved.elements,
-                at: saved.elements_at,
-                why: if stale { "remembered from before the app restarted, not checked since".into() } else { saved.elements_why },
-                unsure: saved.elements_unsure || stale,
-            };
-        }
+        self.by = saved.by;
+        self.seen = saved.seen;
         self.restore_geyser(saved.geyser, now);
         let off_confirmed_later = self
             .geyser
@@ -204,6 +235,9 @@ impl LoadsMemory {
             .filter(|check| check.state == CheckState::Confirmed && check.action == "Off")
             .and_then(|check| check.checked_at)
             .is_some_and(|checked| self.elements.at.is_none_or(|changed| checked > changed));
+        if saved.no_room_s > 0.0 {
+            self.geyser.no_room = Some((self.elements.at, saved.no_room_s));
+        }
         if off_confirmed_later && self.elements.selected.is_some_and(|(low, high)| low || high) {
             self.elements.selected = Some((false, false));
             self.elements.unsure = true;
@@ -225,6 +259,25 @@ impl LoadsMemory {
         true
     }
 
+    fn restore_elements(&mut self, saved: &SavedDay, now: NaiveDateTime) {
+        if saved.elements.is_none() && !saved.elements_unsure {
+            return;
+        }
+        self.elements = ElementsBelief {
+            selected: saved.elements,
+            at: saved.elements_at,
+            why: saved.elements_why.clone(),
+            unsure: saved.elements_unsure,
+            hot: saved.elements_hot,
+        };
+        self.geyser.asked_unsure_on = saved.geyser.asked_unsure_on;
+        self.geyser.stranger_w = saved.stranger_w;
+        self.geyser.no_room = (saved.no_room_s > 0.0).then_some((saved.elements_at, saved.no_room_s));
+        if now - saved.at > Duration::minutes(SAVED_LOADS_FRESH_MINUTES) {
+            self.geyser.verify_restore = Some(saved.elements_drawing);
+        }
+    }
+
     fn restore_night(&mut self, saved: SavedDay, today: NaiveDate) -> bool {
         let geyser = saved.geyser;
         let night_run = geyser.night_until.is_some();
@@ -235,13 +288,10 @@ impl LoadsMemory {
         self.geyser.night_done = geyser.night_done;
         self.geyser.night_off_at = geyser.night_off_at;
         self.geyser.night_warned_at = geyser.night_warned_at;
-        self.geyser.night_hold = geyser.night_until;
-        if night_run {
-            self.elements.unsure = true;
-            self.elements.why = "the app restarted during a run you switched on by hand".into();
-        }
+        self.geyser.run_end = geyser.night_until;
+        self.geyser.run_minutes = geyser.run_minutes.unwrap_or(HOLD_HEAT_MINUTES);
+        self.geyser.run_day = geyser.run_day;
         self.geyser.off_known_at = geyser.off_known_at;
-        self.geyser.resolve = geyser.resolve;
         true
     }
 
@@ -253,7 +303,9 @@ impl LoadsMemory {
         geyser.night_done = saved.night_done;
         geyser.night_off_at = saved.night_off_at;
         geyser.night_warned_at = saved.night_warned_at;
-        geyser.night_hold = saved.night_until;
+        geyser.run_end = saved.night_until;
+        geyser.run_minutes = saved.run_minutes.unwrap_or(HOLD_HEAT_MINUTES);
+        geyser.run_day = saved.run_day;
         geyser.off_known_at = saved.off_known_at.filter(|at| *at <= now);
         geyser.no_draw = saved.no_draw;
         geyser.on_now = saved.on_now;
@@ -262,7 +314,8 @@ impl LoadsMemory {
         geyser.burst_run = saved.burst_run;
         geyser.burst_day = saved.burst_day;
         geyser.topups = saved.topups;
-        geyser.resolve = saved.resolve;
+        geyser.asked_unsure_on = saved.asked_unsure_on;
+        geyser.unproven = saved.unproven;
         geyser.check = saved.check;
         geyser.pending = None;
         let in_flight = saved
@@ -369,6 +422,9 @@ impl LoadsMemory {
         } else if matches!(change, Change::Stopped(..)) && daytime && self.geyser_heated_at.is_none() && self.hot_plausible(at, config) {
             self.geyser_heated_at = Some(at);
             self.last_hot_at = Some(at);
+            if !self.elements.unsure {
+                self.elements.mark_hot(None, at);
+            }
         }
     }
 }
@@ -530,7 +586,7 @@ mod tests {
         assert_eq!(next_day.ev.soc, None);
         assert_eq!(next_day.hotplate.declined_at, None);
         assert_eq!(next_day.geyser.night_for, None);
-        assert_eq!(next_day.elements.selected, None);
+        assert_eq!(next_day.elements.selected, Some((true, false)), "the switches stay where they were");
     }
 
     #[test]
@@ -565,14 +621,15 @@ mod tests {
     }
 
     #[test]
-    fn the_elements_are_doubted_after_a_long_gap_so_nothing_is_pressed_on_them() {
+    fn a_long_gap_keeps_what_was_known_and_leaves_the_load_to_contradict_it() {
         let memory = busy_memory(at(12, 12, 0));
         let saved = memory.saved_day(at(12, 12, 0)).unwrap();
         let (fresh, _) = restarted(&saved, at(12, 12, 10));
         assert!(!fresh.elements.unsure);
         let (stale, _) = restarted(&saved, at(12, 17, 0));
         assert_eq!(stale.elements.selected, Some((true, false)));
-        assert!(stale.elements.unsure);
+        assert!(!stale.elements.unsure);
+        assert!(stale.geyser.verify_restore.is_some() && fresh.geyser.verify_restore.is_none());
     }
 
     #[test]

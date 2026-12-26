@@ -2,6 +2,7 @@ import { isPhoneOnItsOwn, listen, mirrorAutomationToPhone, type UnlistenFn } fro
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { goTo } from "@/lib/goto";
 import {
   answerGeyserCloudy,
   answerLoadsQuestion,
@@ -15,6 +16,9 @@ import {
   getAutomationStatus,
   getGeyserTopups,
   setGeyserTopups,
+  getGeyserBoost,
+  saveGeyserBoost,
+  resumeGeyser,
   markGeyserDone,
   switchGeyser,
   nameLoad,
@@ -26,11 +30,23 @@ import {
   skipScooterToday,
   updateAutomationConfig,
 } from "@/lib/tauri";
-import type { AutomationConfig, AutomationStatus, GeyserTopups } from "@/lib/types";
+import type { AutomationConfig, AutomationStatus, GeyserBoost, GeyserTopups, LoadEdit } from "@/lib/types";
 
-const STATUS_KEY = ["automation", "status"] as const;
+export const STATUS_KEY = ["automation", "status"] as const;
 const CONFIG_KEY = ["automation", "config"] as const;
 const TOPUPS_KEY = ["automation", "geyser-topups"] as const;
+const BOOST_KEY = ["automation", "geyser-boost"] as const;
+
+export function useGeyserBoost() {
+  const queryClient = useQueryClient();
+  const query = useQuery({ queryKey: BOOST_KEY, queryFn: getGeyserBoost, retry: false });
+  const save = useMutation({
+    mutationFn: (boost: GeyserBoost) => saveGeyserBoost(boost),
+    onSuccess: (_result, boost) => queryClient.setQueryData(BOOST_KEY, boost),
+    onError: failed("Couldn't save the cold morning boost"),
+  });
+  return { boost: query.data, save: save.mutate, saving: save.isPending };
+}
 
 export function useGeyserTopups() {
   const queryClient = useQueryClient();
@@ -43,8 +59,9 @@ export function useGeyserTopups() {
       queryClient.setQueryData(TOPUPS_KEY, topups);
       return { previous };
     },
-    onError: (_error, _topups, context) => {
+    onError: (error, _topups, context) => {
       if (context?.previous) queryClient.setQueryData(TOPUPS_KEY, context.previous);
+      failed("Couldn't save the geyser setting")(error);
     },
     onSettled: () => void queryClient.invalidateQueries({ queryKey: TOPUPS_KEY }),
   });
@@ -54,6 +71,10 @@ const INSIGHTS_KEY = ["automation", "insights"] as const;
 const DECISIONS_KEY = ["automation", "decisions"] as const;
 
 const CHECK_TIMEOUT_MS = 90_000;
+
+const failed = (what: string) => (error: unknown) => {
+  toast.error(`${what}: ${String(error)}`);
+};
 
 export function useAutomation({ withInsights = false, decisionLimit = 0, enabled = true } = {}) {
   const queryClient = useQueryClient();
@@ -122,12 +143,23 @@ export function useAutomation({ withInsights = false, decisionLimit = 0, enabled
         (window as unknown as { SolarHubAlerts?: { requestOverlayPermissionOnce?: () => void } }).SolarHubAlerts?.requestOverlayPermissionOnce?.();
       }
     },
+    onError: (error) => {
+      const message = String(error);
+      toast.error(message, {
+        action: message.includes("Pair this phone")
+          ? { label: "Pair", onClick: () => void goTo({ tab: "settings", section: "settings.computer" }) }
+          : undefined,
+      });
+    },
   });
 
   const checkNow = useMutation({
     mutationFn: forceAutomationCheck,
     onMutate: () => setCheckRequestedAt(Date.now()),
-    onError: () => setCheckRequestedAt(null),
+    onError: (error) => {
+      setCheckRequestedAt(null);
+      failed("Couldn't ask the app to check")(error);
+    },
   });
 
   useEffect(() => {
@@ -141,9 +173,9 @@ export function useAutomation({ withInsights = false, decisionLimit = 0, enabled
   const forecastRefresh = useMutation({
     mutationFn: refreshForecast,
     onMutate: () => setForecastRequestedAt(Date.now()),
-    onError: () => {
+    onError: (error) => {
       setForecastRequestedAt(null);
-      toast.error("Couldn't refresh the forecast");
+      failed("Couldn't refresh the forecast")(error);
     },
   });
 
@@ -159,58 +191,54 @@ export function useAutomation({ withInsights = false, decisionLimit = 0, enabled
     onSuccess: () => toast.success("Test notification sent"),
   });
   const openFolder = useMutation({ mutationFn: openRecordsFolder });
-  const waterDone = useMutation({
-    mutationFn: markWaterDone,
-    onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
-  });
-  const geyserDone = useMutation({
-    mutationFn: markGeyserDone,
-    onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
-  });
+  const store = (status: AutomationStatus) => queryClient.setQueryData(STATUS_KEY, status);
+  const waterDone = useMutation({ mutationFn: markWaterDone, onSuccess: store, onError: failed("Couldn't mark the tank filled") });
+  const geyserDone = useMutation({ mutationFn: markGeyserDone, onSuccess: store, onError: failed("Couldn't mark the water hot") });
   const geyserSwitch = useMutation({
-    mutationFn: switchGeyser,
-    onMutate: (watts) => {
+    mutationFn: ({ watts, minutes }: { watts: number | null; minutes: number | null }) => switchGeyser(watts, minutes),
+    onMutate: ({ watts }) => {
       toast(watts == null ? "Geyser switching off…" : `Geyser switching on at ${watts} W…`);
     },
-    onError: () => toast.error("Couldn't switch the geyser"),
+    onError: failed("Couldn't switch the geyser"),
     onSettled: () => queryClient.invalidateQueries({ queryKey: STATUS_KEY }),
   });
-  const geyserCloudy = useMutation({
-    mutationFn: answerGeyserCloudy,
-    onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
+  const geyserTruth = useMutation({
+    mutationFn: (edit: LoadEdit) => editLoad(edit),
+    onSuccess: (status) => {
+      store(status);
+      toast.success("App updated. Nothing was pressed.");
+    },
   });
+  const geyserResume = useMutation({
+    mutationFn: resumeGeyser,
+    onError: failed("Couldn't resume the geyser"),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: STATUS_KEY }),
+  });
+  const geyserCloudy = useMutation({ mutationFn: answerGeyserCloudy, onSuccess: store, onError: failed("Couldn't send your answer") });
   const scooterSkip = useMutation({
     mutationFn: skipScooterToday,
     onSuccess: (status) => {
-      queryClient.setQueryData(STATUS_KEY, status);
+      store(status);
       toast("Scooter skipped for today");
     },
+    onError: failed("Couldn't skip the scooter"),
   });
-  const loadEdit = useMutation({
-    mutationFn: editLoad,
-    onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
-  });
-  const questionAnswer = useMutation({
-    mutationFn: (yes: boolean) => answerLoadsQuestion(yes),
-    onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
-  });
-  const loadName = useMutation({
-    mutationFn: nameLoad,
-    onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
-  });
-  const hotplateFinish = useMutation({
-    mutationFn: hotplateDone,
-    onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
-  });
+  const loadEdit = useMutation({ mutationFn: editLoad, onSuccess: store, onError: failed("Couldn't update the app") });
+  const loadCorrect = useMutation({ mutationFn: editLoad, onSuccess: store });
+  const questionAnswer = useMutation({ mutationFn: (yes: boolean) => answerLoadsQuestion(yes), onSuccess: store, onError: failed("Couldn't send your answer") });
+  const loadName = useMutation({ mutationFn: nameLoad, onSuccess: store });
+  const hotplateFinish = useMutation({ mutationFn: hotplateDone, onSuccess: store, onError: failed("Couldn't finish the cooking session") });
   const hotplateSkip = useMutation({
     mutationFn: skipHotplateToday,
     onSuccess: (status) => {
-      queryClient.setQueryData(STATUS_KEY, status);
+      store(status);
       toast("Hotplate skipped for today");
     },
+    onError: failed("Couldn't skip the hotplate"),
   });
   const scooterRead = useMutation({
     mutationFn: (powerCycle: boolean) => readScooterNow(powerCycle),
+    onError: failed("Couldn't read the scooter"),
     onSettled: () => queryClient.invalidateQueries({ queryKey: STATUS_KEY }),
   });
 
@@ -219,6 +247,7 @@ export function useAutomation({ withInsights = false, decisionLimit = 0, enabled
 
   return {
     status: statusReady ? statusQuery.data : undefined,
+    statusUpdatedAt: statusQuery.dataUpdatedAt,
     config: configQuery.data,
     insights: insightsReady ? insightsQuery.data : undefined,
     insightsLoading: insightsQuery.isPending || !insightsReady,
@@ -237,10 +266,13 @@ export function useAutomation({ withInsights = false, decisionLimit = 0, enabled
     geyserDone,
     geyserCloudy,
     geyserSwitch,
+    geyserTruth,
+    geyserResume,
     scooterRead,
     scooterSkip,
     questionAnswer,
     loadEdit,
+    loadCorrect,
     loadName,
     hotplateFinish,
     hotplateSkip,

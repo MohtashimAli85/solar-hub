@@ -19,7 +19,10 @@ use super::InverterError;
 static BATTERY_FIELDS_LOGGED: AtomicBool = AtomicBool::new(false);
 pub const BATTERY_FIELDS_LOG_TARGET: &str = "battery_fields";
 
+#[cfg(not(feature = "e2e"))]
 const API_BASE: &str = "https://solar.siseli.com";
+#[cfg(feature = "e2e")]
+const API_BASE: &str = crate::e2e::SIM;
 const DEVICE_LIST_ENDPOINT: &str = "/apis/device/list";
 const DEVICE_LIST_PAGE_SIZE: u32 = 10;
 const DEVICE_LIST_MAX_PAGES: u32 = 10;

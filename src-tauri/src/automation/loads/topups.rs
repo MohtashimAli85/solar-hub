@@ -14,7 +14,6 @@ pub(super) const EVENING_RESUME_MINUTES: i64 = 10;
 pub(super) const EVENING_BACK_MINUTES: i64 = 3;
 pub(super) const EVENING_GRID_UNKNOWN_MINUTES: i64 = 5;
 pub(super) const WANTS_FRESH_MINUTES: i64 = 3;
-pub(super) const RESOLVE_ALERTED: u8 = 9;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TopUpInput {
@@ -22,7 +21,6 @@ pub struct TopUpInput {
     pub evening: bool,
     pub mode_hold: bool,
     pub mode_settling: bool,
-    pub night_probe: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

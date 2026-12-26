@@ -4425,6 +4425,7 @@ dependencies = [
  "local-ip-address",
  "mac-notification-sys",
  "md-5",
+ "objc2",
  "rand 0.8.8",
  "reqwest 0.12.28",
  "serde",

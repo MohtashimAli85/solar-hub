@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useComputerName } from "@/hooks/useComputerName";
+import { useMacAway } from "@/hooks/useMacAway";
 import { useLink } from "@/hooks/useLink";
 import { getAutomationDecisions } from "@/lib/tauri";
 import { listen } from "@/lib/transport";
@@ -16,9 +17,10 @@ function sinceLabel(iso: string | null) {
   return sameDay ? ` since ${time}` : ` since ${at.toLocaleDateString([], { day: "numeric", month: "short" })} ${time}`;
 }
 
-export function LinkBanner() {
+export function LinkBanner({ locked = false }: { locked?: boolean }) {
   const link = useLink();
   const computer = useComputerName();
+  const away = useMacAway();
 
   if (link.mode === "local") return null;
   if (link.mode === "starting") {
@@ -37,7 +39,9 @@ export function LinkBanner() {
         <MonitorOff className="size-3" /> {computer({ capital: true })} offline{sinceLabel(link.offlineSince)}
       </Badge>
       <span className="text-muted-foreground">
-        Battery and inverter are read by this phone. Plans and decisions are {computer({ determiner: "the" })}'s last ones.
+        Battery and inverter are read by this phone. Plans, decisions and the geyser are {computer({ determiner: "the" })}'s last ones.{" "}
+        {away?.asOf}
+        {locked ? " Nothing here can be changed until it's back." : null}
       </span>
     </div>
   );

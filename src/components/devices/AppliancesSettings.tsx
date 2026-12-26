@@ -153,12 +153,14 @@ export function AppliancesSettings({
   onAdd,
   onSave,
   onRemove,
+  nameHint = "You can also name one from the dashboard while it's on, and the app learns how long it runs.",
 }: {
   devices: HouseholdDevice[];
   busy: boolean;
   onAdd: (name: string, spec: ApplianceSpec) => Promise<unknown>;
   onSave: (device: HouseholdDevice) => Promise<unknown>;
   onRemove: (id: string) => void;
+  nameHint?: string;
 }) {
   const [draft, setDraft] = useState<Draft>(EMPTY);
   const [problem, setProblem] = useState<string | null>(null);
@@ -189,7 +191,7 @@ export function AppliancesSettings({
       <CardContent className="space-y-4">
         <p className="text-sm text-muted-foreground">
           Things the app doesn't plan, like a kettle or an iron. Knowing their size stops the app taking them for the geyser or
-          hotplate. You can also name one from the dashboard while it's on, and the app learns how long it runs.
+          hotplate. {nameHint}
         </p>
         {appliances.length > 0 ? (
           <ul className="divide-y divide-border">

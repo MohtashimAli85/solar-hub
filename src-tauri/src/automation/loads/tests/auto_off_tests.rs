@@ -86,26 +86,16 @@ fn an_unchecked_second_press_adds_nothing_and_an_off_press_takes_its_element_out
 }
 
 #[test]
-fn the_night_undo_path_never_leaves_a_lease_on_an_element_the_press_switched() {
+fn a_night_off_press_the_battery_shows_going_on_is_believed_on_and_gets_one_more_off() {
     let config = night_config();
     let mut memory = running_app();
-    memory.elements.unsure = true;
-    memory.geyser.unknown = true;
-    let probe = TopUpInput { evening: true, night_probe: true, ..TopUpInput::default() };
-    let first = step(&mut memory, &LoadsInput { topups: probe, ..evening(at(21, 30), 300.0, &config) });
-    let command = first.geyser_command.unwrap();
-    memory.geyser_sent(&command, at(21, 30), Sent::Pressed);
-    assert_eq!(plan(&memory, at(21, 30), &board("800,1200"), &config), Some(Action::Cancel), "unsure: cancelled");
-    let (undo, _) = memory.geyser_battery_checked(&command, BatteryCheck { before_w: 400.0, after_w: 1200.0 }, false, at(21, 31), &config);
-    let undo = undo.expect("the press switched an element on, so it is pressed again");
-    assert_eq!(plan(&memory, at(21, 31), &board("800"), &config), Some(Action::Cancel));
-    memory.geyser_sent(&undo, at(21, 31), Sent::Pressed);
-    assert_eq!(plan(&memory, at(21, 31), &board("800"), &config), Some(Action::Cancel));
-    memory.geyser_battery_checked(&undo, BatteryCheck { before_w: 1200.0, after_w: 400.0 }, true, at(21, 32), &config);
-    let after = memory.lease_belief(at(21, 32), &config);
-    assert!(after.selected.is_empty(), "believed off: {after:?}");
-    assert_eq!(plan(&memory, at(21, 32), &board("800"), &config), Some(Action::Cancel));
-    assert_eq!(plan(&memory, at(21, 32), &board(""), &config), None);
+    let off = GeyserCommand { intent: GeyserIntent::Off, buttons: vec![Button::W800] };
+    memory.geyser_sent(&off, at(21, 30), Sent::Pressed);
+    let told = memory.geyser_battery_checked(&off, BatteryCheck { before_w: 400.0, after_w: 1200.0 }, at(21, 31), &config);
+    assert!(told.unwrap().contains("presses off once more"));
+    let after = memory.lease_belief(at(21, 31), &config);
+    assert!(after.sure && !after.pending && !after.confirmed && after.selected == LOW, "{after:?}");
+    assert_eq!(plan(&memory, at(21, 31), &board(""), &config), None);
 }
 
 #[test]
@@ -114,7 +104,7 @@ fn a_press_on_a_battery_that_shows_it_confirms_and_arms() {
     let mut memory = running_app();
     let on = GeyserCommand { intent: GeyserIntent::On(800.0), buttons: vec![Button::W800] };
     memory.geyser_sent(&on, at(21, 30), Sent::Pressed);
-    memory.geyser_battery_checked(&on, BatteryCheck { before_w: 400.0, after_w: 1200.0 }, false, at(21, 31), &config);
+    memory.geyser_battery_checked(&on, BatteryCheck { before_w: 400.0, after_w: 1200.0 }, at(21, 31), &config);
     assert_eq!(plan(&memory, at(21, 31), &board(""), &config), Some(Action::Arm { mask: LOW, minutes: 20 }));
 }
 
@@ -178,5 +168,5 @@ fn an_interrupted_firing_makes_the_level_unsure_and_the_evening_run_waits_to_res
     assert!(told.notify.iter().any(|notice| notice.importance == Importance::Info && notice.body.contains("restarted")));
     assert!(told.geyser_command.as_ref().is_none_or(|command| command.intent == GeyserIntent::Off), "nothing is switched on while the level is unsure");
     assert_eq!(told.status.geyser.row.phase, LoadPhase::Waiting);
-    assert_eq!(plan(&memory, at(21, 41), &board("800"), &config), Some(Action::Cancel));
+    assert_eq!(plan(&memory, at(21, 41), &board("800"), &config), None);
 }

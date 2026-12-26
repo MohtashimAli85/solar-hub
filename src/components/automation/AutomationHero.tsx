@@ -59,7 +59,9 @@ export function AutomationHero({
   const soc = insights?.simulated_soc ?? insights?.soc ?? null;
   const gridLine = status.enabled && !blocked ? gridChargeLine(status) : null;
   const day = insights?.window === "day" ? insights.day : null;
-  const headline = blocked
+  const headline = status.other_controller
+    ? status.other_controller
+    : blocked
     ? status.blocked_reason ?? "Automation needs setup."
     : !status.enabled
       ? "Automation is off. Turn it on to let the agent plan tonight's battery use."
@@ -115,7 +117,7 @@ export function AutomationHero({
               <InfoHint text="The app decides but writes nothing to the inverter. It only shows what it would do." label="About dry run" />
               <Switch id="automation-dry-run" checked={config.dry_run} disabled={saving} onCheckedChange={setDryRun} />
             </div>
-            <Button variant="outline" size="sm" onClick={onCheckNow} disabled={checking || !status.enabled}>
+            <Button variant="outline" size="sm" onClick={onCheckNow} disabled={checking || !status.enabled || Boolean(status.other_controller)}>
               <RefreshCw className={cn(checking && "animate-spin motion-reduce:animate-none")} /> {checking ? "Checking…" : "Check now"}
             </Button>
           </div>
@@ -171,9 +173,9 @@ export function AutomationHero({
               <p className="min-w-0 flex-1 basis-48 text-sm">{gridLine}</p>
             </div>
           ) : null}
-          {blocked ? (
+          {blocked || status.other_controller ? (
             <Button size="sm" variant="outline" onClick={onOpenSettings}>
-              <Settings /> Open Settings
+              <Settings /> {status.other_controller ? "Pair with it in Settings" : "Open Settings"}
             </Button>
           ) : null}
         </div>

@@ -11,11 +11,13 @@ pub mod runner;
 pub mod solar;
 pub mod sun;
 pub mod telemetry;
+pub mod timed;
 pub mod water;
 pub mod weather;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use chrono::{NaiveDate, NaiveDateTime};
 use serde::Serialize;
@@ -27,6 +29,10 @@ use history::HistoryStore;
 use insights::AutomationInsights;
 use loads::LoadsStatus;
 use water::WaterStatus;
+
+use crate::one_controller::Hold;
+
+const CONTROLLER_CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -87,6 +93,7 @@ pub struct AutomationStatus {
     pub sunrise: Option<String>,
     pub sunset: Option<String>,
     pub blocked_reason: Option<String>,
+    pub other_controller: Option<String>,
     pub ai_reason: Option<String>,
     /// The model behind `ai_reason`; none when the engine's own rule decided.
     pub ai_model: Option<String>,
@@ -99,6 +106,8 @@ pub struct AutomationStatus {
     pub water: WaterStatus,
     pub loads: LoadsStatus,
     pub grid_charge: GridChargeStatus,
+    pub timed: Vec<timed::TimedControl>,
+    pub timed_defaults: timed::TimedDefaults,
 }
 
 impl Default for AutomationStatus {
@@ -115,6 +124,7 @@ impl Default for AutomationStatus {
             sunrise: None,
             sunset: None,
             blocked_reason: None,
+            other_controller: None,
             ai_reason: None,
             ai_model: None,
             reserve_soc: None,
@@ -126,6 +136,8 @@ impl Default for AutomationStatus {
             water: WaterStatus::default(),
             loads: LoadsStatus::default(),
             grid_charge: GridChargeStatus::default(),
+            timed: Vec::new(),
+            timed_defaults: timed::TimedDefaults::default(),
         }
     }
 }
@@ -142,6 +154,48 @@ pub struct SavedDays {
     pub hotplate_skip_on: Option<NaiveDate>,
     pub ev_checked_on: Option<NaiveDate>,
     pub topups: loads::GeyserTopups,
+    pub boost: loads::GeyserBoost,
+}
+
+pub const MODE_WRITE_TRIES: u32 = 3;
+const REFUSAL_SHOWN_MINUTES: i64 = 10;
+const SMART_LOAD_SET_TRUSTED: Duration = Duration::from_secs(2 * 60);
+const MODE_READ_WAIT: Duration = Duration::from_secs(15 * 60);
+const MODE_GIVE_UP_HOLD: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Debug, Clone, Copy)]
+pub struct PendingMode {
+    pub mode: u32,
+    /// The mode read while waiting; any third mode is the family's choice.
+    pub from: Option<u32>,
+    pub tries: u32,
+    pub written: bool,
+    pub at: Instant,
+    pub gave_up: Option<Instant>,
+    pub safety: bool,
+}
+
+impl PendingMode {
+    pub fn new(mode: u32) -> Self {
+        Self { mode, from: None, tries: 0, written: false, at: Instant::now(), gave_up: None, safety: false }
+    }
+
+    pub fn retry_wait(&self) -> Duration {
+        match self.tries {
+            _ if self.written => MODE_READ_WAIT,
+            0 | 1 => Duration::from_secs(60),
+            2 => Duration::from_secs(5 * 60),
+            _ => MODE_READ_WAIT,
+        }
+    }
+
+    pub fn may_write(&self) -> bool {
+        match self.gave_up {
+            Some(_) if self.safety => self.at.elapsed() >= MODE_READ_WAIT,
+            Some(since) => since.elapsed() >= MODE_GIVE_UP_HOLD,
+            None => self.at.elapsed() >= self.retry_wait() && (self.tries < MODE_WRITE_TRIES || self.safety),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -174,6 +228,8 @@ pub struct AutomationState {
     pub geyser_request: Arc<Mutex<Option<loads::GeyserRequest>>>,
     pub geyser_jobs: Arc<crate::geyser::jobs::Jobs>,
     pub geyser_topups: Arc<Mutex<loads::GeyserTopups>>,
+    pub geyser_boost: Arc<Mutex<loads::GeyserBoost>>,
+    pub geyser_resume: Arc<AtomicBool>,
     /// Bumped whenever the family changes a load, so an AI round planned on
     /// the old state is dropped instead of making them wait for it.
     pub loads_changed: Arc<Notify>,
@@ -182,15 +238,121 @@ pub struct AutomationState {
     /// A mode write that errored, and when: the inverter may still have taken
     /// it, so seeing that mode next isn't the family taking over.
     pub failed_mode_write: Arc<std::sync::Mutex<Option<(u32, std::time::Instant)>>>,
+    pub pending_mode: Arc<std::sync::Mutex<Option<PendingMode>>>,
+    pub mode_picked: Arc<AtomicBool>,
+    pub mode_picks: Arc<std::sync::atomic::AtomicU64>,
     pub ai_providers: Arc<AtomicUsize>,
     pub ai_providers_known: Arc<AtomicBool>,
     pub cloud_filled_at: Arc<std::sync::Mutex<Option<NaiveDateTime>>>,
     pub catching_up: Arc<AtomicBool>,
     pub mirroring_mac: Arc<AtomicBool>,
     pub phone_direct: Arc<AtomicBool>,
+    /// Whether a phone on its own leaves the automation to a computer.
+    pub controller: Arc<tokio::sync::watch::Sender<Hold>>,
+    pub controller_check: Arc<Notify>,
+    pub timed: Arc<timed::TimedBook>,
+    pub mode_attempts: Arc<std::sync::atomic::AtomicU64>,
+    pub battery_unread: Arc<AtomicBool>,
+    pub smart_load_set: Arc<std::sync::Mutex<Option<(bool, Instant)>>>,
+    /// Why the last geyser press the family asked for was refused.
+    pub geyser_refusal: Arc<std::sync::Mutex<Option<loads::Refusal>>>,
+    pub geyser_queued_at: Arc<std::sync::Mutex<Option<NaiveDateTime>>>,
 }
 
 impl AutomationState {
+    pub fn mode_switch(&self) -> Option<PendingMode> {
+        *self.pending_mode.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn pending_mode(&self) -> Option<PendingMode> {
+        self.mode_switch().filter(|switch| switch.gave_up.is_none())
+    }
+
+    pub fn set_pending_mode(&self, pending: Option<PendingMode>) {
+        let mut current = self.pending_mode.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let wanted = |switch: &Option<PendingMode>| switch.filter(|switch| switch.gave_up.is_none()).map(|switch| (switch.mode, switch.tries));
+        let (before, after) = (wanted(&current), wanted(&pending));
+        *current = pending;
+        if before != after {
+            let journal = after.map(|(mode, tries)| history::WantedMode { mode, tries, at: chrono::Local::now().naive_local() });
+            if let Err(error) = self.history.save_wanted_mode(journal.as_ref()) {
+                tracing::warn!("could not save the mode being switched to: {error}");
+            }
+        }
+    }
+
+    pub fn mode_waits(&self, mode: u32) -> bool {
+        self.mode_switch().is_some_and(|switch| switch.mode == mode && !switch.may_write())
+    }
+
+    pub fn mode_given_up(&self, mode: u32) -> bool {
+        self.mode_waits(mode) && self.pending_mode().is_none()
+    }
+
+    pub fn connection_returned(&self) {
+        let Some(switch) = self.mode_switch() else { return };
+        let retried = switch.gave_up.is_none().then(|| PendingMode {
+            tries: 0,
+            written: false,
+            at: Instant::now().checked_sub(MODE_GIVE_UP_HOLD).unwrap_or_else(Instant::now),
+            ..switch
+        });
+        self.set_pending_mode(retried);
+    }
+
+    pub fn mode_picks(&self) -> u64 {
+        self.mode_picks.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn mode_attempts(&self) -> u64 {
+        self.mode_attempts.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn family_writing_mode(&self) {
+        self.mode_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn family_replaced_timer(&self, setting: timed::Setting, value: u32) {
+        self.timed.family_chose(setting, value, chrono::Local::now().naive_local());
+        self.wake.notify_one();
+    }
+
+    pub fn smart_load_just_set(&self) -> Option<bool> {
+        let set = *self.smart_load_set.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        set.filter(|(_, at)| at.elapsed() < SMART_LOAD_SET_TRUSTED).map(|(on, _)| on)
+    }
+
+    pub async fn family_set_smart_load(&self, on: bool) {
+        *self.smart_load_set.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((on, Instant::now()));
+        self.set_status(|status| loads::smart_load_changed(&mut status.loads.geyser, on)).await;
+        self.family_replaced_timer(timed::Setting::SmartLoad, u32::from(on));
+    }
+
+    pub fn refuse_geyser(&self, text: String, at: NaiveDateTime) {
+        *self.geyser_refusal.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loads::Refusal { text, at });
+    }
+
+    pub fn clear_geyser_refusal(&self) {
+        *self.geyser_refusal.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    pub fn last_refusal(&self, now: NaiveDateTime) -> Option<loads::Refusal> {
+        let refusal = self.geyser_refusal.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        refusal.filter(|refusal| now - refusal.at < chrono::Duration::minutes(REFUSAL_SHOWN_MINUTES))
+    }
+
+    pub async fn queue_geyser(&self, request: loads::GeyserRequest) {
+        *self.geyser_queued_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(chrono::Local::now().naive_local());
+        *self.geyser_request.lock().await = Some(request);
+    }
+
+    pub fn family_picked_mode(&self) {
+        self.set_pending_mode(None);
+        *self.failed_mode_write.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        self.mode_picked.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.mode_picks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
     pub fn new(config: AutomationConfig, history: HistoryStore, days: SavedDays) -> Self {
         let status = AutomationStatus {
             enabled: config.enabled,
@@ -222,16 +384,29 @@ impl AutomationState {
             geyser_request: Arc::new(Mutex::new(None)),
             geyser_jobs: Arc::new(crate::geyser::jobs::Jobs::default()),
             geyser_topups: Arc::new(Mutex::new(days.topups)),
+            geyser_boost: Arc::new(Mutex::new(days.boost)),
+            geyser_resume: Arc::new(AtomicBool::new(false)),
             loads_changed: Arc::new(Notify::new()),
             loads_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             battery_source_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             failed_mode_write: Arc::new(std::sync::Mutex::new(None)),
+            pending_mode: Arc::new(std::sync::Mutex::new(None)),
+            mode_picked: Arc::new(AtomicBool::new(false)),
+            mode_picks: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             ai_providers: Arc::new(AtomicUsize::new(0)),
             ai_providers_known: Arc::new(AtomicBool::new(false)),
             cloud_filled_at: Arc::new(std::sync::Mutex::new(None)),
             catching_up: Arc::new(AtomicBool::new(false)),
             mirroring_mac: Arc::new(AtomicBool::new(false)),
             phone_direct: Arc::new(AtomicBool::new(false)),
+            controller: Arc::new(tokio::sync::watch::Sender::new(Hold::Clear)),
+            controller_check: Arc::new(Notify::new()),
+            timed: Arc::new(timed::TimedBook::default()),
+            mode_attempts: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            battery_unread: Arc::new(AtomicBool::new(false)),
+            smart_load_set: Arc::new(std::sync::Mutex::new(None)),
+            geyser_refusal: Arc::new(std::sync::Mutex::new(None)),
+            geyser_queued_at: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -275,12 +450,38 @@ impl AutomationState {
         }
     }
 
+    /// What the engine runs on: switched off while a computer has the automation.
     pub async fn config(&self) -> AutomationConfig {
+        let held = self.held().await;
+        let mut config = self.saved_config().await;
+        config.enabled &= !held;
+        config
+    }
+
+    /// What the family set, which is what gets shown and saved.
+    pub async fn saved_config(&self) -> AutomationConfig {
         self.config.lock().await.clone()
     }
 
+    async fn held(&self) -> bool {
+        let mut hold = self.controller.subscribe();
+        let checked = tokio::time::timeout(CONTROLLER_CHECK_WAIT, hold.wait_for(|hold| *hold != Hold::Checking)).await;
+        match checked {
+            Ok(Ok(hold)) => matches!(*hold, Hold::Held(_)),
+            _ => true,
+        }
+    }
+
     pub async fn status(&self) -> AutomationStatus {
-        self.status.lock().await.clone()
+        let mut status = self.status.lock().await.clone();
+        if let Hold::Held(reason) = *self.controller.borrow() {
+            status.other_controller = Some(reason.to_string());
+        }
+        let now = chrono::Local::now().naive_local();
+        status.timed = self.timed.views(now);
+        status.loads.geyser.last_refusal = self.last_refusal(now);
+        status.timed_defaults = self.timed.defaults();
+        status
     }
 
     pub async fn insights(&self) -> AutomationInsights {
@@ -328,6 +529,10 @@ impl AutomationState {
 
     pub async fn geyser_topups(&self) -> loads::GeyserTopups {
         *self.geyser_topups.lock().await
+    }
+
+    pub async fn geyser_boost(&self) -> loads::GeyserBoost {
+        *self.geyser_boost.lock().await
     }
 
     pub async fn geyser_skip_on(&self) -> Option<NaiveDate> {

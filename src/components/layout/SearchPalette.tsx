@@ -26,13 +26,17 @@ interface SearchPaletteProps {
 
 function fits(destination: Destination, tabs: { id: Tab }[]) {
   if (!tabs.some(({ id }) => id === destination.tab)) return false;
+  if (destination.solarOnly && !tabs.some(({ id }) => id === "inverter")) return false;
   if (destination.where === "desktop") return isDesktop;
   if (destination.where === "phone") return isAndroidApp;
   return true;
 }
 
 export function SearchPalette({ open, onOpenChange, view, onViewChange, tabs, theme, onToggleTheme, onRefresh, onTour }: SearchPaletteProps) {
-  const destinations = useMemo(() => DESTINATIONS.filter((destination) => fits(destination, tabs)), [tabs]);
+  const destinations = useMemo(() => {
+    const solar = tabs.some(({ id }) => id === "inverter");
+    return DESTINATIONS.filter((destination) => fits(destination, tabs)).map((destination) => (solar ? destination : { ...destination, ...destination.watchpower }));
+  }, [tabs]);
   const pages = destinations.filter(({ section }) => !section);
   const sections = destinations.filter(({ section }) => section);
   const shortcuts = shortcutList();

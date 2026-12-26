@@ -130,6 +130,17 @@ pub struct OutageRow {
     pub reserve_to_cover: Option<f64>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct OutageReturnRow {
+    pub from: String,
+    pub until: String,
+    pub nights: usize,
+    pub known_nights: usize,
+    pub drain_pct_per_hour: f64,
+    pub return_soc: f64,
+    pub reserve_soc: f64,
+}
+
 /// The code's own estimate of what the coming day's sun puts back, which it
 /// checks the reserve against.
 #[derive(Debug, Clone, Serialize)]
@@ -209,9 +220,11 @@ pub struct SmartLoadBrief {
 #[derive(Debug, Clone, Serialize)]
 pub struct NightInput {
     pub now: String,
+    pub part_of_day: String,
     /// The day whose sun will next charge the battery: "today" after
     /// midnight, "tomorrow" in the evening.
     pub coming_day: String,
+    pub outage_return: Option<OutageReturnRow>,
     pub month: String,
     pub latitude: f64,
     pub on_battery: bool,

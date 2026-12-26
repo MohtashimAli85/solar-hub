@@ -4,9 +4,10 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { useGeyserTopups } from "@/hooks/useAutomation";
+import { SaveBar, SetupAccordion, type SetupState } from "@/components/devices/SetupAccordion";
+import { useGeyserBoost, useGeyserTopups } from "@/hooks/useAutomation";
 import { readScooterNow } from "@/lib/tauri";
-import type { AutomationConfig } from "@/lib/types";
+import type { AutomationConfig, GeyserBoost } from "@/lib/types";
 import { GeyserRemotePanel } from "./GeyserRemotePanel";
 import { cn } from "@/lib/utils";
 import { ChevronDown } from "lucide-react";
@@ -30,7 +31,6 @@ function useDraft<T extends object>(saved: T) {
 export function SettingsCard({
   eyebrow,
   title,
-  actions,
   dirty,
   hasErrors,
   saving,
@@ -40,7 +40,6 @@ export function SettingsCard({
 }: {
   eyebrow: string;
   title: string;
-  actions?: ReactNode;
   dirty: boolean;
   hasErrors: boolean;
   saving: boolean;
@@ -52,36 +51,21 @@ export function SettingsCard({
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => setOpen((value) => !value)}
-            aria-expanded={open}
-            className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md"
-          >
-            <SectionTitle eyebrow={eyebrow} title={title} />
-            <ChevronDown className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")} />
-          </button>
-          {actions}
-        </div>
+        <button
+          type="button"
+          onClick={() => setOpen((value) => !value)}
+          aria-expanded={open}
+          className="flex min-w-0 items-center justify-between gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md"
+        >
+          <SectionTitle eyebrow={eyebrow} title={title} />
+          <ChevronDown className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")} />
+        </button>
       </CardHeader>
       {open ? (
         <CardContent className="space-y-5">
           {children}
           {dirty ? (
-            <div className="sticky bottom-0 -mx-4 -mb-4 sm:-mx-5 sm:-mb-5 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-b-lg border-t border-border bg-card/95 px-4 sm:px-5 py-3 backdrop-blur">
-              <p className="text-sm text-muted-foreground">
-                {hasErrors ? "Fix the highlighted fields to save." : "You have unsaved changes."}
-              </p>
-              <div className="flex gap-2">
-                <Button variant="outline" size="sm" onClick={onDiscard}>
-                  Discard
-                </Button>
-                <Button size="sm" onClick={onSave} disabled={hasErrors || saving}>
-                  {saving ? "Saving…" : "Save changes"}
-                </Button>
-              </div>
-            </div>
+            <SaveBar hasErrors={hasErrors} saving={saving} onDiscard={onDiscard} onSave={onSave} className="-mx-4 -mb-4 sm:-mx-5 sm:-mb-5" />
           ) : null}
         </CardContent>
       ) : null}
@@ -105,8 +89,8 @@ function SwitchRow({
   onChange: (value: boolean) => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border px-3 py-2.5">
-      <div>
+    <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2.5">
+      <div className="min-w-0">
         <Label htmlFor={id}>{label}</Label>
         <p className="text-micro text-muted-foreground">{help}</p>
       </div>
@@ -143,8 +127,9 @@ export interface SettingsProps {
   config: AutomationConfig;
   saving: boolean;
   onSave: (config: AutomationConfig) => void;
-  actions?: ReactNode;
 }
+
+export type LoadSettingsProps = SettingsProps & SetupState;
 
 type GeyserForm = Pick<
   AutomationConfig,
@@ -171,7 +156,7 @@ const GEYSER_RANGES = {
   geyser_first_below_c: { min: -20, max: 40 },
 } satisfies Record<string, Range>;
 
-export function GeyserSettings({ config, saving, onSave, actions }: SettingsProps) {
+export function GeyserSettings({ config, saving, onSave, open, onOpenChange }: LoadSettingsProps) {
   const saved: GeyserForm = {
     geyser_start_hour: config.geyser_start_hour,
     geyser_end_hour: config.geyser_end_hour,
@@ -195,32 +180,42 @@ export function GeyserSettings({ config, saving, onSave, actions }: SettingsProp
     geyser_tank_litres: rangeError(GEYSER_RANGES.geyser_tank_litres, form.geyser_tank_litres),
     geyser_first_below_c: rangeError(GEYSER_RANGES.geyser_first_below_c, form.geyser_first_below_c),
   };
-  const hasErrors = Object.values(errors).some(Boolean);
+  const { boost, save: saveBoost, saving: savingBoost } = useGeyserBoost();
+  const [boostDraft, setBoostDraft] = useState<GeyserBoost | null>(null);
+  const boostForm = boostDraft ?? boost;
+  const boostDirty = boostDraft != null && JSON.stringify(boostDraft) !== JSON.stringify(boost);
+  const boostError = boostForm ? rangeError(GEYSER_RANGES.geyser_first_below_c, boostForm.below_c) : null;
+  const hasErrors = Object.values(errors).some(Boolean) || boostError != null;
   const hasHost = form.geyser_esp32_host.trim() !== "";
 
   return (
-    <SettingsCard
-      eyebrow="Geyser"
-      title="When to heat water from the sun"
-      actions={actions}
-      dirty={dirty}
+    <SetupAccordion
+      anchor="devices.geyser.setup"
+      open={open}
+      onOpenChange={onOpenChange}
+      dirty={dirty || boostDirty}
       hasErrors={hasErrors}
-      saving={saving}
-      onDiscard={reset}
-      onSave={() => {
-        if (hasErrors || !draft) return;
-        onSave({ ...config, ...draft, geyser_auto_control: draft.geyser_auto_control && draft.geyser_esp32_host.trim() !== "" });
+      saving={saving || savingBoost}
+      onDiscard={() => {
         reset();
+        setBoostDraft(null);
+      }}
+      onSave={() => {
+        if (hasErrors) return;
+        if (draft) onSave({ ...config, ...draft, geyser_auto_control: draft.geyser_auto_control && draft.geyser_esp32_host.trim() !== "" });
+        if (boostDirty && boostDraft) saveBoost(boostDraft);
+        reset();
+        setBoostDraft(null);
       }}
     >
       <SwitchRow
         id="geyser-winter-only"
         label="Winter only"
-        help="November to February the geyser heats every day by fixed rules: on a sunny day it runs on the sun as soon as there are 800 W to spare; on any other day the battery fills first and the geyser takes only the sun the full battery can't. If the water isn't hot by sunset, it heats on the grid at 800 W before morning (never from the battery). The rest of the year the app leaves it alone."
+        help="November to February the geyser heats every day by fixed rules: on a sunny day it runs on the sun at 800, 1200 or 2000 W as soon as there are 800 W to spare; on a cloudy day it uses 800 W only, after the battery, which fills first. If the water isn't hot by sunset, it heats on the grid at 800 W before morning (never from the battery). The rest of the year the app leaves it alone."
         checked={form.geyser_winter_only}
         onChange={(value) => set("geyser_winter_only", value)}
       />
-      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid gap-5 @lg:grid-cols-2 @3xl:grid-cols-4">
         <NumberField
           id="geyser-kwh"
           label="Energy to heat it (kWh)"
@@ -268,19 +263,44 @@ export function GeyserSettings({ config, saving, onSave, actions }: SettingsProp
         <SwitchRow
           id="geyser-auto"
           label="Switch the geyser automatically"
-          help="Leave the geyser switched on: the app heats at 800, 1200 or 2000 W and stops it by toggling the elements as the plan says, never pressing On/Off, with a notification for every press. Each press is checked against the house load; if the geyser doesn't respond, it goes back to reminders for the day. Not in dry run."
+          help="Leave the geyser switched on: the app heats at 800, 1200 or 2000 W on sunny days and 800 W on cloudy days, and stops it by toggling the elements as the plan says, never pressing On/Off, with a notification for every press. Each press is checked against the house load; if the geyser doesn't respond, it goes back to reminders for the day. Not in dry run."
           checked={form.geyser_auto_control && hasHost}
           disabled={!hasHost}
           onChange={(value) => set("geyser_auto_control", value)}
         />
         <GeyserTopUps enabled={hasHost && form.geyser_auto_control} />
+        {boostForm ? (
+          <>
+            <SwitchRow
+              id="geyser-boost"
+              label="Cold morning boost"
+              help="15 minutes on the grid, around 4 AM and 6 AM. If the grid is usually off at 4 AM, the first one runs before it goes off."
+              checked={boostForm.enabled}
+              disabled={!hasHost || !form.geyser_auto_control}
+              onChange={(value) => setBoostDraft({ ...boostForm, enabled: value })}
+            />
+            <div className="max-w-xs">
+              <NumberField
+                id="geyser-boost-below"
+                label="Only when the night is colder than (°C)"
+                help="Warmer nights are skipped."
+                value={boostForm.below_c}
+                error={boostError}
+                onChange={(value) => setBoostDraft({ ...boostForm, below_c: value })}
+              />
+            </div>
+          </>
+        ) : null}
         {config.geyser_esp32_host ? (
-          <GeyserRemotePanel />
+          <div className="space-y-2">
+            <p className="text-micro text-muted-foreground">Test buttons. Each press toggles, so look at the geyser before and after.</p>
+            <GeyserRemotePanel />
+          </div>
         ) : (
           <p className="text-micro text-muted-foreground">Save an address to test the remote's buttons.</p>
         )}
       </div>
-    </SettingsCard>
+    </SetupAccordion>
   );
 }
 
@@ -324,7 +344,7 @@ const HOTPLATE_RANGES = {
   hotplate_every_days: { min: 1, max: 7 },
 } satisfies Record<string, Range>;
 
-export function HotplateSettings({ config, saving, onSave, actions }: SettingsProps) {
+export function HotplateSettings({ config, saving, onSave, open, onOpenChange }: LoadSettingsProps) {
   const saved: HotplateForm = {
     hotplate_watts: config.hotplate_watts,
     hotplate_hours: config.hotplate_hours,
@@ -342,10 +362,10 @@ export function HotplateSettings({ config, saving, onSave, actions }: SettingsPr
   const hasErrors = Object.values(errors).some(Boolean) || hoursProblem != null;
 
   return (
-    <SettingsCard
-      eyebrow="Hotplate"
-      title="Cooking on the sun"
-      actions={actions}
+    <SetupAccordion
+      anchor="devices.hotplate.setup"
+      open={open}
+      onOpenChange={onOpenChange}
       dirty={dirty}
       hasErrors={hasErrors}
       saving={saving}
@@ -356,7 +376,7 @@ export function HotplateSettings({ config, saving, onSave, actions }: SettingsPr
         reset();
       }}
     >
-      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid gap-5 @lg:grid-cols-2 @3xl:grid-cols-3">
         <NumberField
           id="hotplate-watts"
           label="Usual level (W)"
@@ -397,7 +417,7 @@ export function HotplateSettings({ config, saving, onSave, actions }: SettingsPr
         />
       </div>
       {hoursProblem ? <p className="text-sm text-destructive">{hoursProblem}</p> : null}
-    </SettingsCard>
+    </SetupAccordion>
   );
 }
 
@@ -464,7 +484,7 @@ function ScooterTest() {
   );
 }
 
-export function ScooterSettings({ config, saving, onSave, actions }: SettingsProps) {
+export function ScooterSettings({ config, saving, onSave, open, onOpenChange }: LoadSettingsProps) {
   const saved: ScooterForm = {
     ev_battery_kwh: config.ev_battery_kwh,
     ev_charger_watts: config.ev_charger_watts,
@@ -490,10 +510,10 @@ export function ScooterSettings({ config, saving, onSave, actions }: SettingsPro
   const hasErrors = Object.values(errors).some(Boolean) || nameProblem != null || (form.ev_daily_check && timeProblem != null);
 
   return (
-    <SettingsCard
-      eyebrow="Scooter"
-      title="Charging the scooter from the sun"
-      actions={actions}
+    <SetupAccordion
+      anchor="devices.scooter.setup"
+      open={open}
+      onOpenChange={onOpenChange}
       dirty={dirty}
       hasErrors={hasErrors}
       saving={saving}
@@ -504,7 +524,7 @@ export function ScooterSettings({ config, saving, onSave, actions }: SettingsPro
         reset();
       }}
     >
-      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid gap-5 @lg:grid-cols-2 @3xl:grid-cols-3">
         <NumberField
           id="ev-kwh"
           label="Battery (kWh)"
@@ -545,7 +565,7 @@ export function ScooterSettings({ config, saving, onSave, actions }: SettingsPro
           onChange={(value) => set("ev_ble_mac", value)}
         />
       </div>
-      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid gap-5 @lg:grid-cols-2 @3xl:grid-cols-3">
         <NumberField
           id="ev-threshold"
           label="No charge above (%)"
@@ -594,6 +614,6 @@ export function ScooterSettings({ config, saving, onSave, actions }: SettingsPro
         onChange={(value) => set("ev_power_cycle_reads", value)}
       />
       <ScooterTest />
-    </SettingsCard>
+    </SetupAccordion>
   );
 }

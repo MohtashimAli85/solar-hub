@@ -8,7 +8,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useMarkWatchpowerLoad, useWatchpowerOutlook, useWatchpowerSunLoads } from "@/hooks/useSources";
 import type { LoadKind, WatchLoadAdvice, WatchLoadMark, WatchLoadPhase } from "@/lib/types";
 import { WATCH_LOAD_NAMES } from "@/lib/watchLoads";
-import { LoadRowView, type BadgeSpec, type LoadItem } from "./SolarLoadsCard";
+import type { BadgeSpec } from "@/components/shared/loads";
+import { LoadRowView, type LoadRowItem } from "./LoadRow";
 import { spareNowText } from "./spareSun";
 
 const ICONS: Record<LoadKind, LucideIcon> = { water: Droplets, geyser: Flame, ev: Bike, hotplate: CookingPot };
@@ -130,7 +131,7 @@ export function WatchPowerLoadsCard({ sn, onOpenDevices }: { sn: string; onOpenD
       )
     : null;
 
-  const items: LoadItem[] = active.map((advice) => ({
+  const items: LoadRowItem[] = active.map((advice) => ({
     kind: advice.kind,
     icon: ICONS[advice.kind],
     name: WATCH_LOAD_NAMES[advice.kind],
@@ -141,7 +142,6 @@ export function WatchPowerLoadsCard({ sn, onOpenDevices }: { sn: string; onOpenD
       advice.phase === "ready"
         ? { label: "Done", icon: Check, run: () => mark.mutate({ kind: advice.kind, mark: "done" }), busy: mark.isPending }
         : undefined,
-    extras: [],
   }));
 
   return (

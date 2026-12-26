@@ -899,6 +899,7 @@ impl LoadsMemory {
 
     pub fn apply_ai(&mut self, verified: Verified, decision: &LoadsDecision, load_w: Option<f64>, now: NaiveDateTime) {
         let before = self.detector.running.clone();
+        let claimed = before.get(&LoadKind::Geyser).filter(|_| self.claim.is_some()).cloned();
         let had_hotplate = self.hotplate.running.is_some();
         self.detector.running.clear();
         let mut hotplate = None;
@@ -917,6 +918,9 @@ impl LoadsMemory {
                 self.geyser_delivered_wh += watts * (now - since).num_seconds().max(0) as f64 / 3600.0;
             }
             self.detector.running.insert(*kind, Running { watts: *watts, since });
+        }
+        if let Some(running) = claimed {
+            self.detector.running.entry(LoadKind::Geyser).or_insert(running);
         }
         let earlier_others = std::mem::take(&mut self.others);
         self.others = verified
@@ -1027,6 +1031,7 @@ impl LoadsMemory {
             (LoadKind::Geyser, EditState::On) => level("on"),
             (LoadKind::Geyser, EditState::Off) => "off: switched off by hand, the water isn't hot yet".into(),
             (LoadKind::Geyser, EditState::Done) => "off: the water is hot enough for today".into(),
+            (_, EditState::Hot) => "off: it is switched on, but its thermostat has cut out and the water is hot".into(),
             (LoadKind::Hotplate, EditState::On) => level("on"),
             (LoadKind::Hotplate, EditState::Off) => "off: they haven't cooked on it today".into(),
             (LoadKind::Hotplate, EditState::Done) => "off: they cooked on it today and are finished".into(),

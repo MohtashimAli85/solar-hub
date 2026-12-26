@@ -54,6 +54,11 @@ const DESKTOP_ONLY: &[&str] = &[
     "ai_provider_test",
     "ai_provider_models",
     "save_local_settings",
+    "get_quit_prompt",
+    "quit_dialog_shown",
+    "stay_open",
+    "quit_anyway",
+    "make_safe_and_quit",
 ];
 
 #[derive(Clone)]
@@ -129,11 +134,14 @@ async fn pair(State(ctx): State<Ctx>, Json(body): Json<PairBody>) -> Response {
 }
 
 async fn session(State(ctx): State<Ctx>, headers: HeaderMap) -> Response {
-    if ctx.remote.is_authorized(bearer(&headers)).await {
+    let acting = if crate::one_controller::wants(ctx.app.state::<automation::AutomationState>().inner()).await { "on" } else { "off" };
+    let mut response = if ctx.remote.is_authorized(bearer(&headers)).await {
         Json(json!({ "ok": true, "computer": crate::computer::kind() })).into_response()
     } else {
         unauthorized()
-    }
+    };
+    response.headers_mut().insert(super::discover::AUTOMATION_HEADER, HeaderValue::from_static(acting));
+    response
 }
 
 async fn invoke(State(ctx): State<Ctx>, Path(command): Path<String>, headers: HeaderMap, body: Bytes) -> Response {
@@ -186,16 +194,16 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "get_inverter_snapshot" => to_json(inv::get_inverter_snapshot(app.state(), app.state(), app.clone()).await),
         "get_inverter_settings" => to_json(inv::get_inverter_settings(app.state(), arg(args, "deviceId")?).await),
         "set_output_priority" => {
-            to_json(inv::set_output_priority(app.state(), arg(args, "mode")?, arg(args, "deviceId")?).await)
+            to_json(inv::set_output_priority(app.state(), app.state(), arg(args, "mode")?, arg(args, "deviceId")?).await)
         }
         "set_charger_priority" => {
-            to_json(inv::set_charger_priority(app.state(), arg(args, "mode")?, arg(args, "deviceId")?).await)
+            to_json(inv::set_charger_priority(app.state(), app.state(), arg(args, "mode")?, arg(args, "deviceId")?).await)
         }
         "set_ac_input_range" => {
             to_json(inv::set_ac_input_range(app.state(), arg(args, "enabled")?, arg(args, "deviceId")?).await)
         }
         "set_grid_feed_in" => to_json(inv::set_grid_feed_in(app.state(), arg(args, "enabled")?, arg(args, "deviceId")?).await),
-        "set_smart_load" => to_json(inv::set_smart_load(app.state(), arg(args, "enabled")?, arg(args, "deviceId")?).await),
+        "set_smart_load" => to_json(inv::set_smart_load(app.state(), app.state(), arg(args, "enabled")?, arg(args, "deviceId")?).await),
         "set_low_battery_cutoff_voltage" => to_json(
             inv::set_low_battery_cutoff_voltage(app.state(), arg(args, "value")?, arg(args, "deviceId")?).await,
         ),
@@ -277,6 +285,11 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         }
         "get_geyser_topups" => to_json(auto::get_geyser_topups(app.state()).await),
         "set_geyser_topups" => to_json(auto::set_geyser_topups(app.clone(), app.state(), arg(args, "topups")?).await),
+        "get_geyser_boost" => to_json(auto::get_geyser_boost(app.state()).await),
+        "save_geyser_boost" => to_json(auto::save_geyser_boost(app.clone(), app.state(), arg(args, "settings")?).await),
+        "resume_geyser" => to_json(auto::resume_geyser(app.state()).await),
+        "start_timed" => to_json(auto::start_timed(app.state(), app.state(), arg(args, "request")?).await),
+        "stop_timed" => to_json(auto::stop_timed(app.state(), arg(args, "control")?).await),
         "force_automation_check" => to_json(auto::force_automation_check(app.state()).await),
         "refresh_forecast" => to_json(auto::refresh_forecast(app.state()).await),
         "get_automation_insights" => to_json(auto::get_automation_insights(app.state()).await),
@@ -312,7 +325,7 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "get_geyser_remote" => to_json(auto::get_geyser_remote(app.state()).await),
         "get_geyser_jobs" => to_json(auto::get_geyser_jobs(app.state()).await),
         "press_geyser_button" => to_json(auto::press_geyser_button(app.state(), arg(args, "name")?).await),
-        "switch_geyser" => to_json(auto::switch_geyser(app.state(), arg(args, "watts")?).await),
+        "switch_geyser" => to_json(auto::switch_geyser(app.state(), arg(args, "watts")?, arg(args, "minutes")?).await),
         "toggle_geyser_element" => to_json(auto::toggle_geyser_element(app.state(), arg(args, "name")?).await),
 
         "get_energy_summary" => to_json(en::get_energy_summary(app.clone(), app.state(), app.state(), arg(args, "sn")?).await),

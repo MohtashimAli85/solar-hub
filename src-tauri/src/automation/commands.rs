@@ -1,14 +1,20 @@
+use std::sync::atomic::Ordering;
+
+use chrono::{Local, Utc};
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
 use super::config::AutomationConfig;
+use super::timed::{Control, StartFacts, TimedControl, TimedRequest};
+use crate::battery::BatteryState;
+use crate::one_controller::Hold;
 use crate::geyser::jobs::{finish_direct, step_text, Job, JobPhase};
 use crate::geyser::press::{press_reliably, Step, MANUAL_PLAN};
 use crate::geyser::{Button, GeyserRemote, RemoteStatus};
 use crate::scooter::{ScooterReading, ScooterState};
 use super::history::DecisionRow;
 use super::insights::AutomationInsights;
-use super::loads::{geyser_levels, GeyserTopups, EditState, GeyserIntent, GeyserRequest, LoadEdit, LoadKind, LoadPhase, LoadsAnswer};
+use super::loads::{geyser_levels, By, EditState, GeyserBoost, GeyserIntent, GeyserNow, GeyserRequest, GeyserTopups, LoadEdit, LoadKind, LoadPhase, LoadsAnswer, NowKind};
 use super::{AutomationState, AutomationStatus};
 use crate::notifications::Notifier;
 
@@ -19,7 +25,7 @@ pub async fn get_automation_status(state: State<'_, AutomationState>) -> Result<
 
 #[tauri::command]
 pub async fn get_automation_config(state: State<'_, AutomationState>) -> Result<AutomationConfig, String> {
-    Ok(state.config().await)
+    Ok(state.saved_config().await)
 }
 
 #[tauri::command]
@@ -28,6 +34,7 @@ pub async fn update_automation_config(
     state: State<'_, AutomationState>,
     config: AutomationConfig,
 ) -> Result<AutomationConfig, String> {
+    crate::one_controller::check_turning_on(&state, &config).await?;
     state.apply_config(&app, config).await
 }
 
@@ -42,6 +49,30 @@ pub async fn set_geyser_topups(app: AppHandle, state: State<'_, AutomationState>
     *state.geyser_topups.lock().await = topups;
     state.loads_touched();
     Ok(topups)
+}
+
+#[tauri::command]
+pub async fn get_geyser_boost(state: State<'_, AutomationState>) -> Result<GeyserBoost, String> {
+    Ok(state.geyser_boost().await)
+}
+
+#[tauri::command]
+pub async fn save_geyser_boost(app: AppHandle, state: State<'_, AutomationState>, settings: GeyserBoost) -> Result<GeyserBoost, String> {
+    if !settings.below_c.is_finite() {
+        return Err("Enter the temperature as a number".into());
+    }
+    crate::storage::save_geyser_boost(&app, &settings)?;
+    *state.geyser_boost.lock().await = settings;
+    state.loads_touched();
+    Ok(settings)
+}
+
+#[tauri::command]
+pub async fn resume_geyser(state: State<'_, AutomationState>) -> Result<(), String> {
+    state.geyser_resume.store(true, std::sync::atomic::Ordering::SeqCst);
+    state.set_status(|status| status.loads.geyser.held_off_until = None).await;
+    state.loads_touched();
+    Ok(())
 }
 
 #[tauri::command]
@@ -198,6 +229,14 @@ async fn clear_if_today(app: &AppHandle, cell: &tokio::sync::Mutex<Option<chrono
 /// The family correcting what the app believes about a load.
 #[tauri::command]
 pub async fn edit_load(app: AppHandle, state: State<'_, AutomationState>, edit: LoadEdit) -> Result<AutomationStatus, String> {
+    if edit.state == EditState::Hot && edit.load != LoadKind::Geyser {
+        return Err("Only the geyser can be on with its water hot".into());
+    }
+    if edit.load == LoadKind::Geyser {
+        *state.geyser_request.lock().await = None;
+        state.clear_geyser_refusal();
+        state.geyser_jobs.correct();
+    }
     let today = chrono::Local::now().date_naive();
     match (edit.load, edit.state) {
         (LoadKind::Water, EditState::Done) => set_day(&app, &state.water_done_on, "water_done_on", Some(today)).await?,
@@ -216,6 +255,7 @@ pub async fn edit_load(app: AppHandle, state: State<'_, AutomationState>, edit: 
         EditState::On => (LoadPhase::Running, "On · updating the plan…"),
         EditState::Off => (LoadPhase::Waiting, "Off · updating the plan…"),
         EditState::Done => (LoadPhase::Done, "Done · updating the plan…"),
+        EditState::Hot => (LoadPhase::Done, "Hot · updating the plan…"),
     };
     let kind = edit.load;
     state
@@ -229,6 +269,15 @@ pub async fn edit_load(app: AppHandle, state: State<'_, AutomationState>, edit: 
             };
             row.phase = phase;
             row.note = Some(note.into());
+            if kind == LoadKind::Geyser {
+                loads.geyser.now = corrected_now(&edit, loads.geyser.now.watts);
+                loads.geyser.needs_answer = false;
+                loads.geyser.refuse_on = None;
+                loads.geyser.refuse_off = None;
+                if matches!(edit.state, EditState::On | EditState::Hot) {
+                    loads.geyser.held_off_until = None;
+                }
+            }
             if kind == LoadKind::Water {
                 loads.tank_question = None;
                 if phase == LoadPhase::Done {
@@ -240,6 +289,17 @@ pub async fn edit_load(app: AppHandle, state: State<'_, AutomationState>, edit: 
     state.loads_edits.lock().await.push(edit);
     state.loads_touched();
     Ok(state.status().await)
+}
+
+fn corrected_now(edit: &LoadEdit, watts: Option<f64>) -> GeyserNow {
+    let watts = edit.watts.or(watts);
+    let (kind, watts, hot) = match edit.state {
+        EditState::On => (NowKind::On, watts, false),
+        EditState::Hot => (NowKind::On, watts, true),
+        EditState::Off => (NowKind::Off, None, false),
+        EditState::Done => (NowKind::Off, None, true),
+    };
+    GeyserNow { kind, watts, hot, by: Some(By::Family), since: Some(chrono::Local::now().naive_local()) }
 }
 
 #[tauri::command]
@@ -278,17 +338,25 @@ pub async fn read_scooter_now(
     scooter: State<'_, ScooterState>,
     power_cycle: bool,
 ) -> Result<ScooterReading, String> {
-    let config = state.config().await;
+    let config = state.saved_config().await;
     let mac = Some(config.ev_ble_mac.as_str()).filter(|mac| !mac.is_empty());
     let reading = scooter.read(&config.ev_ble_name, mac, power_cycle).await;
     state.loads_touched();
     reading
 }
 
+const GEYSER_TIMER_MINUTES: std::ops::RangeInclusive<u32> = 5..=180;
+
+fn refused(state: &AutomationState, reason: String) -> String {
+    state.refuse_geyser(reason.clone(), Local::now().naive_local());
+    state.wake.notify_one();
+    reason
+}
+
 const WAITING: &str = "Reading the load to work out what to press…";
 
 async fn geyser_remote(state: &AutomationState) -> Result<GeyserRemote, String> {
-    let host = state.config().await.geyser_esp32_host;
+    let host = state.saved_config().await.geyser_esp32_host;
     if host.is_empty() {
         return Err("Set the ESP32's address in the geyser settings first".into());
     }
@@ -336,21 +404,33 @@ pub async fn press_geyser_button(state: State<'_, AutomationState>, name: String
 /// On at a level (`watts`) or off (`None`), worked out and checked like the
 /// app's own presses.
 #[tauri::command]
-pub async fn switch_geyser(state: State<'_, AutomationState>, watts: Option<f64>) -> Result<(), String> {
-    let config = state.config().await;
+pub async fn switch_geyser(state: State<'_, AutomationState>, watts: Option<f64>, minutes: Option<u32>) -> Result<(), String> {
+    let config = state.saved_config().await;
     if config.geyser_esp32_host.is_empty() {
-        return Err("Set the ESP32's address in the geyser settings first".into());
+        return Err(refused(&state, "Set the ESP32's address in the geyser settings first".into()));
+    }
+    let minutes = minutes.filter(|_| watts.is_some());
+    if minutes.is_some_and(|minutes| !GEYSER_TIMER_MINUTES.contains(&minutes)) {
+        return Err(refused(&state, "Set a time between 5 and 180 minutes.".into()));
     }
     let intent = match watts {
         Some(watts) => {
             let level = geyser_levels(&config).into_iter().find(|level| (level - watts).abs() < 1.0);
-            GeyserIntent::On(level.ok_or_else(|| format!("{watts:.0} W isn't one of the geyser's levels"))?)
+            GeyserIntent::On(level.ok_or_else(|| refused(&state, format!("{watts:.0} W isn't one of the geyser's levels")))?)
         }
         None => GeyserIntent::Off,
     };
+    let geyser = state.status().await.loads.geyser;
+    if let Some(reason) = if intent == GeyserIntent::Off { geyser.refuse_off } else { geyser.refuse_on } {
+        return Err(refused(&state, reason));
+    }
     let key = if intent == GeyserIntent::Off { "off" } else { "on" };
     state.geyser_jobs.begin(key, true, WAITING);
-    *state.geyser_request.lock().await = Some(GeyserRequest::Switch(intent));
+    let request = match (intent, minutes) {
+        (GeyserIntent::On(watts), Some(minutes)) => GeyserRequest::For { watts, minutes },
+        _ => GeyserRequest::Switch(intent),
+    };
+    state.queue_geyser(request).await;
     state.loads_touched();
     Ok(())
 }
@@ -359,7 +439,7 @@ pub async fn switch_geyser(state: State<'_, AutomationState>, watts: Option<f64>
 /// press is remembered and checked on the load.
 #[tauri::command]
 pub async fn toggle_geyser_element(state: State<'_, AutomationState>, name: String) -> Result<(), String> {
-    let config = state.config().await;
+    let config = state.saved_config().await;
     if config.geyser_esp32_host.is_empty() {
         return Err("Set the ESP32's address in the geyser settings first".into());
     }
@@ -368,8 +448,49 @@ pub async fn toggle_geyser_element(state: State<'_, AutomationState>, name: Stri
         _ => return Err(format!("{name} isn't an element button")),
     };
     state.geyser_jobs.begin(button.as_str(), true, WAITING);
-    *state.geyser_request.lock().await = Some(GeyserRequest::Toggle(button));
+    state.queue_geyser(GeyserRequest::Toggle(button)).await;
     state.loads_touched();
+    Ok(())
+}
+
+const SHOWS_ONLY: &str = "This phone only shows values. Start it from the Mac.";
+
+#[tauri::command]
+pub async fn start_timed(
+    state: State<'_, AutomationState>,
+    battery: State<'_, BatteryState>,
+    request: TimedRequest,
+) -> Result<TimedControl, String> {
+    if state.mirroring_mac.load(Ordering::SeqCst) {
+        return Err(SHOWS_ONLY.into());
+    }
+    let config = state.saved_config().await;
+    let has_battery = config.battery_source.reads_battery();
+    let soc = if has_battery {
+        let reading = battery.resolve_reading(config.battery_source, &config, Utc::now()).await;
+        reading.soc.filter(|_| reading.is_live())
+    } else {
+        None
+    };
+    let now = Local::now().naive_local();
+    let control = state.timed.start(&request, &StartFacts { now, has_battery, soc })?;
+    state.wake.notify_one();
+    Ok(control)
+}
+
+#[tauri::command]
+pub async fn stop_timed(state: State<'_, AutomationState>, control: Control) -> Result<(), String> {
+    if state.mirroring_mac.load(Ordering::SeqCst) {
+        return Err(SHOWS_ONLY.into());
+    }
+    let config = state.saved_config().await;
+    let hand_back = config.enabled
+        && !config.dry_run
+        && config.battery_source.reads_battery()
+        && state.ai_configured()
+        && matches!(*state.controller.borrow(), Hold::Clear);
+    state.timed.stop(control, Local::now().naive_local(), hand_back);
+    state.wake.notify_one();
     Ok(())
 }
 

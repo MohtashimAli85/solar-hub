@@ -6,7 +6,10 @@ use crate::automation::history::DaySolar;
 use crate::automation::nowcast::ForecastCheck;
 use crate::automation::solar::{MeasuredPv, PvPoint};
 
+#[cfg(not(feature = "e2e"))]
 const FORECAST_URL: &str = "https://api.open-meteo.com/v1/forecast";
+#[cfg(feature = "e2e")]
+const FORECAST_URL: &str = "http://127.0.0.1:18790/v1/forecast";
 const MJ_PER_KWH: f64 = 3.6;
 pub const PERFORMANCE_RATIO: f64 = 0.75;
 

@@ -233,7 +233,10 @@ export async function pairPhone(pin: string): Promise<void> {
   write(TOKEN_KEY, body.token);
   rememberComputer(body);
   if (isAndroidApp) {
-    await switchToMac();
+    await switchToMac().catch((error: unknown) => {
+      write(TOKEN_KEY, null);
+      throw error;
+    });
   } else {
     openEvents();
   }
@@ -253,6 +256,11 @@ function readCache<T>(command: string, args?: Record<string, unknown>): T | unde
   }
 }
 
+/** When the computer last answered `command`, for showing how old a cached answer is. */
+export function cachedAt(command: string): string | null {
+  return read(`${cacheKey(command)}@at`);
+}
+
 async function httpInvoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   const response = await fetchMac(`/api/invoke/${command}`, {
     method: "POST",
@@ -268,6 +276,7 @@ async function httpInvoke<T>(command: string, args?: Record<string, unknown>): P
   }
   if (isAndroidApp && command.startsWith("get_") && command !== "get_phone_setup") {
     write(cacheKey(command, args), text || "null");
+    write(`${cacheKey(command, args)}@at`, new Date().toISOString());
   }
   return (text ? JSON.parse(text) : null) as T;
 }
@@ -309,7 +318,11 @@ function attachLocal(name: string) {
   if (localUnlisteners.has(name)) return;
   localUnlisteners.set(
     name,
-    tauriListen(name, (event) => handlers.get(name)?.forEach((handler) => handler({ payload: event.payload }))),
+    tauriListen(name, (event) => {
+      // Paired but out of reach: this phone's idle engine must not replace the computer's last status.
+      if (name === "automation://status" && link.mode === "direct") return;
+      handlers.get(name)?.forEach((handler) => handler({ payload: event.payload }));
+    }),
   );
 }
 
@@ -341,8 +354,10 @@ function openEvents() {
 
 interface PhoneBridge {
   setStandalone?: (on: boolean) => void;
+  setOnItsOwn?: (on: boolean) => void;
   setAutomationOn?: (on: boolean) => void;
   setNotificationsOn?: (on: boolean) => void;
+  setTimerLive?: (on: boolean) => void;
 }
 
 function phoneBridge(): PhoneBridge | undefined {
@@ -355,15 +370,24 @@ export function mirrorAutomationToPhone(config: { enabled: boolean; notification
   alerts?.setNotificationsOn?.(config.notifications_enabled);
 }
 
+export function mirrorTimerToPhone() {
+  if (isPhoneOnItsOwn()) phoneBridge()?.setTimerLive?.(true);
+}
+
+const TIMER_REFUSAL = "A timer is running";
+
 async function setPhoneMode(mode: PhoneMode) {
+  await tauriInvoke("set_phone_mode", { mode }).catch((error: unknown) => {
+    if (String(error).startsWith(TIMER_REFUSAL)) throw new Error(String(error));
+  });
   phoneBridge()?.setStandalone?.(mode !== "mirroring");
-  await tauriInvoke("set_phone_mode", { mode }).catch(() => undefined);
+  phoneBridge()?.setOnItsOwn?.(mode === "standalone");
 }
 
 async function switchToMac() {
   clearTimeout(probeTimer);
-  detachLocal();
   await setPhoneMode("mirroring");
+  detachLocal();
   setLink({ mode: "mac", offlineSince: null });
   openEvents();
   void importMacSetup().catch(() => undefined);

@@ -54,6 +54,7 @@ struct Inner {
 pub struct Jobs {
     inner: Mutex<Inner>,
     engine_epoch: AtomicU64,
+    corrections: AtomicU64,
 }
 
 impl Jobs {
@@ -77,6 +78,22 @@ impl Jobs {
             changed: Instant::now(),
         });
         id
+    }
+
+    pub fn correct(&self) {
+        self.corrections.fetch_add(1, Ordering::SeqCst);
+        self.engine_epoch.fetch_add(1, Ordering::SeqCst);
+        let mut inner = self.lock();
+        for entry in inner.entries.iter_mut().filter(|entry| entry.engine && !entry.job.phase.finished()) {
+            entry.job.phase = JobPhase::Note;
+            entry.job.message = "Dropped: you said what the geyser is doing.".into();
+            entry.awaiting_check = false;
+            entry.changed = Instant::now();
+        }
+    }
+
+    pub fn corrections(&self) -> u64 {
+        self.corrections.load(Ordering::SeqCst)
     }
 
     pub fn engine_epoch(&self) -> u64 {

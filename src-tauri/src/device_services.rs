@@ -20,6 +20,7 @@ use crate::storage::{load_local_settings, load_phone_mirroring};
 use crate::tuya::TuyaState;
 
 const PHONE_STORE: &str = "phone.json";
+const TIMER_RUNNING: &str = "A timer is running on this phone, and nothing would end it after switching. Stop it first, then try again.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -73,12 +74,12 @@ impl DeviceServices {
         match mode {
             PhoneMode::Mirroring => {
                 stop_tasks(&self.reading);
-                stop_tasks(&self.acting);
+                self.stop_acting(app);
                 app.state::<LocalLink>().stop();
             }
             PhoneMode::Direct => {
                 self.start_reading(app);
-                stop_tasks(&self.acting);
+                self.stop_acting(app);
             }
             PhoneMode::Standalone => {
                 self.start_reading(app);
@@ -107,6 +108,11 @@ impl DeviceServices {
         ]);
     }
 
+    fn stop_acting(&self, app: &AppHandle) {
+        stop_tasks(&self.acting);
+        crate::one_controller::release(app.state::<AutomationState>().inner());
+    }
+
     fn start_acting(&self, app: &AppHandle) {
         let mut tasks = self.acting.lock().unwrap_or_else(PoisonError::into_inner);
         if tasks.is_some() {
@@ -118,10 +124,11 @@ impl DeviceServices {
         let tuya = app.state::<TuyaState>().inner().clone();
         let notifier = app.state::<Notifier>().inner().clone();
         let client = app.state::<InverterState>().solar_client();
-        *tasks = Some(vec![
-            crate::resume::spawn(app.clone(), automation.clone(), energy, battery, client),
-            crate::tuya::runner::spawn(tuya, automation, Some(notifier), app.clone()),
-        ]);
+        let mut running = Vec::new();
+        running.push(crate::one_controller::spawn(app.clone(), automation.clone()));
+        running.push(crate::resume::spawn(app.clone(), automation.clone(), energy, battery, client));
+        running.push(crate::tuya::runner::spawn(tuya, automation, Some(notifier), app.clone()));
+        *tasks = Some(running);
     }
 }
 
@@ -149,6 +156,10 @@ pub async fn set_phone_mode(
     battery: State<'_, BatteryState>,
     services: State<'_, DeviceServices>,
 ) -> Result<(), String> {
+    let acting = !automation.mirroring_mac.load(Ordering::SeqCst);
+    if acting && mode.automation_paused() && automation.timer_live().await {
+        return Err(TIMER_RUNNING.into());
+    }
     if let Err(error) = mode.save(&app) {
         tracing::warn!("could not save the phone mode: {error}");
     }

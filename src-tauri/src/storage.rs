@@ -20,6 +20,7 @@ const WATCHPOWER_SOLAR_STORE: &str = "watchpower-solar.json";
 const WATCHPOWER_LOADS_STORE: &str = "watchpower-loads.json";
 const HOUSEHOLD_STORE: &str = "household.json";
 const TOPUPS_STORE: &str = "geyser-topups.json";
+const BOOST_STORE: &str = "geyser-boost.json";
 pub const PRODUCTION_IDENTIFIER: &str = "com.mohtashimali.solarhub";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -363,8 +364,32 @@ pub fn save_geyser_topups(app: &AppHandle, topups: &crate::automation::loads::Ge
     store.save().map_err(|error| error.to_string())
 }
 
+pub fn load_geyser_boost(app: &AppHandle) -> crate::automation::loads::GeyserBoost {
+    let saved = app
+        .store(BOOST_STORE)
+        .ok()
+        .and_then(|store| store.get("boost"))
+        .and_then(|value| serde_json::from_value(value).ok());
+    if let Some(saved) = saved {
+        return saved;
+    }
+    let existing = app.store(AUTOMATION_STORE).ok().is_some_and(|store| store.get("config").is_some());
+    let first = crate::automation::loads::GeyserBoost::first_run(existing);
+    if let Err(error) = save_geyser_boost(app, &first) {
+        tracing::warn!("could not save the first cold boost settings: {error}");
+    }
+    first
+}
+
+pub fn save_geyser_boost(app: &AppHandle, boost: &crate::automation::loads::GeyserBoost) -> Result<(), String> {
+    let store = app.store(BOOST_STORE).map_err(|error| error.to_string())?;
+    store.set("boost", json!(boost));
+    store.save().map_err(|error| error.to_string())
+}
+
 pub fn load_saved_days(app: &AppHandle) -> crate::automation::SavedDays {
     crate::automation::SavedDays {
+        boost: load_geyser_boost(app),
         topups: load_geyser_topups(app),
         water_done_on: load_water_done_on(app),
         geyser_done_on: load_geyser_done_on(app),
@@ -631,7 +656,10 @@ const GROQ_API_KEY_ACCOUNT: &str = "groq-api-key";
 const EXTRA_GROQ_KEYS_ACCOUNT: &str = "groq-api-keys-extra";
 const TUYA_SECRET_ACCOUNT: &str = "tuya-access-secret";
 
-#[cfg(not(target_os = "android"))]
+#[cfg(feature = "e2e")]
+use crate::e2e::{keychain_clear, keychain_get, keychain_set};
+
+#[cfg(all(not(target_os = "android"), not(feature = "e2e")))]
 fn keychain_get(account: &str) -> Result<Option<String>, String> {
     let entry = keyring::Entry::new(keychain_service(), account).map_err(|error| error.to_string())?;
     match entry.get_password() {
@@ -641,13 +669,13 @@ fn keychain_get(account: &str) -> Result<Option<String>, String> {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(not(target_os = "android"), not(feature = "e2e")))]
 fn keychain_set(account: &str, value: &str) -> Result<(), String> {
     let entry = keyring::Entry::new(keychain_service(), account).map_err(|error| error.to_string())?;
     entry.set_password(value).map_err(|error| error.to_string())
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(not(target_os = "android"), not(feature = "e2e")))]
 fn keychain_clear(account: &str) -> Result<(), String> {
     let entry = keyring::Entry::new(keychain_service(), account).map_err(|error| error.to_string())?;
     match entry.delete_credential() {

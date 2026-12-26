@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ConfirmRemove } from "@/components/settings/ConfirmRemove";
+import { MeterEntries } from "@/components/settings/MeterEntries";
 import { MeterSettingsCard } from "@/components/settings/MeterSettings";
 import { SettingsCard, SettingsGroup } from "@/components/settings/SettingsCard";
 import { Field, FormFooter } from "@/components/settings/SettingsForms";
@@ -35,7 +36,7 @@ export function ThisInverterSection() {
       description={`These settings belong to ${name} only. Pick another inverter from Device to see theirs.`}
     >
       {watchpower ? <PanelSizeCard key={active.id} sn={active.id} /> : <HomePanelSizeCard />}
-      <MeterSettingsCard />
+      <MeterSettingsCard entries={watchpower ? undefined : <MeterEntries />} />
       {watchpower ? <RemoveInverterCard key={active.id} sn={active.id} name={name} /> : null}
     </SettingsGroup>
   );

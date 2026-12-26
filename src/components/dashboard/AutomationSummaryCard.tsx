@@ -17,26 +17,12 @@ function planLine(status: AutomationStatus): string | null {
   return null;
 }
 
-export interface GridChargerInfo {
-  appDecides: boolean;
-  limit: number;
-}
-
-function gridLineText(status: AutomationStatus, gridCharger: GridChargerInfo | null): string | null {
-  const app = status.enabled ? gridChargeLine(status) : null;
-  if (app) return app;
-  if (!gridCharger) return null;
-  return gridCharger.appDecides ? `Grid charging: on, stops at ${gridCharger.limit}%` : "Grid charging: on by hand, won't stop by itself";
-}
-
 export function AutomationSummaryCard({
   status,
-  gridCharger = null,
   failed = false,
   onOpen,
 }: {
   status: AutomationStatus | undefined;
-  gridCharger?: GridChargerInfo | null;
   failed?: boolean;
   onOpen: () => void;
 }) {
@@ -60,9 +46,11 @@ export function AutomationSummaryCard({
   }
   const next = relativeUntil(status.next_check_at);
   const plan = planLine(status);
-  const gridLine = gridLineText(status, gridCharger);
+  const gridLine = status.enabled ? gridChargeLine(status) : null;
   const pausedAt = status.last_event ? clock(status.last_event.timestamp) : null;
-  const text = !status.enabled
+  const text = status.other_controller
+    ? status.other_controller
+    : !status.enabled
     ? "Off. Turn it on to let the agent plan tonight's battery use."
     : status.phase === "blocked"
       ? status.blocked_reason ?? "Needs setup."

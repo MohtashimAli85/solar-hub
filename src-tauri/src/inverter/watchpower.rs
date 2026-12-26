@@ -17,7 +17,10 @@ use super::types::MAINS_PRESENT_VOLTS;
 use super::watchpower_history::SolarPoint;
 use super::InverterError;
 
+#[cfg(not(feature = "e2e"))]
 const API_BASE: &str = "https://android.shinemonitor.com/public/";
+#[cfg(feature = "e2e")]
+const API_BASE: &str = "http://127.0.0.1:18790/watchpower/";
 const COMPANY_KEY: &str = "bnrl_frRFjEz8Mkn";
 const APP_ID: &str = "wifiapp.volfw.watchpower";
 const APP_VERSION: &str = "1.7.2.0";

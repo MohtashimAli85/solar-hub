@@ -21,6 +21,7 @@ import { useTabHistory } from "@/hooks/useTabHistory";
 import { useWheelPull } from "@/hooks/useWheelPull";
 import { useSources } from "@/hooks/useSources";
 import { AppTour } from "@/components/layout/AppTour";
+import { QuitGuard } from "@/components/layout/QuitGuard";
 import { goTo } from "@/lib/goto";
 import { replayTour } from "@/lib/tour";
 import { SearchPalette, type SearchView } from "@/components/layout/SearchPalette";
@@ -215,7 +216,7 @@ function Shell({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }
         <SwipeIndicator {...swipe} />
         <main ref={mainRef} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-x-none p-4 md:p-5 lg:p-6">
           <div ref={contentRef} className="mx-auto w-full max-w-[1600px]">
-            {isAndroidApp ? <LinkBanner /> : null}
+            {isAndroidApp ? <LinkBanner locked={!watchpower && (page === "devices" || page === "automation")} /> : null}
             {needsSetup ? null : <DeviceSwitcher className="mb-4 hidden max-w-xs md:block lg:hidden" />}
             <div key={page} className="md:animate-in md:fade-in-0 md:duration-150 motion-reduce:animate-none">
               <Suspense fallback={<PageFallback />}>
@@ -243,11 +244,11 @@ function Shell({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }
                   )
                 ) : (
                   <>
-                    {page === "dashboard" ? <DashboardPage onOpenAutomation={() => setTab("automation")} onOpenSettings={() => setTab("settings")} /> : null}
+                    {page === "dashboard" ? <DashboardPage onOpenAutomation={() => setTab("automation")} /> : null}
                     {page === "battery" ? <BatteryPage /> : null}
                     {page === "inverter" ? <InverterPage /> : null}
                     {page === "automation" ? <AutomationPage onOpenSettings={() => setTab("settings")} /> : null}
-                    {page === "devices" ? <DevicesPage /> : null}
+                    {page === "devices" ? <DevicesPage onOpenAutomation={() => setTab("automation")} onOpenSettings={() => setTab("settings")} /> : null}
                     {page === "switches" ? <SwitchesPage /> : null}
                     {page === "settings" ? <SettingsPage /> : null}
                   </>
@@ -257,7 +258,7 @@ function Shell({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }
           </div>
         </main>
         <BottomNav tab={page} tabs={tabs} onSelect={setTab} />
-        {watchpower || needsSetup || onItsOwn ? null : <NowToasts />}
+        {watchpower || needsSetup ? null : <NowToasts />}
       </div>
       <SearchPalette
         open={search.open}
@@ -280,6 +281,7 @@ export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <Shell theme={theme} toggleTheme={toggleTheme} />
+      <QuitGuard />
       <Toaster theme={theme} position="bottom-center" mobileOffset={{ bottom: "calc(5rem + env(safe-area-inset-bottom))" }} />
     </QueryClientProvider>
   );

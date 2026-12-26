@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
+use crate::automation::AutomationState;
 use crate::energy::watchpower::WatchPowerEnergy;
 use crate::inverter::local::LocalLink;
 use crate::inverter::sources::{load_saved_login, without_hidden};
@@ -256,6 +257,7 @@ pub struct Check {
     pub live: bool,
     /// What the home-screen widget shows; `None` until an inverter has been read.
     pub widget: Option<WidgetSnapshot>,
+    pub timer_live: bool,
 }
 
 /// Totals across the inverters, for the home-screen widget.
@@ -290,13 +292,21 @@ impl WidgetSnapshot {
 
 impl Check {
     fn quiet(status: &str) -> Self {
-        Check { status: status.to_string(), alerts: Vec::new(), live: false, widget: None }
+        Check { status: status.to_string(), alerts: Vec::new(), live: false, widget: None, timer_live: false }
     }
 }
 
 static WATCHER: Mutex<Option<Watcher>> = Mutex::new(None);
 
 pub async fn check(app: &AppHandle) -> Check {
+    let timer_live = match app.try_state::<AutomationState>() {
+        Some(automation) => automation.timer_live().await,
+        None => false,
+    };
+    Check { timer_live, ..read(app).await }
+}
+
+async fn read(app: &AppHandle) -> Check {
     let Some(watchpower) = app.try_state::<WatchPowerClient>() else {
         return Check::quiet("Starting");
     };
@@ -386,7 +396,7 @@ pub async fn check(app: &AppHandle) -> Check {
         [device] => format!("Watching {}", device.display_name()),
         _ => format!("Watching {} inverters", devices.len()),
     };
-    Check { status, alerts, live, widget }
+    Check { status, alerts, live, widget, timer_live: false }
 }
 
 #[cfg(test)]

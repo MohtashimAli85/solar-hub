@@ -16,7 +16,7 @@ import {
 import type { InverterSettings } from "@/lib/types";
 import { SNAPSHOT_KEY } from "@/hooks/useInverterSnapshot";
 
-const SETTINGS_KEY = ["inverter", "settings"] as const;
+export const SETTINGS_KEY = ["inverter", "settings"] as const;
 
 function useSettingsMutation<TArg>(mutationFn: (arg: TArg) => Promise<InverterSettings>) {
   const queryClient = useQueryClient();

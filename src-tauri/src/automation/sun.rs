@@ -1,6 +1,6 @@
 use std::f64::consts::PI;
 
-use chrono::{DateTime, Local, SecondsFormat, TimeZone, Utc};
+use chrono::{DateTime, Duration, Local, NaiveTime, SecondsFormat, TimeZone, Utc};
 
 use super::agent::{SunInfo, SunToday, SunTomorrow};
 
@@ -11,6 +11,31 @@ const J0: f64 = 0.0009;
 const RAD: f64 = PI / 180.0;
 const OBLIQUITY: f64 = RAD * 23.4397;
 const SUNRISE_ALTITUDE: f64 = -0.833 * RAD;
+
+const EARLY_MORNING_MINUTES: i64 = 90;
+
+pub fn part_of_day(now: NaiveTime, sunrise: NaiveTime, sunset: NaiveTime) -> &'static str {
+    let hour = |hour| NaiveTime::from_hms_opt(hour, 0, 0).unwrap_or(sunset);
+    if now >= sunrise - Duration::minutes(EARLY_MORNING_MINUTES) && now < sunrise {
+        "early morning"
+    } else if now >= sunrise && now < hour(11) {
+        "morning"
+    } else if now >= hour(11) && now < hour(14) {
+        "midday"
+    } else if now >= hour(14) && now < sunset {
+        "afternoon"
+    } else if now >= sunset && now < hour(21) {
+        "evening"
+    } else {
+        "night"
+    }
+}
+
+pub fn with_part_of_day(time: String, now: NaiveTime, sunrise: NaiveTime, sunset: NaiveTime) -> String {
+    let part = part_of_day(now, sunrise, sunset);
+    let note = if part == "early morning" { ", not night" } else { "" };
+    format!("{time} ({part}{note}; sunrise {}, sunset {})", sunrise.format("%H:%M"), sunset.format("%H:%M"))
+}
 
 fn to_days(at: DateTime<Utc>) -> f64 {
     at.timestamp_millis() as f64 / DAY_MS - 0.5 + J1970 - J2000
@@ -94,6 +119,31 @@ mod tests {
 
     fn at(text: &str) -> DateTime<Utc> {
         text.parse().unwrap()
+    }
+
+    #[test]
+    fn the_part_of_day_follows_the_sun() {
+        let time = |hour, minute| NaiveTime::from_hms_opt(hour, minute, 0).unwrap();
+        let (sunrise, sunset) = (time(7, 5), time(17, 5));
+        for (hour, minute, part) in [
+            (3, 0, "night"),
+            (5, 34, "night"),
+            (5, 35, "early morning"),
+            (6, 0, "early morning"),
+            (7, 5, "morning"),
+            (11, 0, "midday"),
+            (14, 0, "afternoon"),
+            (17, 5, "evening"),
+            (20, 59, "evening"),
+            (21, 0, "night"),
+            (0, 0, "night"),
+        ] {
+            assert_eq!(part_of_day(time(hour, minute), sunrise, sunset), part, "{hour}:{minute:02}");
+        }
+        assert_eq!(
+            with_part_of_day("06:00".into(), time(6, 0), sunrise, sunset),
+            "06:00 (early morning, not night; sunrise 07:05, sunset 17:05)"
+        );
     }
 
     fn close(found: &str, expected: &str) {

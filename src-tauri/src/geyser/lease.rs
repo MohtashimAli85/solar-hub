@@ -232,7 +232,10 @@ impl Lease {
                 _ => renew,
             };
         }
-        let action = if want.is_empty() {
+        let known_off = belief.selected.is_empty() && (belief.sure || belief.confirmed);
+        let action = if !belief.sure && !known_off {
+            None
+        } else if want.is_empty() {
             board.auto_off_armed.then_some(Action::Cancel)
         } else if run_over {
             None
@@ -428,11 +431,12 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_or_unsure_level_or_elements_off_cancel_the_lease() {
+    fn elements_off_cancel_the_lease_and_an_unsure_level_leaves_the_timer_running() {
         let lease = armed("800,1200", 1000);
-        assert_eq!(plan(Some(&lease), Belief { sure: false, ..on(BOTH) }, true).action, Some(Action::Cancel));
+        assert_eq!(plan(Some(&lease), Belief { sure: false, confirmed: false, ..on(BOTH) }, true).action, None);
         assert_eq!(plan(Some(&lease), on(Mask::NONE), true).action, Some(Action::Cancel));
-        assert_eq!(plan(Some(&board()), Belief { sure: false, ..on(BOTH) }, true).action, None, "nothing armed, nothing to cancel");
+        let confirmed_off = Belief { sure: false, ..on(Mask::NONE) };
+        assert_eq!(plan(Some(&lease), confirmed_off, true).action, Some(Action::Cancel));
     }
 
     #[test]
@@ -478,11 +482,11 @@ mod tests {
     }
 
     #[test]
-    fn a_lease_from_before_a_board_reboot_is_renewed_or_cancelled_at_once() {
+    fn a_lease_from_before_a_board_reboot_is_renewed_cancelled_or_left_at_once() {
         let rebooted = RemoteStatus { auto_off_from_boot: true, auto_off_s_left: Some(290), ..armed("800", 290) };
         assert_eq!(plan(Some(&rebooted), on(LOW), true).action, Some(Action::Arm { mask: LOW, minutes: 20 }));
         assert_eq!(plan(Some(&rebooted), Belief { confirmed: false, ..on(LOW) }, true).action, Some(Action::Arm { mask: LOW, minutes: 20 }));
-        assert_eq!(plan(Some(&rebooted), Belief { sure: false, ..on(LOW) }, true).action, Some(Action::Cancel));
+        assert_eq!(plan(Some(&rebooted), Belief { sure: false, ..on(LOW) }, true).action, None);
         assert_eq!(plan(Some(&rebooted), on(Mask::NONE), true).action, Some(Action::Cancel));
         assert_eq!(plan(Some(&rebooted), on(HIGH), true).action, Some(Action::Arm { mask: HIGH, minutes: 20 }), "a lease naming an element believed off is replaced");
     }
@@ -662,7 +666,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_change_of_confirmed_elements_arms_at_once_and_an_unsure_level_or_off_cancels() {
+    async fn a_change_of_confirmed_elements_arms_at_once_and_only_off_cancels() {
         let (host, fake) = serve(firmware("800", 1190)).await;
         let mut state = LeaseState::default();
         tick(&mut state, &host, on(LOW), true, true).await;
@@ -670,7 +674,7 @@ mod tests {
         tick(&mut state, &host, on(BOTH), true, true).await;
         tick(&mut state, &host, Belief { sure: false, ..on(BOTH) }, true, true).await;
         tick(&mut state, &host, on(Mask::NONE), true, true).await;
-        assert_eq!(calls(&fake), vec!["arm 800,1200 20", "cancel", "cancel"]);
+        assert_eq!(calls(&fake), vec!["arm 800,1200 20", "cancel"]);
     }
 
     #[tokio::test]
@@ -690,14 +694,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lease_from_before_a_board_reboot_is_renewed_inside_the_window_or_cancelled() {
+    async fn a_lease_from_before_a_board_reboot_is_renewed_inside_the_window_and_left_when_unsure() {
         let mut boot = firmware("800", 280);
         boot["auto_off_from_boot"] = json!(true);
         let (host, fake) = serve(boot).await;
         let mut state = LeaseState::default();
         tick(&mut state, &host, on(LOW), true, true).await;
         tick(&mut state, &host, Belief { sure: false, ..on(LOW) }, true, true).await;
-        assert_eq!(calls(&fake), vec!["arm 800 20", "cancel"]);
+        assert_eq!(calls(&fake), vec!["arm 800 20"]);
     }
 
     #[tokio::test]

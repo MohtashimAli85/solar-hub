@@ -8,6 +8,8 @@ export interface Destination {
   tab: Tab;
   section?: string;
   where?: "desktop" | "phone";
+  solarOnly?: boolean;
+  watchpower?: { hint?: string; keywords?: string[] };
 }
 
 export const DESTINATIONS: Destination[] = [
@@ -22,7 +24,8 @@ export const DESTINATIONS: Destination[] = [
     id: "dashboard.units",
     title: "Electricity units",
     hint: "Units taken from the grid, and what the bill will be",
-    keywords: ["meter", "bill", "units", "kwh", "wapda", "grid", "reading", "electricity"],
+    keywords: ["meter", "bill", "units", "kwh", "wapda", "grid", "electricity"],
+    watchpower: { keywords: ["meter", "bill", "units", "kwh", "wapda", "grid", "reading", "electricity"] },
     tab: "dashboard",
     section: "dashboard.units",
   },
@@ -47,6 +50,15 @@ export const DESTINATIONS: Destination[] = [
     hint: "Where the house power comes from",
     keywords: ["mode", "grid", "utility", "solar", "output", "charging", "switch"],
     tab: "inverter",
+  },
+  {
+    id: "inverter.charge",
+    title: "Charge from grid with a limit",
+    hint: "Stop at a battery % or after a time, whichever comes first",
+    keywords: ["timer", "timed", "grid charging", "stop charging", "percent", "hours", "limit", "keep mode", "smart load"],
+    tab: "inverter",
+    section: "inverter.charge",
+    solarOnly: true,
   },
   {
     id: "automation",
@@ -127,8 +139,12 @@ export const DESTINATIONS: Destination[] = [
   {
     id: "settings.meters",
     title: "Electricity meters",
-    hint: "For the selected inverter: how many meters, the reading day and the units alert",
-    keywords: ["meter", "bill", "units", "reading", "alert", "wapda", "second meter", "standby", "inverter draw"],
+    hint: "Meter readings, bill rates, the reading day and the units alert",
+    keywords: ["meter", "bill", "units", "reading", "meter readings", "past units", "switch meter", "rates", "fuel adjustment", "alert", "wapda", "second meter", "standby", "inverter draw"],
+    watchpower: {
+      hint: "For the selected inverter: how many meters, the reading day and the units alert",
+      keywords: ["meter", "bill", "units", "reading", "alert", "wapda", "second meter", "standby", "inverter draw"],
+    },
     tab: "settings",
     section: "settings.meters",
   },
@@ -194,12 +210,21 @@ export const DESTINATIONS: Destination[] = [
     section: "devices.system",
   },
   {
+    id: "devices.loads",
+    title: "Switch a load",
+    hint: "Turn the geyser and others on or off, or say what's really on",
+    keywords: ["geyser", "hot water", "water motor", "scooter", "hotplate", "switch on", "switch off", "wrong", "control", "run for", "timer"],
+    tab: "devices",
+    section: "devices.loads",
+    solarOnly: true,
+  },
+  {
     id: "devices.geyser",
     title: "Geyser",
     hint: "When to heat water from the sun",
-    keywords: ["water heater", "hot water", "esp32", "remote", "heater"],
+    keywords: ["water heater", "hot water", "esp32", "remote", "heater", "boost", "setup"],
     tab: "devices",
-    section: "devices.geyser",
+    section: "devices.geyser.setup",
   },
   {
     id: "devices.water-motor",
@@ -207,7 +232,7 @@ export const DESTINATIONS: Destination[] = [
     hint: "When to remind you to fill the tank",
     keywords: ["pump", "tank", "water", "motor"],
     tab: "devices",
-    section: "devices.water-motor",
+    section: "devices.water-motor.setup",
   },
   {
     id: "devices.scooter",
@@ -215,7 +240,7 @@ export const DESTINATIONS: Destination[] = [
     hint: "Charging the scooter from the sun",
     keywords: ["bike", "ev", "bluetooth", "charge", "electric"],
     tab: "devices",
-    section: "devices.scooter",
+    section: "devices.scooter.setup",
   },
   {
     id: "devices.hotplate",
@@ -223,7 +248,7 @@ export const DESTINATIONS: Destination[] = [
     hint: "Cooking on the sun",
     keywords: ["cooking", "stove", "induction", "kitchen"],
     tab: "devices",
-    section: "devices.hotplate",
+    section: "devices.hotplate.setup",
   },
   {
     id: "devices.appliances",

@@ -15,15 +15,22 @@ pub mod automation;
 pub mod battery;
 pub mod computer;
 pub mod device_services;
+#[cfg(feature = "e2e")]
+pub mod e2e;
 pub mod energy;
 pub mod events;
 pub mod geyser;
 pub mod household;
 pub mod inverter;
+pub mod keep_awake;
+pub mod logging;
 #[cfg(target_os = "android")]
 pub mod mobile;
 pub mod notifications;
+pub mod one_controller;
 pub mod phone_alerts;
+pub mod phone_questions;
+pub mod quit;
 pub mod remote;
 pub mod resume;
 pub mod scooter;
@@ -38,8 +45,7 @@ struct LogGuard(#[allow(dead_code)] WorkerGuard);
 
 fn init_logging(log_dir: &std::path::Path) -> LogGuard {
     let _ = std::fs::create_dir_all(log_dir);
-    let file_appender = tracing_appender::rolling::never(log_dir, "solar-hub.log");
-    let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
+    let (non_blocking, guard) = tracing_appender::non_blocking(logging::file_writer(log_dir));
     let file_layer = tracing_subscriber::fmt::layer()
         .with_ansi(false)
         .with_writer(non_blocking);
@@ -88,6 +94,8 @@ fn start_logging(app: &tauri::App) -> tauri::AppHandle {
     handle
 }
 
+const TIMED_STORE: &str = "timed-controls.json";
+
 fn start_core(app: &tauri::App, handle: &tauri::AppHandle, records_root: std::path::PathBuf, mode: device_services::PhoneMode) -> (SolarClient, BatteryState) {
     let client = solar_client(handle);
 
@@ -101,6 +109,10 @@ fn start_core(app: &tauri::App, handle: &tauri::AppHandle, records_root: std::pa
     let watchpower_energy = energy::watchpower::WatchPowerEnergy::new(handle, history.root().to_path_buf());
     let automation =
         AutomationState::new(automation_config, history, storage::load_saved_days(handle));
+    match handle.path().app_data_dir() {
+        Ok(dir) => automation.timed.open(dir.join(TIMED_STORE)),
+        Err(error) => tracing::warn!("could not find where to keep the timed controls: {error}"),
+    }
     let paused = mode.automation_paused();
     automation.mirroring_mac.store(paused, std::sync::atomic::Ordering::SeqCst);
     automation.phone_direct.store(mode == device_services::PhoneMode::Direct, std::sync::atomic::Ordering::SeqCst);
@@ -129,6 +141,7 @@ fn start_core(app: &tauri::App, handle: &tauri::AppHandle, records_root: std::pa
     app.manage(inverter::watchpower_history::WatchPowerHistory::new());
     app.manage(inverter::local::LocalLink::new());
     app.manage(device_services::DeviceServices::default());
+    app.manage(quit::QuitGate::default());
     app.manage(AppState {
         inverter,
         battery: battery.clone(),
@@ -212,6 +225,9 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         automation::commands::update_automation_config,
         automation::commands::get_geyser_topups,
         automation::commands::set_geyser_topups,
+        automation::commands::get_geyser_boost,
+        automation::commands::save_geyser_boost,
+        automation::commands::resume_geyser,
         automation::commands::force_automation_check,
         automation::commands::refresh_forecast,
         automation::commands::get_automation_insights,
@@ -237,8 +253,15 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         automation::commands::get_geyser_jobs,
         automation::commands::press_geyser_button,
         automation::commands::switch_geyser,
+        automation::commands::start_timed,
+        automation::commands::stop_timed,
         automation::commands::toggle_geyser_element,
         automation::commands::send_test_notification,
+        quit::get_quit_prompt,
+        quit::quit_dialog_shown,
+        quit::stay_open,
+        quit::quit_anyway,
+        quit::make_safe_and_quit,
         device_services::set_phone_mode,
         energy::commands::get_energy_summary,
         energy::commands::set_bill_reading,
@@ -345,6 +368,9 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         automation::commands::update_automation_config,
         automation::commands::get_geyser_topups,
         automation::commands::set_geyser_topups,
+        automation::commands::get_geyser_boost,
+        automation::commands::save_geyser_boost,
+        automation::commands::resume_geyser,
         automation::commands::force_automation_check,
         automation::commands::refresh_forecast,
         automation::commands::get_automation_insights,
@@ -370,8 +396,15 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         automation::commands::get_geyser_jobs,
         automation::commands::press_geyser_button,
         automation::commands::switch_geyser,
+        automation::commands::start_timed,
+        automation::commands::stop_timed,
         automation::commands::toggle_geyser_element,
         automation::commands::send_test_notification,
+        quit::get_quit_prompt,
+        quit::quit_dialog_shown,
+        quit::stay_open,
+        quit::quit_anyway,
+        quit::make_safe_and_quit,
         device_services::set_phone_mode,
         energy::commands::get_energy_summary,
         energy::commands::set_bill_reading,
@@ -505,6 +538,8 @@ pub fn run() {
 
             let remote = remote::RemoteState::new(load_remote_config(&handle).unwrap_or_default());
             app.manage(remote.clone());
+            #[cfg(target_os = "macos")]
+            quit::macos::install(&handle);
             let remote_app = handle.clone();
             tauri::async_runtime::spawn(async move {
                 if remote.enabled().await {
@@ -514,6 +549,15 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(commands())
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| match event {
+            tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } if label == "main" => {
+                if quit::hold(app) {
+                    api.prevent_close();
+                }
+            }
+            tauri::RunEvent::Exit => keep_awake::release(),
+            _ => {}
+        });
 }

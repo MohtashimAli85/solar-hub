@@ -1,4 +1,4 @@
-import { invoke } from "./transport";
+import { invoke, mirrorTimerToPhone } from "./transport";
 import type {
   AiAutomationStatus,
   AiProviderEntry,
@@ -29,6 +29,7 @@ import type {
   HouseholdDevice,
   DiscoveredDevice,
   EnergySummary,
+  GeyserBoost,
   GeyserButton,
   GeyserJob,
   GeyserRemoteStatus,
@@ -57,6 +58,10 @@ import type {
   TuyaLogEntry,
   TuyaSchedule,
   TuyaView,
+  TimedControl,
+  QuitPrompt,
+  TimedKind,
+  TimedRequest,
 } from "./types";
 
 // — Battery (BLE) —
@@ -223,6 +228,12 @@ export const getGeyserTopups = () => invoke<GeyserTopups>("get_geyser_topups");
 export const setGeyserTopups = (topups: GeyserTopups) =>
   invoke<GeyserTopups>("set_geyser_topups", { topups });
 
+export const getGeyserBoost = () => invoke<GeyserBoost>("get_geyser_boost");
+
+export const saveGeyserBoost = (settings: GeyserBoost) => invoke<unknown>("save_geyser_boost", { settings });
+
+export const resumeGeyser = () => invoke<unknown>("resume_geyser");
+
 export const forceAutomationCheck = () => invoke<void>("force_automation_check");
 
 export const refreshForecast = () => invoke<void>("refresh_forecast");
@@ -259,7 +270,17 @@ export const getGeyserRemote = () => invoke<GeyserRemoteStatus>("get_geyser_remo
 export const getGeyserJobs = () => invoke<GeyserJob[]>("get_geyser_jobs");
 
 export const pressGeyserButton = (name: GeyserButton) => invoke<void>("press_geyser_button", { name });
-export const switchGeyser = (watts: number | null) => invoke<void>("switch_geyser", { watts });
+const keptAwake = <T>(started: Promise<T>) =>
+  started.then((value) => {
+    mirrorTimerToPhone();
+    return value;
+  });
+export const switchGeyser = (watts: number | null, minutes: number | null = null) => {
+  const pressed = invoke<void>("switch_geyser", { watts, minutes });
+  return minutes === null ? pressed : keptAwake(pressed);
+};
+export const startTimed = (request: TimedRequest) => keptAwake(invoke<TimedControl>("start_timed", { request }));
+export const stopTimed = (control: TimedKind) => invoke<void>("stop_timed", { control });
 export const toggleGeyserElement = (name: "800" | "1200") => invoke<void>("toggle_geyser_element", { name });
 const withSn = (args: Record<string, unknown>, sn?: string) => (sn === undefined ? args : { ...args, sn });
 
@@ -368,3 +389,9 @@ export const runTuyaScene = (homeId: string, sceneId: string, name: string) =>
   invoke<void>("run_tuya_scene", { homeId, sceneId, name });
 
 export const getTuyaLog = () => invoke<TuyaLogEntry[]>("get_tuya_log");
+
+export const getQuitPrompt = () => invoke<QuitPrompt | null>("get_quit_prompt");
+export const quitDialogShown = (id: number) => invoke<void>("quit_dialog_shown", { id });
+export const stayOpen = () => invoke<void>("stay_open");
+export const quitAnyway = () => invoke<void>("quit_anyway");
+export const makeSafeAndQuit = () => invoke<QuitPrompt | null>("make_safe_and_quit");

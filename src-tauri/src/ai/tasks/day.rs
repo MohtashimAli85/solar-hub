@@ -128,7 +128,7 @@ fn load_note(input: &DayInput) -> String {
 
 pub fn build_prompt(input: &DayInput) -> String {
     format!(
-        r#"Daytime decision. It is {now}; sunset {sunset}, {hours_left} of sun left. The inverter is on {current_mode} mode. Choose "sbg" to stay on the battery-first mode or "solar" for Solar mode (solar, then grid, then battery).
+        r#"Daytime decision. It is {now}; {hours_left} of sun left. The inverter is on {current_mode} mode. Choose "sbg" to stay on the battery-first mode or "solar" for Solar mode (solar, then grid, then battery).
 
 The controller's fixed rules did not settle this one: the sky has been {sky} for {dim_minutes} minutes and the forecast is not clear-cut. "grey" means some sun but the battery is draining; "dark" means almost no sun and the battery is draining.
 
@@ -158,7 +158,6 @@ Decide:
 - confidence: 0 to 1.
 - reason: one or two plain sentences naming the actual factors, e.g. "Dark for 40 minutes and no sun forecast until 15:00". Say "Solar mode", never "grid mode"."#,
         now = input.now,
-        sunset = input.sunset,
         hours_left = n(Some(input.hours_of_sun_left), " h", 1),
         current_mode = input.current_mode,
         sky = input.sky,

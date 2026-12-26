@@ -41,7 +41,7 @@ function localInputValue(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-export function UnitsCard({ sn }: { sn?: string }) {
+export function UnitsCard({ sn, readOnly = false }: { sn?: string; readOnly?: boolean }) {
   const canEdit = useCanEdit();
   const { summary, switchMeter, assignRange, removeAssignment, saveReadings, removeReading, saveBillUnits } =
     useEnergyUnits(sn);
@@ -56,7 +56,7 @@ export function UnitsCard({ sn }: { sn?: string }) {
     requestAnimationFrame(() => settingsRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
   };
   const anchor = useGoToTarget<HTMLElement>("dashboard.units");
-  const readingsAnchor = useGoToTarget("dashboard.units.readings", { onReveal: () => openEditor("readings") });
+  const readingsAnchor = useGoToTarget(readOnly ? null : "dashboard.units.readings", { onReveal: () => openEditor("readings") });
   const openMeterSettings = () => void goTo({ tab: "settings", section: "settings.meters" });
 
   if (!summary || (summary.configured && summary.updated_at == null && !summary.error)) {
@@ -95,7 +95,7 @@ export function UnitsCard({ sn }: { sn?: string }) {
         </div>
         {summary.configured ? (
           <Button type="button" variant="link" size="sm" className="h-auto p-0 text-micro" onClick={openMeterSettings}>
-            Meter settings
+            {readOnly ? "Readings and meter settings" : "Meter settings"}
           </Button>
         ) : null}
       </div>
@@ -108,6 +108,7 @@ export function UnitsCard({ sn }: { sn?: string }) {
             <PlanBand
               summary={summary}
               check={check}
+              readOnly={readOnly}
               pending={switchMeter.isPending}
               error={switchMeter.error ? String(switchMeter.error) : null}
               onSwitch={(meter, at) => switchMeter.mutateAsync({ meter, at })}
@@ -118,6 +119,7 @@ export function UnitsCard({ sn }: { sn?: string }) {
             <BillsColumn
               summary={summary}
               check={check}
+              readOnly={readOnly}
               onCheckReadings={() => openEditor("readings")}
               billUnits={{
                 pending: saveBillUnits.isPending,
@@ -131,6 +133,7 @@ export function UnitsCard({ sn }: { sn?: string }) {
             summary={summary}
             meters={meters}
             check={check}
+            readOnly={readOnly}
             pending={assignRange.isPending}
             error={assignRange.error && editor !== "assign" ? String(assignRange.error) : null}
             onAssign={() => openEditor("assign")}
@@ -140,7 +143,7 @@ export function UnitsCard({ sn }: { sn?: string }) {
         </>
       )}
 
-      {!multi && summary.configured && canEdit ? (
+      {!readOnly && !multi && summary.configured && canEdit ? (
         <p className="border-t px-4 py-2 text-micro text-muted-foreground sm:px-5">
           Have a second meter?{" "}
           <Button type="button" variant="link" size="sm" className="h-auto p-0 text-micro align-baseline" onClick={openMeterSettings}>
@@ -149,6 +152,7 @@ export function UnitsCard({ sn }: { sn?: string }) {
         </p>
       ) : null}
 
+      {readOnly ? null : (
       <div ref={settingsRef} className="scroll-mb-4 border-t">
         <div ref={readingsAnchor}>
           <Accordion value={settingsOpen ? ["settings"] : []} onValueChange={(value) => setSettingsOpen(value.includes("settings"))}>
@@ -200,6 +204,7 @@ export function UnitsCard({ sn }: { sn?: string }) {
           </Accordion>
         </div>
       </div>
+      )}
     </section>
   );
 }
@@ -221,7 +226,7 @@ function ReadingPair({ label, reading, meters }: { label: string; reading: Meter
   );
 }
 
-function MeterReadings({
+export function MeterReadings({
   open,
   onOpenChange,
   billStart,
@@ -382,7 +387,7 @@ function MeterReadings({
   );
 }
 
-function AssignPast({
+export function AssignPast({
   meters,
   open,
   onOpenChange,
@@ -641,7 +646,7 @@ function ShareBar({ day, meters, solarOnly }: { day: DayUnits; meters: MeterInfo
   );
 }
 
-function MeterSwitcher({
+export function MeterSwitcher({
   meters,
   active,
   pending,
@@ -728,12 +733,14 @@ function MeterSwitcher({
 function PlanBand({
   summary,
   check,
+  readOnly,
   pending,
   error,
   onSwitch,
 }: {
   summary: EnergySummary;
   check: MeterCheck | null;
+  readOnly: boolean;
   pending: boolean;
   error: string | null;
   onSwitch: (meter: MeterNumber, at: string | null) => Promise<unknown>;
@@ -751,9 +758,9 @@ function PlanBand({
           end={bill?.end ?? null}
           used={used}
           pending={pending}
-          onSwitched={(meter) => void onSwitch(meter, null)}
+          onSwitched={readOnly ? undefined : (meter) => void onSwitch(meter, null)}
         />
-        <MeterSwitcher meters={meters} active={active} pending={pending} error={error} onSwitch={onSwitch} />
+        {readOnly ? null : <MeterSwitcher meters={meters} active={active} pending={pending} error={error} onSwitch={onSwitch} />}
       </div>
       {bill ? <MeterBars meters={meters} bill={bill} used={used} balance={balance} active={active} /> : null}
     </div>
@@ -792,10 +799,14 @@ function PlanHeadline({
   end: string | null;
   used: (meter: MeterNumber) => number;
   pending: boolean;
-  onSwitched: (meter: MeterNumber) => void;
+  onSwitched?: (meter: MeterNumber) => void;
 }) {
   if (active == null) {
-    return <p className="text-sm text-muted-foreground">Tap the meter the changeover switch is on, and this will say when to swap.</p>;
+    return (
+      <p className="text-sm text-muted-foreground">
+        {onSwitched ? "Tap the meter the changeover switch is on" : "Say in Settings which meter the changeover switch is on"}, and this will say when to swap.
+      </p>
+    );
   }
   const name = (id: number) => meterLabel(meters, id);
   const onSince = since ? `On ${name(active)} since ${sinceLabel(since)}` : null;
@@ -831,7 +842,7 @@ function PlanHeadline({
         {headline}
       </p>
       <p className="pl-6 text-xs tabular-nums text-muted-foreground">{subline.charAt(0).toUpperCase() + subline.slice(1)}</p>
-      {due && to != null ? (
+      {due && to != null && onSwitched ? (
         <Button type="button" size="sm" variant="outline" className="mt-1 ml-6" disabled={pending} onClick={() => onSwitched(to)}>
           I've switched to {meterLabel(meters, to)}
         </Button>
@@ -915,22 +926,24 @@ function MeterBars({
 function BillsColumn({
   summary,
   check,
+  readOnly,
   onCheckReadings,
   billUnits,
 }: {
   summary: EnergySummary;
   check: MeterCheck | null;
+  readOnly: boolean;
   onCheckReadings: () => void;
   billUnits: { pending: boolean; error: string | null; onSave: (values: Record<number, number>) => Promise<unknown> };
 }) {
   return (
     <div className="space-y-5 border-t px-4 sm:px-5 py-4 lg:border-t-0">
       {summary.bill ? (
-        <CurrentBill period={summary.bill} meters={summary.configured_meters} check={check} onCheckReadings={onCheckReadings} />
+        <CurrentBill period={summary.bill} meters={summary.configured_meters} check={check} onCheckReadings={readOnly ? undefined : onCheckReadings} />
       ) : (
-        <p className="text-sm text-muted-foreground">Set the reading day below to start counting this bill.</p>
+        <p className="text-sm text-muted-foreground">Set the reading day {readOnly ? "in Settings" : "below"} to start counting this bill.</p>
       )}
-      {summary.previous_bill ? <LastBill meters={summary.configured_meters} period={summary.previous_bill} firstDataDate={summary.first_data_date} billed={summary.previous_billed} {...billUnits} /> : null}
+      {summary.previous_bill ? <LastBill meters={summary.configured_meters} period={summary.previous_bill} firstDataDate={summary.first_data_date} billed={summary.previous_billed} readOnly={readOnly} className="border-t pt-4" {...billUnits} /> : null}
     </div>
   );
 }
@@ -955,7 +968,7 @@ function CurrentBill({
   period: BillPeriod;
   meters: MeterInfo[];
   check: MeterCheck | null;
-  onCheckReadings: () => void;
+  onCheckReadings?: () => void;
 }) {
   const total = check ? meters.reduce((sum, meter) => sum + (check.meters.per_meter[String(meter.id)] ?? 0), 0) : period.so_far.grid_kwh;
   const forecastTotal = check ? check.forecastTotal : (period.projected?.grid_kwh ?? null);
@@ -977,18 +990,22 @@ function CurrentBill({
           <p className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs tabular-nums text-muted-foreground">
             <CircleCheck className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden />
             Checked with your {meters.length > 1 ? "meters" : "meter"} {readingMoment(check.meters.latest.at)}
-            <Button type="button" variant="link" size="sm" className="h-auto p-0 align-baseline" onClick={onCheckReadings}>
-              Update
-            </Button>
+            {onCheckReadings ? (
+              <Button type="button" variant="link" size="sm" className="h-auto p-0 align-baseline" onClick={onCheckReadings}>
+                Update
+              </Button>
+            ) : null}
           </p>
           <MetersVsLog period={period} configured={meters} meters={check.meters} />
         </>
       ) : (
         <p className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
-          Estimated from the inverter's log ·
-          <Button type="button" variant="link" size="sm" className="h-auto p-0 align-baseline" onClick={onCheckReadings}>
-            Check against your {meters.length > 1 ? "meters" : "meter"}
-          </Button>
+          Estimated from the inverter's log{onCheckReadings ? " ·" : ""}
+          {onCheckReadings ? (
+            <Button type="button" variant="link" size="sm" className="h-auto p-0 align-baseline" onClick={onCheckReadings}>
+              Check against your {meters.length > 1 ? "meters" : "meter"}
+            </Button>
+          ) : null}
         </p>
       )}
     </div>
@@ -1059,15 +1076,19 @@ function MetersVsLog({ period, configured, meters }: { period: BillPeriod; confi
   );
 }
 
-function LastBill({
+export function LastBill({
   meters,
   period,
   firstDataDate,
   billed: bill,
+  readOnly = false,
+  className,
   pending,
   error,
   onSave,
 }: {
+  readOnly?: boolean;
+  className?: string;
   meters: MeterInfo[];
   period: BillPeriod;
   firstDataDate: string | null;
@@ -1107,7 +1128,7 @@ function LastBill({
   const off = billed && total > 0 ? (total - counted) / total : null;
 
   return (
-    <div className="border-t pt-4">
+    <div className={className}>
       <SectionHeading title="Last bill" period={period} />
       <p className="mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-1 tabular-nums">
         {noData ? (
@@ -1162,9 +1183,11 @@ function LastBill({
             "Counted by the app · compare with your bill"
           )}
           {missing > 0 ? ` · ${missing} ${missing === 1 ? "day has" : "days have"} no data` : ""}
-          <Button type="button" variant="link" size="sm" className="h-auto p-0 align-baseline" onClick={begin}>
-            {billed ? "Edit" : "Enter the bill's units"}
-          </Button>
+          {readOnly ? null : (
+            <Button type="button" variant="link" size="sm" className="h-auto p-0 align-baseline" onClick={begin}>
+              {billed ? "Edit" : "Enter the bill's units"}
+            </Button>
+          )}
         </p>
       )}
       {editing ? null : (
@@ -1189,7 +1212,7 @@ function switchMoment(at: string): string {
   return `${day} around ${fmtTime(at)}`;
 }
 
-function unassignedWindow(billStart: string, assignments: MeterAssignment[]): { from: string; to: string } | null {
+export function unassignedWindow(billStart: string, assignments: MeterAssignment[]): { from: string; to: string } | null {
   const from = assignments.reduce((start, assignment) => (assignment.from <= start && assignment.to > start ? assignment.to : start), billStart);
   const to = assignments
     .map((assignment) => assignment.from)
@@ -1209,6 +1232,7 @@ function AttentionStrip({
   summary,
   meters,
   check,
+  readOnly,
   pending,
   error,
   onAssign,
@@ -1218,6 +1242,7 @@ function AttentionStrip({
   summary: EnergySummary;
   meters: MeterInfo[];
   check: MeterCheck | null;
+  readOnly: boolean;
   pending: boolean;
   error: string | null;
   onAssign: () => void;
@@ -1287,7 +1312,7 @@ function AttentionStrip({
             )}
             <span>
               {item.text}
-              {item.actions.map((action) => (
+              {(readOnly ? [] : item.actions).map((action) => (
                 <span key={action.label}>
                   {" "}
                   <Button type="button" variant="link" size="sm" className="h-auto p-0 align-baseline" disabled={pending} onClick={action.onClick}>

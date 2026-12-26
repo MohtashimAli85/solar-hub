@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { clock } from "@/components/automation/shared";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { useAutomation } from "@/hooks/useAutomation";
+import { useMacAway } from "@/hooks/useMacAway";
 import { useToastPosition, type ToastPosition } from "@/hooks/useToastPosition";
 import { cn } from "@/lib/utils";
 import type { LoadEdit, LoadKind, LoadRow, LoadsStatus, WaterStatus } from "@/lib/types";
@@ -61,6 +63,8 @@ const PLACES: Record<ToastPosition, string> = {
 export function NowToasts() {
   const automation = useAutomation();
   const { position } = useToastPosition();
+  const away = useMacAway();
+  if (away) return null;
   return (
     <NowStrip
       loads={automation.status?.loads}
@@ -165,13 +169,21 @@ export function NowStrip({
   return (
     <section
       aria-label="Do this now"
-      className={cn("pointer-events-none fixed inset-x-4 z-50 flex flex-col gap-2 md:left-auto md:right-4 md:w-96", PLACES[position])}
+      className={cn(
+        "pointer-events-none fixed inset-x-4 z-50 flex max-h-[45dvh] flex-col gap-2 overflow-y-auto md:left-auto md:right-4 md:w-96",
+        PLACES[position],
+      )}
     >
-      {open.map((item) => (
-        <Card key={item.key} role="status" className="pointer-events-auto p-3 shadow-lg">
+      {open.map((item, index) => (
+        <Card key={item.key} role="status" className={cn("pointer-events-auto shrink-0 p-3 shadow-lg", index > 0 && "hidden sm:block")}>
           <div className="flex items-start gap-2.5">
             <item.icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
             <p className="min-w-0 flex-1 text-sm font-medium">{item.text}</p>
+            {index === 0 && open.length > 1 ? (
+              <Badge variant="secondary" className="shrink-0 sm:hidden">
+                +{open.length - 1} more
+              </Badge>
+            ) : null}
             <Button
               size="icon"
               variant="ghost"

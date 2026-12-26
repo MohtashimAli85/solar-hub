@@ -1,11 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::automation::telemetry::estimate_discharge_a;
 use crate::inverter::client::HistoryPoint;
@@ -73,6 +73,31 @@ pub struct DecisionRow {
     pub model: Option<String>,
 }
 
+const WANTED_MODE_FILE: &str = "wanted-mode.json";
+const NIGHT_RESERVE_FILE: &str = "night-reserve.json";
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct WantedMode {
+    pub mode: u32,
+    pub tries: u32,
+    pub at: NaiveDateTime,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct NightReserve {
+    pub at: NaiveDateTime,
+    pub until: NaiveDateTime,
+    pub soc: f64,
+    #[serde(default)]
+    pub planned: Option<f64>,
+}
+
+impl NightReserve {
+    pub fn covers(&self, now: NaiveDateTime) -> bool {
+        self.at <= now && now < self.until
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HistoryStore {
     root: PathBuf,
@@ -103,6 +128,33 @@ impl HistoryStore {
             writeln!(file, "{header}")?;
         }
         writeln!(file, "{line}")
+    }
+
+    pub fn save_wanted_mode(&self, wanted: Option<&WantedMode>) -> std::io::Result<()> {
+        let path = self.root.join(WANTED_MODE_FILE);
+        match wanted {
+            Some(wanted) => {
+                fs::create_dir_all(&self.root)?;
+                fs::write(path, serde_json::to_string(wanted)?)
+            }
+            None => match fs::remove_file(path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            },
+        }
+    }
+
+    pub fn wanted_mode(&self) -> Option<WantedMode> {
+        serde_json::from_str(&fs::read_to_string(self.root.join(WANTED_MODE_FILE)).ok()?).ok()
+    }
+
+    pub fn save_night_reserve(&self, reserve: &NightReserve) -> std::io::Result<()> {
+        fs::create_dir_all(&self.root)?;
+        fs::write(self.root.join(NIGHT_RESERVE_FILE), serde_json::to_string(reserve)?)
+    }
+
+    pub fn night_reserve(&self) -> Option<NightReserve> {
+        serde_json::from_str(&fs::read_to_string(self.root.join(NIGHT_RESERVE_FILE)).ok()?).ok()
     }
 
     pub fn append_sample(&self, sample: &Sample) -> std::io::Result<()> {
@@ -679,6 +731,73 @@ pub fn outages(samples: &[Sample], since: NaiveDateTime) -> Vec<Outage> {
         events.push(Outage { start, minutes: minutes_between(start, last), ongoing: true });
     }
     events
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NightOutage {
+    pub from: NaiveTime,
+    pub until: NaiveTime,
+    pub off_hours: f64,
+    pub nights: usize,
+    pub known: usize,
+}
+
+const NIGHT_OUTAGE_END_HOUR: u32 = 7;
+const NIGHT_OUTAGE_MIN_MINUTES: i64 = 30;
+const NIGHT_OUTAGE_KNOWN_HOURS: usize = 4;
+const NIGHT_OUTAGE_MIN_KNOWN: usize = 4;
+
+/// `None` unless at least half of the recorded mornings up to `last` had the
+/// grid off between midnight and 7.
+pub fn usual_night_outage(samples: &[Sample], last: NaiveDate, mornings: i64) -> Option<NightOutage> {
+    let first = last - Duration::days(mornings - 1);
+    let events = outages(samples, (first - Duration::days(1)).and_time(NaiveTime::MIN));
+    let (mut known, mut starts, mut ends, mut off) = (0, Vec::new(), Vec::new(), Vec::new());
+    for day in (0..mornings).map(|back| last - Duration::days(back)) {
+        let midnight = day.and_time(NaiveTime::MIN);
+        let morning = midnight + Duration::hours(i64::from(NIGHT_OUTAGE_END_HOUR));
+        let hours: BTreeSet<u32> = samples
+            .iter()
+            .filter(|s| s.at >= midnight && s.at < morning && s.grid_on.is_some())
+            .map(|s| s.at.hour())
+            .collect();
+        if hours.len() < NIGHT_OUTAGE_KNOWN_HOURS {
+            continue;
+        }
+        known += 1;
+        let spans: Vec<(NaiveDateTime, NaiveDateTime)> = events
+            .iter()
+            .map(|outage| {
+                let end = outage.start + Duration::minutes(outage.minutes.round() as i64);
+                (outage.start.max(midnight), end.min(morning))
+            })
+            .filter(|(start, end)| end > start)
+            .collect();
+        let minutes: i64 = spans.iter().map(|(start, end)| (*end - *start).num_minutes()).sum();
+        if minutes < NIGHT_OUTAGE_MIN_MINUTES {
+            continue;
+        }
+        let (Some(begins), Some(finishes)) = (spans.first(), spans.last()) else { continue };
+        starts.push((begins.0 - midnight).num_minutes());
+        ends.push((finishes.1 - midnight).num_minutes());
+        off.push(minutes);
+    }
+    let nights = off.len();
+    if known < NIGHT_OUTAGE_MIN_KNOWN || nights * 2 < known {
+        return None;
+    }
+    let middle = |mut values: Vec<i64>| {
+        values.sort_unstable();
+        values[values.len() / 2]
+    };
+    let clock = |minutes: i64| NaiveTime::MIN + Duration::minutes(minutes);
+    Some(NightOutage {
+        from: clock(middle(starts)),
+        until: clock(middle(ends)),
+        off_hours: middle(off) as f64 / 60.0,
+        nights,
+        known,
+    })
 }
 
 /// What the inverter itself draws from the battery in Solar mode with the

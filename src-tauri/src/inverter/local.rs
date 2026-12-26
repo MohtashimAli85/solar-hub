@@ -251,6 +251,9 @@ impl LocalLink {
     }
 
     pub fn configure(&self, settings: LocalSettings) {
+        if cfg!(feature = "e2e") {
+            return;
+        }
         if let Some(task) = self.task.lock().unwrap().take() {
             task.abort();
         }

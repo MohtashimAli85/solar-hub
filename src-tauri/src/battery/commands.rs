@@ -138,7 +138,7 @@ pub async fn apply_battery_change(
     if change.reset_estimates {
         automation.battery_source_changed();
     }
-    automation.apply_config(app, household.apply(automation.config().await)).await?;
+    automation.apply_config(app, household.apply(automation.saved_config().await)).await?;
     if change.disconnect_ble {
         let _op_lock = state.inner.op_lock.lock().await;
         disconnect_device(state, app).await?;

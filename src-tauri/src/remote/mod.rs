@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod discover;
 mod routes;
 
 use std::collections::HashMap;
@@ -200,7 +201,8 @@ impl RemoteState {
     pub async fn start(&self, app: &AppHandle) {
         self.stop().await;
         let port = self.inner.lock().await.config.port;
-        let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
+        let host = if cfg!(feature = "e2e") { "127.0.0.1" } else { "0.0.0.0" };
+        let listener = match tokio::net::TcpListener::bind((host, port)).await {
             Ok(listener) => listener,
             Err(error) => {
                 tracing::warn!("phone access could not listen on port {port}: {error}");

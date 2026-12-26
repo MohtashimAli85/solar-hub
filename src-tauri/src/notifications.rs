@@ -411,6 +411,14 @@ impl Notifier {
             tracing::info!("in the app only ({importance:?}): {title}: {body}");
             return;
         }
+        if cfg!(target_os = "android")
+            && importance == Importance::Action
+            && self.inner.enabled.load(Ordering::Relaxed)
+            && crate::phone_questions::asks_what_the_geyser_is_doing(title, body)
+        {
+            crate::phone_questions::board().ask_geyser_now(body);
+            return;
+        }
         self.emit(title, body, false);
     }
 
@@ -430,6 +438,8 @@ impl Notifier {
         if !enabled {
             return;
         }
+        #[cfg(feature = "e2e")]
+        return crate::e2e::notified(title, body);
         play_alert_sound();
         let title = title.to_string();
         let body = body.to_string();
@@ -455,8 +465,14 @@ impl Notifier {
         if !self.inner.enabled.load(Ordering::Relaxed) {
             return;
         }
+        #[cfg(feature = "e2e")]
+        return crate::e2e::asked(title, body, buttons, Box::new(answered));
         play_alert_sound();
         tracing::info!("asking: {title}: {body}");
+        if cfg!(target_os = "android") {
+            crate::phone_questions::board().ask(title, body, buttons, Box::new(answered));
+            return;
+        }
         #[cfg(not(target_os = "macos"))]
         self.send(Importance::Action, title, body);
         let (title, body) = (title.to_string(), body.to_string());

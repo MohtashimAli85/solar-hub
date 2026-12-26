@@ -1,10 +1,7 @@
-use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::Mutex;
-use std::time::Duration;
 
-use futures_util::StreamExt as _;
 use serde::Deserialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::automation::config::BatterySource;
 use crate::automation::AutomationState;
@@ -19,8 +16,6 @@ use crate::storage::{
     save_watchpower_user, update_household, AppSettings, SavedBleDevice,
 };
 
-const MAC_PORT: u16 = 8787;
-
 /// The running app, for the alert service, which calls in from its own thread.
 static APP: Mutex<Option<AppHandle>> = Mutex::new(None);
 
@@ -28,60 +23,9 @@ pub fn remember_app(app: &AppHandle) {
     *APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(app.clone());
 }
 
-fn wifi_ip() -> Option<Ipv4Addr> {
-    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("192.168.0.1:9").ok()?;
-    match socket.local_addr().ok()?.ip() {
-        IpAddr::V4(ip) if ip.is_private() => Some(ip),
-        _ => None,
-    }
-}
-
-async fn is_solar_hub(client: &reqwest::Client, base: &str) -> bool {
-    let Ok(response) = client.get(format!("{base}/api/session")).send().await else {
-        return false;
-    };
-    match response.status().as_u16() {
-        200 => true,
-        401 => response.text().await.is_ok_and(|body| body.contains("not paired")),
-        _ => false,
-    }
-}
-
 #[tauri::command]
 pub async fn find_mac(preferred: Option<String>) -> Result<Option<String>, String> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_millis(700))
-        .timeout(Duration::from_millis(2000))
-        .build()
-        .map_err(|error| error.to_string())?;
-
-    if let Some(base) = preferred.filter(|base| !base.is_empty()) {
-        if is_solar_hub(&client, &base).await {
-            return Ok(Some(base));
-        }
-    }
-
-    let Some(ip) = wifi_ip() else {
-        return Ok(None);
-    };
-    let [a, b, c, own] = ip.octets();
-    let candidates: Vec<String> = (1..=254u8)
-        .filter(|host| *host != own)
-        .map(|host| format!("http://{a}.{b}.{c}.{host}:{MAC_PORT}"))
-        .collect();
-    let mut probes = futures_util::stream::iter(candidates)
-        .map(|base| {
-            let client = client.clone();
-            async move { is_solar_hub(&client, &base).await.then_some(base) }
-        })
-        .buffer_unordered(64);
-    while let Some(result) = probes.next().await {
-        if result.is_some() {
-            return Ok(result);
-        }
-    }
-    Ok(None)
+    Ok(crate::remote::discover::first(preferred).await?.map(|computer| computer.base))
 }
 
 #[derive(Deserialize)]
@@ -187,4 +131,55 @@ pub extern "system" fn Java_com_mohtashimali_solarhub_SolarWatchService_checkAle
         env.new_string(json)
     })
     .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+fn running_app() -> Option<AppHandle> {
+    APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
+
+/// The alarm's tick: the engine's own timers stand still while the phone sleeps.
+#[no_mangle]
+pub extern "system" fn Java_com_mohtashimali_solarhub_SolarWatchService_wakeAutomation<'local>(
+    _env: jni::EnvUnowned<'local>,
+    _service: jni::objects::JObject<'local>,
+) {
+    let Some(app) = running_app() else { return };
+    if let Some(automation) = app.try_state::<AutomationState>() {
+        automation.wake.notify_one();
+        automation.controller_check.notify_one();
+    }
+}
+
+/// The open questions as a JSON list of `phone_questions::Shown`, or an empty
+/// string before the app is up.
+#[no_mangle]
+pub extern "system" fn Java_com_mohtashimali_solarhub_SolarWatchService_openQuestions<'local>(
+    mut env: jni::EnvUnowned<'local>,
+    _service: jni::objects::JObject<'local>,
+) -> jni::objects::JString<'local> {
+    env.with_env(|env| -> jni::errors::Result<_> {
+        let json = match running_app() {
+            Some(app) => {
+                let questions = tauri::async_runtime::block_on(crate::phone_questions::open_questions(&app));
+                serde_json::to_string(&questions).unwrap_or_default()
+            }
+            None => String::new(),
+        };
+        env.new_string(json)
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_mohtashimali_solarhub_AnswerReceiver_answerQuestion<'local>(
+    _env: jni::EnvUnowned<'local>,
+    _receiver: jni::objects::JObject<'local>,
+    id: jni::sys::jlong,
+    choice: jni::sys::jint,
+) {
+    let Some(app) = running_app() else { return };
+    let (Ok(id), Ok(choice)) = (u64::try_from(id), usize::try_from(choice)) else { return };
+    if !tauri::async_runtime::block_on(crate::phone_questions::answer(&app, id, choice)) {
+        tracing::info!("loads: a notification answer came too late and was ignored");
+    }
 }

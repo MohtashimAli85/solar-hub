@@ -29,7 +29,7 @@ fn view(app: &AppHandle, household: Household) -> HouseholdView {
 
 /// Hands the changed list to the running automation.
 async fn refresh(app: &AppHandle, state: &AutomationState, household: &Household) -> Result<(), String> {
-    state.apply_config(app, household.apply(state.config().await)).await?;
+    state.apply_config(app, household.apply(state.saved_config().await)).await?;
     let appliances = household.appliances();
     *state.appliances.lock().await = appliances.clone();
     state.set_status(|status| status.loads.appliances = appliances).await;

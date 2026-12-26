@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 
 use crate::ai::llm::{generate_structured, StructuredRequest};
 use crate::automation::agent::{
-    AgentError, NightInput, NightOutcomeRow, NightPlan, OutageRow, RecentDayRow, RefillCheck, RefillSummary,
+    AgentError, NightInput, NightOutcomeRow, NightPlan, OutageReturnRow, OutageRow, RecentDayRow, RefillCheck, RefillSummary,
     SmartLoadBrief, WeatherBrief,
 };
 
@@ -309,6 +309,26 @@ fn grid_charge_section(input: &NightInput) -> String {
     )
 }
 
+fn part_of_day_section(part: &str, coming_day: &str) -> String {
+    match part {
+        "early morning" => "It is early morning, not night: the night is nearly over and the coming sun is today's, so only the few hours until it takes over need covering.".to_string(),
+        "morning" => "The night is over and today's sun is starting to take over.".to_string(),
+        "midday" | "afternoon" => format!("It is still daytime: the whole night is ahead and the coming sun is {coming_day}'s."),
+        "evening" => format!("It is the evening: the whole night is ahead and the coming sun is {coming_day}'s."),
+        _ => format!("It is night: the coming sun is {coming_day}'s."),
+    }
+}
+
+fn outage_return_section(cut: Option<&OutageReturnRow>) -> String {
+    let Some(cut) = cut else {
+        return String::new();
+    };
+    format!(
+        "\n5. Usual outage: the grid was off before morning on {} of the last {} recorded nights, usually {}–{}, and the battery then gives about {}% an hour. So with \"sbg\", reserve_soc must be at least {}% to leave about {}% when the grid returns; the app rejects a lower one. Name this in the reason when it sets the reserve.",
+        cut.nights, cut.known_nights, cut.from, cut.until, cut.drain_pct_per_hour, cut.reserve_soc, cut.return_soc
+    )
+}
+
 fn smart_load_section(smart: &SmartLoadBrief) -> String {
     let state = match smart.currently_on {
         None => "unknown".to_string(),
@@ -396,7 +416,7 @@ pub fn build_prompt(input: &NightInput) -> String {
             input.on_battery_since.as_deref().unwrap_or("earlier tonight")
         )
     } else {
-        "The inverter is currently in \"solar\" mode — at night the grid powers the house and the battery is kept.".to_string()
+        "The inverter is currently in \"solar\" mode — the grid powers the house and the battery is kept.".to_string()
     };
     let previous = match &input.previous_plan {
         Some(plan) => format!(
@@ -408,7 +428,7 @@ pub fn build_prompt(input: &NightInput) -> String {
     };
     let routine = if input.history_nights > 0 {
         format!(
-            "Learned from the last {} recorded night(s):\n- Typical load at this hour: {} (right now it is {}).\n- The house usually goes quiet by: {}.\n- Typical load for the rest of tonight:\n{}",
+            "Learned from the last {} recorded night(s):\n- Typical load at this hour: {} (right now it is {}).\n- The house usually goes quiet by: {}.\n- Typical load until the sun takes over:\n{}",
             input.history_nights,
             n(input.typical_load_now_w, " W", 0),
             n(input.load_w, " W", 0),
@@ -429,17 +449,17 @@ pub fn build_prompt(input: &NightInput) -> String {
     };
     let max_target = input.grid_charge.as_ref().map(|grid| grid.max_target_soc).unwrap_or(50.0);
     format!(
-        r#"Night decision for {month}, latitude {latitude}°. It is {now}. At night "sbg" means the house runs from the battery; "solar" means the grid powers it and the battery is kept.
+        r#"Night-plan decision for {month}, latitude {latitude}°. It is {now}. {part} Here "sbg" means the house runs from the battery; "solar" means the grid powers it and the battery is kept.
 
 Instead of an all-or-nothing call, you set a RESERVE: the house runs on battery until the battery reaches reserve_soc, then the controller automatically switches to "solar" (grid) for the rest of the night. It is completely fine if the battery would not last until sunrise — that is what the reserve is for.
 
-Tonight the hard floor is {floor}%. Even after the switch to "solar", the inverter itself keeps drawing about {standby} from the battery until the sun is up, so right now the lowest reserve that still keeps the battery at {floor}% by morning is {min_reserve}% — the controller never stops lower than that. Normally the battery is charged only by the sun, and the family wants it back to 100% every day; every % the battery carries tonight is grid power saved. The one exception is grid charging, described below, which you may switch on only in a very critical situation: the battery is below the reserve that carries the house through the longest recent outage and the sun can't fix it in time.
+The hard floor is {floor}%. Even after the switch to "solar", the inverter itself keeps drawing about {standby} from the battery until the sun is up, so right now the lowest reserve that still keeps the battery at {floor}% by morning is {min_reserve}% — the controller never stops lower than that. Normally the battery is charged only by the sun, and the family wants it back to 100% every day; every % the battery carries tonight is grid power saved. The one exception is grid charging, described below, which you may switch on only in a very critical situation: the battery is below the reserve that carries the house through the longest recent outage and the sun can't fix it in time.
 
 How to choose reserve_soc — go through these in order:
 1. Start at {min_reserve}%.
 2. Outage backup. The reserve is what carries the house if the grid goes off after the switch to "solar". Size it from the LONGEST outage between midnight and the sun in the last {outage_window} days — not the typical or median one — because the one long night is what empties the battery. {longest} Evening and daytime outages don't need the reserve.
 3. Refill check. Go higher than step 2 when {coming_day}'s sun might not bring the battery back to 100% from that level. Cloud % and rain chance on their own are not evidence while the radiation is decent (about 1 kWh/m² or more): then the radiation figure and the recorded refills are, and if recent days with similar or lower radiation still filled from a similar or lower morning start, the refill is not a reason to keep more. When the radiation is very low (under 1 kWh/m²), add reserve: don't lean on recent days that filled under brighter skies, and use the code's estimate. {refill_check}
-4. Use the larger of steps 2 and 3, as a whole number.
+4. Use the larger of steps 2 and 3, as a whole number.{outage_return}
 
 {on_battery}{previous}{problems}
 
@@ -478,6 +498,8 @@ Decide:
         month = input.month,
         latitude = input.latitude,
         now = input.now,
+        part = part_of_day_section(&input.part_of_day, &input.coming_day),
+        outage_return = outage_return_section(input.outage_return.as_ref()),
         floor = input.floor_soc,
         standby = n(Some(input.standby_drain_a), " A", 1),
         min_reserve = input.min_reserve_soc,
@@ -584,7 +606,33 @@ mod tests {
             recent_nights: Vec::new(),
             grid_charge: None,
             coming_day: "tomorrow".into(),
+            part_of_day: "evening".into(),
+            outage_return: None,
         }
+    }
+
+    #[test]
+    fn the_prompt_fits_the_part_of_day_and_states_the_usual_outage() {
+        let evening = build_prompt(&input());
+        assert!(evening.contains("the whole night is ahead and the coming sun is tomorrow's"));
+        assert!(!evening.contains("Usual outage"));
+
+        let mut early = input();
+        early.part_of_day = "early morning".into();
+        early.coming_day = "today".into();
+        early.outage_return = Some(OutageReturnRow {
+            from: "00:00".into(),
+            until: "06:00".into(),
+            nights: 12,
+            known_nights: 14,
+            drain_pct_per_hour: 4.0,
+            return_soc: 30.0,
+            reserve_soc: 34.0,
+        });
+        let prompt = build_prompt(&early);
+        assert!(prompt.contains("early morning, not night: the night is nearly over and the coming sun is today's"));
+        assert!(prompt.contains("usually 00:00–06:00"));
+        assert!(prompt.contains("must be at least 34% to leave about 30%"));
     }
 
     fn charge() -> GridChargeBrief {

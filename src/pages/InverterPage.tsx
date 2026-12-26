@@ -3,26 +3,40 @@ import { ChargerPrioritySelector } from "@/components/inverter/ChargerPrioritySe
 import { DeviceSummaryCard } from "@/components/inverter/DeviceSummaryCard";
 import { InverterHero } from "@/components/inverter/InverterHero";
 import { OutputSourcePanel } from "@/components/inverter/OutputSourcePanel";
+import { GoToAnchor } from "@/components/layout/GoToAnchor";
 import { SettingsControls } from "@/components/inverter/SettingsControls";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/switch";
 import { AlertCircle, ChevronRight, RefreshCw } from "lucide-react";
+import { useAutomation } from "@/hooks/useAutomation";
 import { useBattery } from "@/hooks/useBattery";
+import { useGoTo } from "@/hooks/useGoTo";
 import { useInverterDeviceDetails } from "@/hooks/useInverterDeviceDetails";
 import { useInverterSettings } from "@/hooks/useInverterSettings";
 import { useInverterSnapshot } from "@/hooks/useInverterSnapshot";
+import { useMacAway } from "@/hooks/useMacAway";
+import { useTimed } from "@/hooks/useTimed";
 
 export function InverterPage() {
   const snapshotHook = useInverterSnapshot();
   const settingsHook = useInverterSettings();
   const deviceDetailsHook = useInverterDeviceDetails();
   const battery = useBattery();
+  const automation = useAutomation();
+  const goTo = useGoTo();
+  const away = useMacAway();
+  const gridTimed = useTimed("grid_charge", automation.status);
+  const outputTimed = useTimed("output_mode", automation.status);
+  const smartLoadTimed = useTimed("smart_load", automation.status);
 
   const settings = settingsHook.settings ?? snapshotHook.snapshot?.settings ?? null;
   const isBusy =
     snapshotHook.isFetching || settingsHook.isFetching || deviceDetailsHook.isFetching;
   const error = snapshotHook.error ?? settingsHook.error;
   const snapshot = snapshotHook.snapshot;
+  const batteryAmps = battery.reading?.current_a ?? null;
+  const chargeAmps = settings?.charger_source_priority_value === 1 && batteryAmps != null && batteryAmps > 0 ? batteryAmps : null;
 
   const refreshAll = () => {
     snapshotHook.refresh();
@@ -53,30 +67,52 @@ export function InverterPage() {
 
       {snapshot ? <AlarmBanner alarms={snapshot.firing_alarms} /> : null}
 
+      <GoToAnchor id="inverter.controls">
+        <OutputSourcePanel
+          settings={settings}
+          pending={settingsHook.setPriority.isPending}
+          smartLoadPending={settingsHook.setSmartLoad.isPending}
+          onSet={(mode) => settingsHook.setPriority.mutate(mode)}
+          onSetSmartLoad={(enabled) => settingsHook.setSmartLoad.mutate(enabled)}
+          onRefresh={settingsHook.refresh}
+          refreshing={settingsHook.isFetching}
+          timed={{ output: outputTimed, smartLoad: smartLoadTimed, updatedAt: automation.statusUpdatedAt, blocked: away?.reason }}
+          gridCharge={{
+            config: automation.config,
+            status: automation.status,
+            statusUpdatedAt: automation.statusUpdatedAt,
+            timed: gridTimed,
+            soc: battery.reading?.soc ?? null,
+            chargeAmps,
+            chargerPending: settingsHook.setCharger.isPending,
+            autoPending: automation.saveConfig.isPending,
+            autoBlocked: away?.reason,
+            onSetCharger: (value) => settingsHook.setCharger.mutate(value),
+            onSetAuto: (enabled) => {
+              if (automation.config) automation.saveConfig.mutate({ ...automation.config, grid_charge_enabled: enabled });
+            },
+            onOpenSettings: () => void goTo({ tab: "settings" }),
+          }}
+        />
+      </GoToAnchor>
+
       {!snapshot ? (
-        <EmptyState message="No inverter telemetry yet. Add Solar credentials in Settings, then refresh." />
+        snapshotHook.isLoading ? (
+          <Skeleton className="h-64 w-full" />
+        ) : (
+          <EmptyState message="No inverter telemetry yet. Add Solar credentials in Settings, then refresh." />
+        )
       ) : (
         <>
           <InverterHero snapshot={snapshot} feed={battery} />
 
-          <div className="grid items-start gap-4 lg:grid-cols-2">
-            <OutputSourcePanel
-              settings={settings}
-              pending={settingsHook.setPriority.isPending}
-              smartLoadPending={settingsHook.setSmartLoad.isPending}
-              onSet={(mode) => settingsHook.setPriority.mutate(mode)}
-              onSetSmartLoad={(enabled) => settingsHook.setSmartLoad.mutate(enabled)}
-              onRefresh={settingsHook.refresh}
-              refreshing={settingsHook.isFetching}
-            />
-            <DeviceSummaryCard
-              details={deviceDetailsHook.deviceDetails}
-              loading={deviceDetailsHook.isLoading}
-              error={deviceDetailsHook.error}
-              onRefresh={deviceDetailsHook.refresh}
-              refreshing={deviceDetailsHook.isFetching}
-            />
-          </div>
+          <DeviceSummaryCard
+            details={deviceDetailsHook.deviceDetails}
+            loading={deviceDetailsHook.isLoading}
+            error={deviceDetailsHook.error}
+            onRefresh={deviceDetailsHook.refresh}
+            refreshing={deviceDetailsHook.isFetching}
+          />
 
           <details className="group rounded-xl border border-border bg-card">
             <summary className="flex cursor-pointer list-none items-center justify-between gap-2 p-4 sm:p-5 [&::-webkit-details-marker]:hidden">

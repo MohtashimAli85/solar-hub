@@ -783,6 +783,9 @@ pub(super) async fn grid_charge_step(
     ctx: &Context,
     port: &dyn ChargerPort,
 ) -> Option<Duration> {
+    if engine.state.timed.holds_charger() {
+        return None;
+    }
     let config = engine.config;
     let now = ctx.clock.now;
     let dry = config.dry_run;
@@ -882,6 +885,9 @@ pub(super) async fn grid_charge_release(
     now: NaiveDateTime,
     port: &dyn ChargerPort,
 ) -> Option<Duration> {
+    if engine.state.timed.holds_charger() {
+        return None;
+    }
     let dry = engine.config.dry_run;
     let window = memory.window.unwrap_or(Window::Night);
     let g = &mut memory.grid;
@@ -897,6 +903,28 @@ pub(super) async fn grid_charge_release(
         engine.state.set_status(|current| current.grid_charge = status).await;
     }
     cap
+}
+
+/// `true` the first time a charge at its limit can't be switched off.
+pub(super) async fn grid_charge_stop_offline(
+    engine: &Engine<'_>,
+    memory: &mut EngineMemory,
+    reading: &EngineReading,
+    now: NaiveDateTime,
+    port: &dyn ChargerPort,
+) -> bool {
+    let dry = engine.config.dry_run;
+    let cap = engine.config.grid_charge_max_soc;
+    let window = memory.window.unwrap_or(Window::Night);
+    let g = &mut memory.grid;
+    let slot = g.slot_ref(dry);
+    let target = slot.target_soc.unwrap_or(cap).min(cap);
+    if !slot.active || reading.soc.is_none_or(|soc| soc < target) {
+        return false;
+    }
+    let asked = std::mem::replace(&mut g.stop_alerted, true);
+    let step = Step { engine, port, reading, window, now, night: now.date(), dry };
+    !step.stop(g, StopCause::TargetReached, reading.soc).await && !asked
 }
 
 fn peak_window_text(config: &AutomationConfig) -> Option<String> {

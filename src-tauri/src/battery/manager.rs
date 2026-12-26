@@ -18,6 +18,7 @@ use super::jbd_protocol::{
     WRITE_CHARACTERISTIC_UUID, drain_complete_frames, parse_basic_status,
     parse_cell_voltages,
 };
+use super::retry::Backoff;
 use super::types::{BatterySnapshot, ConnectionStatus, DiscoveredDevice};
 use super::{BatteryMeta, BatteryState};
 use crate::events;
@@ -26,7 +27,7 @@ use crate::notifications::{Importance, Notifier, Reading};
 use crate::storage::{SavedBleDevice, load_household, load_saved_ble_device, save_saved_ble_device};
 
 const SCAN_DURATION: Duration = Duration::from_millis(6000);
-const RECONNECT_BACKOFF: [u64; 5] = [3, 5, 10, 15, 30];
+const POWERED_OFF_CHECK: Duration = Duration::from_secs(5);
 /// The poll loop writes a status+cell-voltage request roughly every ~2.1s;
 /// if no frame has come back in this long, the BMS side of the link is dead
 /// even though the OS may still report the connection as up (e.g. its BLE
@@ -55,6 +56,9 @@ pub(super) async fn is_connected(peripheral: &btleplug::platform::Peripheral) ->
 }
 
 async fn get_central(state: &BatteryState) -> Result<Adapter, String> {
+    if cfg!(feature = "e2e") {
+        return Err("Bluetooth is off in the test harness".into());
+    }
     let mut cached = state.inner.central.lock().await;
     if let Some(central) = cached.as_ref() {
         return Ok(central.clone());
@@ -81,19 +85,30 @@ async fn get_central(state: &BatteryState) -> Result<Adapter, String> {
     Ok(central)
 }
 
-/// Drops the cached adapter and all scan handles so the next scan starts from
-/// a fresh CoreBluetooth manager. Cached `Peripheral` handles die with their
-/// adapter, so keeping them around is what left reconnect stuck in a loop of
-/// "Peripheral no longer available" failures. Notifies the disconnect watcher
-/// so it re-subscribes to the new adapter's events.
+/// Drops all scan handles so the next scan starts fresh, as stale ones leave
+/// reconnect stuck in "Peripheral no longer available" failures. On macOS the
+/// adapter itself is kept: btleplug never ends the thread and CoreBluetooth
+/// manager behind one, so every replacement would leak another.
 async fn reset_central(state: &BatteryState) {
     if state.inner.connected.lock().await.is_some() {
         return;
     }
-    *state.inner.central.lock().await = None;
+    if cfg!(target_os = "macos") {
+        let central = state.inner.central.lock().await.clone();
+        if let Some(central) = central {
+            let _ = with_timeout(
+                Duration::from_secs(5),
+                "clear Bluetooth peripherals",
+                central.clear_peripherals().map_err(|error| error.to_string()),
+            )
+            .await;
+        }
+    } else {
+        *state.inner.central.lock().await = None;
+        state.inner.central_changed.notify_one();
+    }
     state.inner.peripherals.lock().await.clear();
     state.inner.devices.lock().await.clear();
-    state.inner.central_changed.notify_one();
 }
 
 pub async fn scan_devices(state: &BatteryState) -> Result<Vec<DiscoveredDevice>, String> {
@@ -304,22 +319,31 @@ fn handle_bluetooth_off(state: BatteryState, app: AppHandle) {
         if state.inner.bluetooth_off_handled.swap(true, Ordering::SeqCst) {
             return;
         }
-        tracing::warn!("Bluetooth is off, trying to turn it on");
-        if super::power::request_on() {
+        let may_turn_on = state.inner.turn_on_budget.lock().await.take(Instant::now());
+        if !may_turn_on {
+            tracing::warn!("Bluetooth is off again, leaving it off");
+        } else if super::power::request_on() {
+            tracing::warn!("Bluetooth is off, trying to turn it on");
             for _ in 0..10 {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 if super::power::is_on() == Some(true) {
                     tracing::info!("Bluetooth turned back on");
-                    state.inner.reconnect_kick.notify_one();
+                    kick_reconnect(&state);
                     return;
                 }
             }
         }
-        tracing::warn!("could not turn Bluetooth on");
+        tracing::warn!("Bluetooth stays off until it is switched on");
         if let Some(notifier) = tauri::Manager::try_state::<Notifier>(&app) {
             notifier.send(Importance::Alert, "Bluetooth is off", "Turn Bluetooth on so Solar Hub can read the battery.");
         }
     });
+}
+
+/// Wakes a waiting loop, and leaves a permit for one that is busy with an attempt.
+fn kick_reconnect(state: &BatteryState) {
+    state.inner.reconnect_kick.notify_waiters();
+    state.inner.reconnect_kick.notify_one();
 }
 
 pub async fn on_resume(state: BatteryState, app: AppHandle) {
@@ -331,7 +355,7 @@ pub async fn on_resume(state: BatteryState, app: AppHandle) {
     }
     if !state.connection_status().await.connected {
         spawn_reconnect_loop(state.clone(), app);
-        state.inner.reconnect_kick.notify_one();
+        kick_reconnect(&state);
     }
 }
 
@@ -374,7 +398,7 @@ pub fn spawn_disconnect_watcher(state: BatteryState, app: AppHandle) -> tauri::a
                             }
                             Some(CentralEvent::StateUpdate(CentralState::PoweredOn)) => {
                                 state.inner.bluetooth_off_handled.store(false, Ordering::SeqCst);
-                                state.inner.reconnect_kick.notify_one();
+                                kick_reconnect(&state);
                             }
                             Some(CentralEvent::StateUpdate(CentralState::PoweredOff)) => {
                                 handle_bluetooth_off(state.clone(), app.clone());
@@ -397,6 +421,9 @@ pub fn spawn_disconnect_watcher(state: BatteryState, app: AppHandle) -> tauri::a
 }
 
 pub fn spawn_reconnect_loop(state: BatteryState, app: AppHandle) {
+    if cfg!(feature = "e2e") {
+        return;
+    }
     tauri::async_runtime::spawn(async move {
         if load_household(&app).battery_source() != BatterySource::Ble {
             return;
@@ -437,35 +464,39 @@ pub fn spawn_reconnect_loop(state: BatteryState, app: AppHandle) {
         );
         state.publish_reading(&app).await;
         tracing::info!("reconnect loop started (generation {generation})");
-        let mut attempt = 0usize;
+        let mut backoff = Backoff::new();
         loop {
             if *state.inner.reconnect_generation.lock().await != generation {
                 tracing::info!("reconnect loop superseded by manual action");
                 break;
             }
+            if let Ok(central) = get_central(&state).await {
+                if bluetooth_powered_off(&central).await {
+                    tokio::select! {
+                        _ = tokio::time::sleep(POWERED_OFF_CHECK) => {}
+                        _ = state.inner.reconnect_kick.notified() => {}
+                    }
+                    backoff = Backoff::new();
+                    continue;
+                }
+            }
             let attempt_result = {
                 let _op_lock = state.inner.op_lock.lock().await;
-                reconnect_saved(&state, &app).await
+                let result = reconnect_saved(&state, &app).await;
+                if result.is_err() {
+                    reset_central(&state).await;
+                }
+                result
             };
             match attempt_result {
                 Ok(()) => {
                     tracing::info!("reconnect loop connected to saved BMS");
                     break;
                 }
-                Err(error) => {
-                    tracing::warn!("reconnect attempt {attempt} failed: {error}");
-                    attempt += 1;
-                    if attempt.is_multiple_of(3) {
-                        reset_central(&state).await;
-                    }
-                }
+                Err(error) => tracing::warn!("reconnect attempt failed: {error}"),
             }
-            let delay = RECONNECT_BACKOFF[attempt.min(RECONNECT_BACKOFF.len() - 1)];
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
-                _ = state.inner.reconnect_kick.notified() => {
-                    tracing::info!("reconnect loop woken early by adapter power-on");
-                }
+            if backoff.wait(&state.inner.reconnect_kick).await {
+                tracing::info!("reconnect loop woken early");
             }
         }
     });
@@ -476,7 +507,6 @@ pub async fn connect_device(
     app: &AppHandle,
     id: &str,
 ) -> Result<(), String> {
-    teardown_session(state, None).await;
     {
         let connected = state.inner.connected.lock().await;
         if let Some(peripheral) = connected.as_ref() {
@@ -485,6 +515,7 @@ pub async fn connect_device(
             }
         }
     }
+    teardown_session(state, None).await;
 
     let peripherals = state.inner.peripherals.lock().await.clone();
     let peripheral = peripherals
@@ -619,6 +650,7 @@ pub async fn connect_device(
     );
     *state.inner.session_tasks.lock().await = vec![notification_task, polling_task];
 
+    crate::logging::state_changed();
     tracing::info!("connected to BMS {id} ({name})");
     events::emit(
         app,
@@ -780,6 +812,11 @@ fn spawn_notification_handler(
     })
 }
 
+#[cfg(feature = "e2e")]
+pub(crate) async fn e2e_frame(state: &BatteryState, app: &AppHandle, frame: &[u8]) {
+    handle_frame(state, app, frame).await
+}
+
 async fn handle_frame(state: &BatteryState, app: &AppHandle, frame: &[u8]) {
     let command = match frame.get(1) {
         Some(&command) => command,
@@ -894,6 +931,7 @@ fn spawn_polling_task(
                 Err(error) => {
                     eprintln!("[battery] {error}");
                     tracing::warn!("{error}");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                     continue;
                 }
             }
@@ -911,6 +949,7 @@ fn spawn_polling_task(
                 Err(error) => {
                     eprintln!("[battery] {error}");
                     tracing::warn!("{error}");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                     continue;
                 }
             }

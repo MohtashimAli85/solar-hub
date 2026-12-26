@@ -7,6 +7,8 @@ use super::client::SolarClient;
 use super::types::{DeviceDetails, InverterSettings, InverterSnapshot, SolarDevice};
 use super::InverterState;
 use crate::automation::config::{AutomationConfig, BatterySource};
+use crate::automation::timed::Setting;
+use crate::automation::AutomationState;
 use crate::battery::reading::{resolve, InverterInput};
 use crate::battery::BatteryState;
 use crate::events;
@@ -71,27 +73,56 @@ pub async fn get_inverter_settings(
 #[tauri::command]
 pub async fn set_output_priority(
     state: State<'_, InverterState>,
+    automation: State<'_, AutomationState>,
     mode: String,
     device_id: Option<String>,
 ) -> Result<InverterSettings, String> {
-    state
-        .solar_client()
-        .write_output_priority(device_id, mode)
-        .await
-        .map_err(|error| error.to_string())
+    let chosen = setting_value(&mode, &["solar", "sbg", "utility"]);
+    let client = state.solar_client();
+    family_mode_write(&automation, chosen, async {
+        client.write_output_priority(device_id, mode).await.map_err(|error| error.to_string())
+    })
+    .await
+}
+
+/// The family's mode counts only once the inverter has taken it; an app write
+/// that is in flight meanwhile is still not taken as confirmed.
+async fn family_mode_write<T>(
+    automation: &AutomationState,
+    chosen: Option<u32>,
+    write: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    automation.family_writing_mode();
+    let done = write.await?;
+    automation.family_picked_mode();
+    if let Some(value) = chosen {
+        automation.family_replaced_timer(Setting::OutputMode, value);
+    }
+    Ok(done)
 }
 
 #[tauri::command]
 pub async fn set_charger_priority(
     state: State<'_, InverterState>,
+    automation: State<'_, AutomationState>,
     mode: String,
     device_id: Option<String>,
 ) -> Result<InverterSettings, String> {
-    state
+    let chosen = setting_value(&mode, &["solar", "solar or utility", "solar only"]);
+    let settings = state
         .solar_client()
         .write_charger_priority(device_id, mode)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    if let Some(value) = chosen {
+        automation.family_replaced_timer(Setting::ChargerPriority, value);
+    }
+    Ok(settings)
+}
+
+fn setting_value(text: &str, names: &[&str]) -> Option<u32> {
+    let text = text.trim().to_ascii_lowercase();
+    text.parse().ok().or_else(|| names.iter().position(|name| *name == text).map(|index| index as u32))
 }
 
 #[tauri::command]
@@ -123,14 +154,17 @@ pub async fn set_grid_feed_in(
 #[tauri::command]
 pub async fn set_smart_load(
     state: State<'_, InverterState>,
+    automation: State<'_, AutomationState>,
     enabled: bool,
     device_id: Option<String>,
 ) -> Result<InverterSettings, String> {
-    state
+    let settings = state
         .solar_client()
         .write_smart_load(device_id, enabled)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    automation.family_set_smart_load(enabled).await;
+    Ok(settings)
 }
 
 #[tauri::command]
@@ -321,4 +355,32 @@ pub async fn fill_site_from_station(
         Err(error) => tracing::warn!("inverter: could not read the station location: {error}"),
     }
     Ok(settings)
+}
+
+#[cfg(test)]
+mod family_write_tests {
+    use super::*;
+    use crate::automation::history::HistoryStore;
+    use crate::automation::{PendingMode, SavedDays};
+
+    fn state() -> AutomationState {
+        let dir = std::env::temp_dir().join(format!("solar-hub-family-{}", uuid::Uuid::new_v4()));
+        AutomationState::new(AutomationConfig::default(), HistoryStore::new(dir), SavedDays::default())
+    }
+
+    #[tokio::test]
+    async fn a_family_mode_write_that_fails_pauses_nothing_and_keeps_a_pending_safety_switch() {
+        let automation = state();
+        automation.set_pending_mode(Some(PendingMode { safety: true, ..PendingMode::new(0) }));
+        let failed = family_mode_write::<()>(&automation, Some(1), async { Err("offline".into()) }).await;
+        assert!(failed.is_err());
+        assert_eq!(automation.mode_picks(), 0, "no pick happened");
+        assert!(!automation.mode_picked.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(automation.mode_switch().is_some_and(|switch| switch.safety), "the safety switch is still wanted");
+        assert_eq!(automation.mode_attempts(), 1, "an app write in flight meanwhile still sees the attempt");
+
+        family_mode_write(&automation, Some(1), async { Ok(()) }).await.unwrap();
+        assert_eq!(automation.mode_picks(), 1);
+        assert!(automation.mode_switch().is_none());
+    }
 }

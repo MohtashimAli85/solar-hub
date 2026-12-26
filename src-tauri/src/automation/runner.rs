@@ -7,24 +7,28 @@ use tauri::AppHandle;
 
 use crate::automation::agent::{
     self, AgentError, AgentRunner, DayHistoryRow, DayInput, DaySwitchRow, HourLoadRow, HourOutlookRow, NextDayRow,
-    NightInput, NightOutcomeRow, OutageRow, PreviousPlan, RecentDayRow, RefillCheck, RefillSummary, SmartLoadBrief, SocRow, SunInfo, SunInput,
+    NightInput, NightOutcomeRow, OutageReturnRow, OutageRow, PreviousPlan, RecentDayRow, RefillCheck, RefillSummary, SmartLoadBrief, SocRow, SunInfo, SunInput,
     WeatherBrief,
 };
 use crate::automation::config::{AutomationConfig, BatterySource};
 use crate::automation::guardrails;
 use crate::automation::history::{self, DecisionRow, NightProfile, Outage, Sample};
 use crate::automation::insights::{AutomationInsights, RecordsInfo, RoutineInsight, SmartLoadInsight};
+use crate::automation::timed::Setting;
+use crate::one_controller::{self, Hold};
+use crate::automation::history::NightReserve;
 use crate::automation::telemetry::{
     estimate_discharge_a, first_at_or_below, project_day, soc_per_ah, soc_per_hour_at, soc_trajectory, DayProjection,
     DayProjectionInput, EngineReading, SocPoint, FULL_SOC,
 };
 use crate::automation::solar;
+use crate::automation::sun::{part_of_day, with_part_of_day};
 use crate::automation::loads::{self, GeyserCommand, LoadsInput, LoadsMemory};
 use crate::automation::water::{self, WaterInput, WaterMemory};
 use crate::automation::nowcast;
 use crate::automation::weather::{self, Forecast, SummaryInput, WeatherSummary};
 use crate::site::{same_place, SiteWeather};
-use crate::automation::{AutomationState, Phase};
+use crate::automation::{AutomationState, PendingMode, Phase, MODE_WRITE_TRIES};
 use crate::battery::reading::BatteryReading;
 use crate::battery::types::BatterySnapshot;
 use crate::battery::BatteryState;
@@ -39,9 +43,13 @@ use crate::scooter::ScooterState;
 use crate::storage::AppSettings;
 
 mod gridcharge;
+mod modes;
+mod timed;
 
+use modes::{connection_read, enter_window, follow_mode_write, hold_for_family_pick, offline_checks, probe_to_sbg, settle_probe, ModePort};
+pub(crate) use modes::{write_and_read_back, SettingPort};
 pub use gridcharge::SavedGridCharge;
-use gridcharge::{grid_charge_problems, grid_charge_release, grid_charge_step, grid_night_brief, store_ai_grid_plan};
+use gridcharge::{grid_charge_problems, grid_charge_release, grid_charge_step, grid_charge_stop_offline, grid_night_brief, store_ai_grid_plan};
 
 const SBG_MODE: u32 = 1;
 const SOLAR_MODE: u32 = 0;
@@ -54,10 +62,12 @@ const STUCK_SBG_SHORTFALL_W: f64 = 300.0;
 const STUCK_SBG_MINUTES: i64 = 3;
 const STUCK_SBG_COOLDOWN: Duration = Duration::from_secs(600);
 const STUCK_SBG_SETTLE: Duration = Duration::from_secs(5);
-const STUCK_SBG_WRITE_TRIES: usize = 3;
 const VERIFY_SETTLE: chrono::Duration = chrono::Duration::seconds(150);
 const VERIFY_SAMPLE_INTERVAL: Duration = Duration::from_secs(60);
 const VERIFY_SAMPLES_NEEDED: usize = 5;
+const QUEUED_PRESS_MINUTES: i64 = 2;
+const QUEUED_PRESS_TICK: Duration = Duration::from_secs(30);
+const TIMED_TICK: Duration = Duration::from_secs(60);
 const FAST_TICK: Duration = Duration::from_secs(60);
 const NEAR_RESERVE_TICK: Duration = Duration::from_secs(300);
 const NEAR_RESERVE_MARGIN: f64 = 5.0;
@@ -82,6 +92,8 @@ const READ_RETRY: [Duration; 4] = [
 const MIN_RECHECK_MINUTES: f64 = 15.0;
 const MAX_RECHECK_MINUTES: f64 = 120.0;
 const MAX_RESERVE_SOC: f64 = 95.0;
+const OUTAGE_RETURN_SOC: f64 = 30.0;
+const OUTAGE_RETURN_MAX_SOC: f64 = 70.0;
 const HISTORY_NIGHTS: usize = 7;
 const RECENT_DAYS: i64 = 7;
 const OUTAGE_WINDOW_DAYS: i64 = 14;
@@ -115,6 +127,10 @@ const SUN_BACK_MINUTES: i64 = 15;
 const SKY_WINDOW_MINUTES: i64 = 10;
 /// Back on SBG from Solar only once the sun left today could refill this
 /// many points, so a thin margin doesn't flip the mode back and forth.
+const SUSTAINED_WINDOW_MINUTES: i64 = 16;
+const SUSTAINED_MIN_READINGS: usize = 3;
+const SUSTAINED_ABOVE_W: f64 = 500.0;
+const SUSTAINED_HOLD_MINUTES: i64 = 60;
 const LEND_BACK_PTS: f64 = 5.0;
 const LEND_STEP_MINUTES: i64 = 15;
 /// The house may draw the battery this far above the floor by day, when the
@@ -181,7 +197,9 @@ pub fn spawn(
         let agent = crate::ai::RustAgent::new(app.clone());
         let mut memory = EngineMemory::default();
         loop {
-            let mut config = state.config().await;
+            let listening = !gate_open(&state).await;
+            let may_act = !listening && matches!(*state.controller.borrow(), Hold::Clear);
+            let mut config = state.saved_config().await;
             config.enabled &= state.ai_configured();
             let settings = crate::storage::load_app_settings(&app);
             let services = Services {
@@ -193,15 +211,21 @@ pub fn spawn(
                 agent: &agent,
                 weather: &weather,
             };
-            let sleep_for = tick(&state, &services, &config, &settings, &mut memory).await;
+            let sleep_for = tick(&state, &services, &config, &settings, &mut memory, may_act).await;
+            let sleep_for = capped(sleep_for, timed_pace(&state).await);
+            let sleep_for = capped(sleep_for, memory.loads.family_run().then_some(TIMED_TICK));
             if !memory.settling {
                 state.mark_ready().await;
             }
             let status = state.status().await;
+            let now = Local::now().naive_local();
+            let geyser_timed = status.loads.geyser.run_until.is_some_and(|until| until > now);
+            crate::keep_awake::hold(state.timed.active() || geyser_timed);
             crate::events::emit(&app, crate::events::AUTOMATION_STATUS, status);
             tokio::select! {
                 _ = tokio::time::sleep(sleep_for) => {}
                 _ = state.wake.notified() => {}
+                _ = gate_opens(&state), if listening => {}
             }
         }
     });
@@ -222,6 +246,7 @@ struct Services<'a> {
 struct Engine<'a> {
     state: &'a AutomationState,
     client: &'a SolarClient,
+    modes: &'a dyn ModePort,
     notifier: &'a dyn NotificationSink,
     agent: &'a dyn AgentRunner,
     config: &'a AutomationConfig,
@@ -524,6 +549,12 @@ impl Engine<'_> {
         self.notifier.send(Importance::Alert, "Automation", &message);
     }
 
+    async fn notify_family(&self, body: &str) {
+        let message = if self.config.dry_run { format!("[Dry run] {body}") } else { body.to_string() };
+        self.state.notify_event(message.clone()).await;
+        self.notifier.send(Importance::Action, "Automation", &message);
+    }
+
     async fn set_phase(&self, phase: Phase) {
         self.state.set_status(|status| status.phase = phase).await;
     }
@@ -591,14 +622,34 @@ impl Engine<'_> {
     /// Dry run never touches the inverter but reports success, so the engine
     /// follows the same path it would for real.
     async fn write_mode(&self, mode: u32) -> bool {
+        if mode == SBG_MODE && self.state.battery_unread.load(std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
         if self.config.dry_run {
             return true;
         }
-        let result = self.client.write_output_priority(None, mode.to_string()).await;
+        if self.state.timed.pins_mode() && !self.state.timed.puts_back_while_quitting(mode) {
+            return false;
+        }
+        let earlier = self.state.mode_switch().filter(|switch| switch.mode == mode);
+        if earlier.is_some_and(|switch| !switch.may_write()) {
+            return false;
+        }
+        let mut switch = earlier.filter(|switch| switch.gave_up.is_none() || switch.safety).unwrap_or_else(|| PendingMode::new(mode));
+        switch = PendingMode { tries: switch.tries + 1, written: false, at: Instant::now(), gave_up: None, ..switch };
+        let picks = (self.state.mode_picks(), self.state.mode_attempts());
+        self.state.set_pending_mode(Some(switch));
+        let result = self.modes.write_output_mode(mode).await;
+        if (self.state.mode_picks(), self.state.mode_attempts()) != picks {
+            return false;
+        }
+        switch.written = result.is_ok();
+        self.state.set_pending_mode(Some(switch));
         let mut failed = self.state.failed_mode_write.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         match result {
             Ok(_) => {
                 *failed = None;
+                self.state.timed.wrote(Setting::OutputMode, mode);
                 true
             }
             Err(error) => {
@@ -711,6 +762,7 @@ impl Default for NightMemory {
 
 #[derive(Default)]
 struct DayMemory {
+    budget_spent: bool,
     effective_mode: Option<u32>,
     /// The family changed the output mode: the app keeps their choice until then.
     user_hold_until: Option<NaiveDateTime>,
@@ -780,7 +832,13 @@ pub struct EngineMemory {
     loads_saved: Option<loads::SavedLoads>,
     geyser_remote: Option<(String, Instant, bool)>,
     lease: lease::LeaseState,
+    standing_by: bool,
+    sight: modes::BatterySight,
     mode_probe_at: Option<Instant>,
+    probe_restore: Option<u32>,
+    unconfirmed: Option<u32>,
+    mode_asked: Option<u32>,
+    seen_picks: u64,
     source_generation: Option<u64>,
     modes_loaded: bool,
     restored_modes: Option<SavedModes>,
@@ -802,13 +860,24 @@ pub struct SavedModes {
     day_written_mode: Option<u32>,
     #[serde(default)]
     night_written_mode: Option<u32>,
+    #[serde(default)]
+    probe_restore: Option<u32>,
 }
 
 const MODES_FRESH_HOURS: i64 = 12;
+const WANTED_RETRY_MINUTES: i64 = 60;
 
 impl SavedModes {
     fn empty(&self) -> bool {
-        self.day_smart_load.is_none() && self.night_smart_load.is_none() && self.day_written_mode.is_none() && self.night_written_mode.is_none()
+        self.day_smart_load.is_none()
+            && self.night_smart_load.is_none()
+            && self.day_written_mode.is_none()
+            && self.night_written_mode.is_none()
+            && self.probe_restore.is_none()
+    }
+
+    pub(crate) fn unwritten(self) -> Self {
+        Self { day_written_mode: None, night_written_mode: None, probe_restore: None, ..self }
     }
 
     fn differs(&self, other: &SavedModes) -> bool {
@@ -830,6 +899,34 @@ impl EngineMemory {
             night_smart_load: self.night.smart_load_applied,
             day_written_mode: self.day.last_written_mode,
             night_written_mode: self.night.last_written_mode,
+            probe_restore: self.probe_restore,
+        }
+    }
+
+    fn load_modes(&mut self, saved: Option<SavedModes>, now: NaiveDateTime) {
+        self.modes_loaded = true;
+        self.probe_restore = saved.as_ref().filter(|saved| saved.usable(now)).and_then(|saved| saved.probe_restore);
+        self.restored_modes = saved.clone().filter(|saved| !saved.empty());
+        self.modes_saved = saved;
+    }
+
+    fn restore_wanted_mode(&mut self, state: &AutomationState, now: NaiveDateTime) {
+        let Some(wanted) = state.history.wanted_mode() else { return };
+        let age = now - wanted.at;
+        if age < chrono::Duration::zero() || age > chrono::Duration::hours(MODES_FRESH_HOURS) {
+            return;
+        }
+        self.unconfirmed = Some(wanted.mode);
+        if age <= chrono::Duration::minutes(WANTED_RETRY_MINUTES) {
+            state.set_pending_mode(Some(PendingMode { tries: wanted.tries, written: true, ..PendingMode::new(wanted.mode) }));
+        }
+    }
+
+    fn trust_only_what_is_seen(&mut self, seen: Option<u32>) {
+        let Some(seen) = seen else { return };
+        let (Some(wanted), Some(saved)) = (self.unconfirmed.take(), self.restored_modes.as_mut()) else { return };
+        for written in [&mut saved.day_written_mode, &mut saved.night_written_mode] {
+            *written = if wanted == seen { Some(seen) } else { written.and(Some(seen)) };
         }
     }
 
@@ -858,6 +955,7 @@ impl EngineMemory {
         day.ai_next_at = None;
         day.ai_failure_notified = false;
         self.stuck_sbg_since = None;
+        self.sight = modes::BatterySight::default();
         self.grid.source_changed();
     }
 
@@ -866,6 +964,7 @@ impl EngineMemory {
         self.window = None;
         self.night = NightMemory::default();
         self.day = DayMemory::default();
+        self.sight = modes::BatterySight::default();
         self.blocked_notified = None;
         self.grid.reset_runtime();
     }
@@ -950,16 +1049,108 @@ async fn tick(
     config: &AutomationConfig,
     settings: &AppSettings,
     memory: &mut EngineMemory,
+    may_act: bool,
 ) -> Duration {
     if !memory.grid.loaded {
         memory.grid.loaded = true;
         memory.grid.saved = crate::storage::load_grid_charge(services.app);
         memory.grid.real = memory.grid.saved.clone().unwrap_or_default();
     }
-    let sleep_for = tick_inner(state, services, config, settings, memory).await;
+    let sleep_for = tick_inner(state, services, config, settings, memory, may_act).await;
     memory.grid.startup_pending = false;
+    state.timed.set_probing(memory.probe_restore.is_some());
     persist_grid(services, memory);
     sleep_for
+}
+
+async fn gate_open(state: &AutomationState) -> bool {
+    tokio::time::timeout(Duration::ZERO, one_controller::settled(state)).await.unwrap_or(false)
+}
+
+async fn gate_opens(state: &AutomationState) {
+    while !one_controller::settled(state).await {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+async fn stand_by(engine: &Engine<'_>) -> Duration {
+    let reason = match &*engine.state.controller.borrow() {
+        Hold::Held(reason) => reason,
+        _ => "Making sure no other Solar Hub is running the automation before it acts",
+    };
+    engine.set_phase(Phase::Idle).await;
+    engine.set_reason(reason).await;
+    engine.state.set_status(|status| status.next_check_at = None).await;
+    normal_interval(engine.config)
+}
+
+async fn rest(engine: &Engine<'_>, memory: &mut EngineMemory, standing_by: bool) -> Duration {
+    if standing_by {
+        stand_by(engine).await
+    } else {
+        idle(engine, memory).await
+    }
+}
+
+async fn release_when_off(
+    engine: &Engine<'_>,
+    memory: &mut EngineMemory,
+    reading: &EngineReading,
+    now: NaiveDateTime,
+    port: &dyn gridcharge::ChargerPort,
+    standing_by: bool,
+) -> Option<Duration> {
+    if engine.config.enabled || standing_by {
+        return None;
+    }
+    grid_charge_release(engine, memory, reading, now, port).await
+}
+
+/// A press the engine couldn't get to in time is dropped, so it never fires much later.
+async fn expire_queued_press(state: &AutomationState, now: NaiveDateTime) {
+    let queued = *state.geyser_queued_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if queued.is_none_or(|at| now - at <= chrono::Duration::minutes(QUEUED_PRESS_MINUTES)) {
+        return;
+    }
+    let Some(request) = state.geyser_request.lock().await.take() else { return };
+    let message = "Your geyser press waited more than 2 minutes because the app couldn't get to it, so it was dropped. Press again.";
+    let key = request_key(request);
+    if let Some(id) = state.geyser_jobs.id_of(key) {
+        state.geyser_jobs.update(key, id, JobPhase::Failed, message);
+    }
+    state.refuse_geyser(message.into(), now);
+}
+
+async fn timed_pace(state: &AutomationState) -> Option<Duration> {
+    if state.mirroring_mac.load(std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    if state.geyser_request.lock().await.is_some() {
+        return Some(QUEUED_PRESS_TICK);
+    }
+    state.timed.active().then_some(TIMED_TICK)
+}
+
+fn live_soc(battery: &BatteryReading, config: &AutomationConfig) -> Option<f64> {
+    battery.soc.filter(|_| config.battery_source.reads_battery() && battery.is_live())
+}
+
+async fn run_timed(
+    engine: &Engine<'_>,
+    services: &Services<'_>,
+    settings: &AppSettings,
+    memory: &mut EngineMemory,
+    observed: timed::Observed,
+    now: NaiveDateTime,
+) -> Vec<(Setting, u32)> {
+    let config = engine.config;
+    let managed = config.enabled
+        && !config.dry_run
+        && config.battery_source.reads_battery()
+        && settings.latitude.is_some()
+        && settings.longitude.is_some()
+        && agent::unavailable_reason(services.app).is_none();
+    timed::step(engine, memory, timed::Call { port: services.client, observed, now, managed }).await
 }
 
 fn capped(wait: Duration, cap: Option<Duration>) -> Duration {
@@ -972,6 +1163,7 @@ async fn tick_inner(
     config: &AutomationConfig,
     settings: &AppSettings,
     memory: &mut EngineMemory,
+    may_act: bool,
 ) -> Duration {
     if state.mirroring_mac.load(std::sync::atomic::Ordering::SeqCst) {
         let reason = if state.phone_direct.load(std::sync::atomic::Ordering::SeqCst) {
@@ -987,14 +1179,23 @@ async fn tick_inner(
             .await;
         return Duration::from_secs(30);
     }
+    let standing_by = !may_act && config.enabled;
+    memory.standing_by = standing_by;
+    let observing;
+    let config = if standing_by {
+        observing = AutomationConfig { enabled: false, ..config.clone() };
+        &observing
+    } else {
+        config
+    };
     let now = Local::now().naive_local().with_nanosecond(0).unwrap_or_else(|| Local::now().naive_local());
+    expire_queued_press(state, now).await;
     let started = *memory.started_at.get_or_insert_with(Instant::now);
     memory.settling = false;
     let source = config.battery_source;
     if !memory.modes_loaded {
-        memory.modes_loaded = true;
-        memory.modes_saved = crate::storage::load_saved_modes(services.app);
-        memory.restored_modes = memory.modes_saved.clone().filter(|saved| !saved.empty());
+        memory.load_modes(crate::storage::load_saved_modes(services.app), now);
+        memory.restore_wanted_mode(state, now);
     }
     watch_source(memory, state.battery_source_generation());
     services.notifier.set_battery_source(source);
@@ -1011,28 +1212,56 @@ async fn tick_inner(
         return STARTUP_RECHECK;
     }
 
-    let reading = match services.client.read_inverter_snapshot(None).await {
+    let (mut reading, soc) = match services.client.read_inverter_snapshot(None).await {
         Ok(snapshot) => {
-            memory.read_failures = 0;
+            connection_read(state, memory);
             memory.last_mode = snapshot.output_mode().or(memory.last_mode);
             services.battery.record_inverter_snapshot(&snapshot, Some(true)).await;
             let battery = services.battery.resolve_reading(source, config, Utc::now()).await;
             services.battery.publish(services.app, battery.clone()).await;
-            engine_reading(source, &snapshot, bms.as_ref(), &battery, config)
+            let soc = live_soc(&battery, config);
+            (engine_reading(source, &snapshot, bms.as_ref(), &battery, config), soc)
         }
         Err(error) => {
             tracing::warn!("automation could not read inverter snapshot: {error}");
             let battery = services.battery.resolve_reading(source, config, Utc::now()).await;
             services.battery.publish(services.app, battery.clone()).await;
-            let Some(bms) = bms.as_ref().filter(|_| source == BatterySource::Ble) else {
+            let bms = bms.as_ref().filter(|_| source == BatterySource::Ble);
+            let mut reading = bms.map(|bms| EngineReading::from_bms_only(bms, memory.last_mode, config));
+            let engine = Engine {
+                state,
+                client: services.client,
+                modes: services.client,
+                notifier: services.notifier,
+                agent: services.agent,
+                config,
+            };
+            let observed = timed::Observed {
+                soc: live_soc(&battery, config),
+                reading_soc: reading.as_ref().and_then(|reading| reading.soc),
+                grid_on: reading.as_ref().and_then(EngineReading::grid_on),
+                rated_ah: reading.as_ref().map_or(0.0, |reading| reading.rated_capacity_ah),
+                ..timed::Observed::default()
+            };
+            let writes = run_timed(&engine, services, settings, memory, observed, now).await;
+            if let Some(reading) = reading.as_mut() {
+                timed::patch(reading, &writes);
+            }
+            if source.reads_battery() {
+                memory.sight.see(reading.as_ref().is_some_and(|reading| reading.soc.is_some()), now);
+            }
+            let Some(reading) = reading else {
                 return read_retry(memory, config);
             };
-            let reading = EngineReading::from_bms_only(bms, memory.last_mode, config);
             services.notifier.observe(NotifyReading { grid_on: reading.grid_on(), ..NotifyReading::default() }).await;
             record_sample(state, memory, &reading, source, now);
             state
                 .set_status(|status| status.blocked_reason = Some("Inverter cloud unreachable — recording from the battery only".into()))
                 .await;
+            if config.enabled && agent::unavailable_reason(services.app).is_none() {
+                offline_checks(&engine, memory, &reading, now, services.client).await;
+                persist_modes(services, memory, now, state.timed.quitting());
+            }
             return read_retry(memory, config);
         }
     };
@@ -1049,23 +1278,32 @@ async fn tick_inner(
     let engine = Engine {
         state,
         client: services.client,
+        modes: services.client,
         notifier: services.notifier,
         agent: services.agent,
         config,
     };
 
-    if !memory.grid.startup_seen {
+    let observed = timed::Observed::of(&reading, soc);
+    let writes = run_timed(&engine, services, settings, memory, observed, now).await;
+    timed::patch(&mut reading, &writes);
+    memory.trust_only_what_is_seen(reading.mode);
+    if !standing_by {
+        settle_probe(&engine, memory, &reading).await;
+    }
+
+    if !standing_by && !memory.grid.startup_seen {
         memory.grid.startup_seen = true;
         memory.grid.startup_pending = true;
     }
-    let grid_cap = if config.enabled { None } else { grid_charge_release(&engine, memory, &reading, now, services.client).await };
+    let grid_cap = release_when_off(&engine, memory, &reading, now, services.client, standing_by).await;
 
     let (Some(latitude), Some(longitude)) = (settings.latitude, settings.longitude) else {
         if config.enabled {
             let cap = grid_charge_release(&engine, memory, &reading, now, services.client).await;
             return capped(enter_blocked(state, services.notifier, memory, "Set your location in Settings").await, cap);
         }
-        return capped(idle(&engine, memory).await, grid_cap);
+        return capped(rest(&engine, memory, standing_by).await, grid_cap);
     };
 
     let sun = match ensure_sun(memory, services.agent, latitude, longitude).await {
@@ -1075,7 +1313,7 @@ async fn tick_inner(
             let cap = grid_charge_release(&engine, memory, &reading, now, services.client).await;
             return capped(enter_blocked(state, services.notifier, memory, &reason).await, cap);
         }
-        Err(_) => return capped(idle(&engine, memory).await, grid_cap),
+        Err(_) => return capped(rest(&engine, memory, standing_by).await, grid_cap),
     };
     let (Some(sunrise_today), Some(sunset_today), Some(sunrise_tomorrow)) = (
         parse_local(&sun.today.sunrise),
@@ -1115,11 +1353,12 @@ async fn tick_inner(
     // real inverter, so switching dry run on or off starts the window over.
     if memory.dry_run.is_some_and(|previous| previous != config.dry_run) {
         memory.reset_automation();
+        state.set_pending_mode(None);
     }
     memory.dry_run = Some(config.dry_run);
 
     let sleep_for = if !config.enabled {
-        capped(idle(&engine, memory).await, grid_cap)
+        capped(rest(&engine, memory, standing_by).await, grid_cap)
     } else if let Some(reason) = agent::unavailable_reason(services.app).filter(|_| config.battery_source.reads_battery()) {
         let cap = grid_charge_release(&engine, memory, &reading, now, services.client).await;
         capped(enter_blocked(state, services.notifier, memory, &reason).await, cap)
@@ -1128,11 +1367,15 @@ async fn tick_inner(
         automate(&engine, memory, &reading, &ctx).await
     };
 
+    timed::keep_night_reserve(&engine, memory, &reading, &ctx);
     sync_plan_status(&engine, memory, &ctx).await;
     state.set_insights(build_insights(state, config, memory, weather_fetched_at, &reading, &ctx)).await;
     let water_next = water_reminder(state, services.notifier, memory, &reading, &ctx, config).await;
-    let loads_next = loads_reminder(state, services, memory, &reading, &ctx, config).await;
-    persist_modes(services, memory, now);
+    let loads_next = loads_reminder(state, services, memory, &reading, &ctx, config, standing_by).await;
+    if !standing_by {
+        persist_modes(services, memory, now, state.timed.quitting());
+    }
+    let sleep_for = if memory.probe_restore.is_some() { sleep_for.min(FAST_TICK) } else { sleep_for };
     until(now, water_next.into_iter().chain(loads_next).min(), sleep_for)
 }
 
@@ -1157,11 +1400,12 @@ fn persist_grid(services: &Services<'_>, memory: &mut EngineMemory) {
     }
 }
 
-fn persist_modes(services: &Services<'_>, memory: &mut EngineMemory, now: NaiveDateTime) {
-    if memory.restored_modes.is_some() {
-        return;
-    }
-    let saved = memory.saved_modes(now);
+fn persist_modes(services: &Services<'_>, memory: &mut EngineMemory, now: NaiveDateTime, quitting: bool) {
+    let saved = match &memory.restored_modes {
+        Some(restored) => SavedModes { probe_restore: memory.probe_restore, ..restored.clone() },
+        None => memory.saved_modes(now),
+    };
+    let saved = if quitting { saved.unwritten() } else { saved };
     if memory.modes_saved.as_ref().is_none_or(|last| saved.differs(last)) && !(memory.modes_saved.is_none() && saved.empty()) {
         match crate::storage::save_saved_modes(services.app, &saved) {
             Ok(()) => memory.modes_saved = Some(saved),
@@ -1243,17 +1487,26 @@ fn smart_load_allowed(source: BatterySource, reading: &EngineReading) -> bool {
 async fn automate(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &EngineReading, ctx: &Context) -> Duration {
     let config = engine.config;
     let window = ctx.clock.window();
-    if memory.window != Some(window) {
-        match window {
-            Window::Night => memory.night = NightMemory::default(),
-            Window::Day => memory.day = DayMemory::default(),
-        }
-        memory.window = Some(window);
-    }
+    enter_window(engine.state, memory, window);
     memory.apply_restored_modes(ctx.clock.now);
+    if window == Window::Night && memory.night.last_reserve_soc.is_none() {
+        let tonight = engine.state.history.night_reserve().filter(|reserve| reserve.covers(ctx.clock.now));
+        memory.night.last_reserve_soc = tonight.and_then(|reserve| reserve.planned);
+    }
     if engine.state.force_check.swap(false, std::sync::atomic::Ordering::SeqCst) {
         memory.night.next_check_at = None;
         memory.loads.ask_ai_now();
+    }
+    let unread = config.battery_source.reads_battery() && memory.sight.see(reading.soc.is_some(), ctx.clock.now);
+    engine.state.battery_unread.store(unread, std::sync::atomic::Ordering::SeqCst);
+    let pinned = engine.state.timed.pins_mode();
+    if pinned {
+        memory.seen_picks = engine.state.mode_picks();
+        engine.set_phase(Phase::UserHold).await;
+        engine.set_reason("Holding what you set until your timer ends").await;
+    } else {
+        hold_for_family_pick(engine, memory, reading, ctx).await;
+        follow_mode_write(engine, memory, reading, ctx).await;
     }
     if !config.battery_source.reads_battery() {
         let cap = undo_app_changes(engine, memory, reading, ctx.clock.now).await;
@@ -1264,6 +1517,8 @@ async fn automate(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &Engi
         return cap.map_or(normal_interval(config), |cap| normal_interval(config).min(cap));
     }
     let sleep_for = match window {
+        _ if pinned => normal_interval(config),
+        _ if unread => modes::hold_unread(engine, memory, reading, ctx).await,
         Window::Night => night_tick(engine, memory, reading, ctx).await,
         Window::Day => day_tick(engine, memory, reading, ctx).await,
     };
@@ -1279,9 +1534,12 @@ async fn automate(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &Engi
         release_smart_load(engine, memory, reading, ctx.clock.now).await
     };
     let sleep_for = smart_load_cap.map_or(sleep_for, |cap| sleep_for.min(cap));
-    match recover_stuck_sbg(engine, memory, reading).await {
-        Some(cap) => sleep_for.min(cap),
-        None => sleep_for,
+    let stuck = if pinned || unread { None } else { recover_stuck_sbg(engine, memory, reading).await };
+    let sleep_for = capped(capped(sleep_for, stuck), memory.sight.due_in(ctx.clock.now));
+    if engine.state.pending_mode().is_some() || memory.probe_restore.is_some() {
+        sleep_for.min(FAST_TICK)
+    } else {
+        sleep_for
     }
 }
 
@@ -1295,6 +1553,9 @@ async fn undo_app_changes(engine: &Engine<'_>, memory: &mut EngineMemory, readin
 }
 
 async fn release_smart_load(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &EngineReading, now: NaiveDateTime) -> Option<Duration> {
+    if engine.state.timed.smart_load_hold().is_some() {
+        return None;
+    }
     let ours = memory.day.smart_load_applied == Some(true) || memory.night.smart_load_applied == Some(true);
     if !ours || reading.grid_on() == Some(false) {
         return None;
@@ -1305,6 +1566,7 @@ async fn release_smart_load(engine: &Engine<'_>, memory: &mut EngineMemory, read
             tracing::warn!("automation could not release smart load: {error}");
             return Some(FAST_TICK);
         }
+        engine.state.timed.wrote(Setting::SmartLoad, 0);
     }
     for applied in [&mut memory.day.smart_load_applied, &mut memory.night.smart_load_applied] {
         if *applied == Some(true) {
@@ -1389,6 +1651,7 @@ async fn loads_reminder(
     reading: &EngineReading,
     ctx: &Context,
     config: &AutomationConfig,
+    standing_by: bool,
 ) -> Option<NaiveDateTime> {
     let now = ctx.clock.now;
     let today = now.date();
@@ -1401,10 +1664,13 @@ async fn loads_reminder(
         .and_then(|read| read.soc.map(|soc| loads::EvReading { soc, at: read.read_at, live: read.power_cycled }));
     let watching_run = memory.loads.evening_active(now);
     let remote_ready = config.enabled && geyser_remote_ready(memory, config, watching_run).await;
+    let family_run = memory.loads.family_run();
+    let end_ready = family_run && geyser_answers(memory, config, false).await;
     let topup_settings = state.geyser_topups().await;
     let ble_connected = source == BatterySource::Ble && services.battery.connection_status().await.connected;
-    let night_probe = ble_connected && !config.dry_run && (reading.mode.is_some() || reading.grid_on() == Some(false));
-    let mode_hold = memory.night.phase == NightPhase::UserHold || memory.night.user_hold_until.is_some_and(|hold| now < hold);
+    let mode_hold = memory.night.phase == NightPhase::UserHold
+        || memory.night.user_hold_until.is_some_and(|hold| now < hold)
+        || state.timed.pins_mode();
     let mode_settling = memory.mode_probe_at.is_some_and(|at| at.elapsed() < MODE_PROBE_QUIET);
     let tonight_start = ctx.clock.night_start_on(today);
     let tonight_needs_soc = reading.soc.and_then(|_| {
@@ -1425,18 +1691,23 @@ async fn loads_reminder(
     let ev_checked_on = state.ev_checked_on().await;
     let generation = state.loads_generation.load(std::sync::atomic::Ordering::SeqCst);
     let answer = state.loads_answer.lock().await.take();
+    let corrections = state.geyser_jobs.corrections();
     let edits = std::mem::take(&mut *state.loads_edits.lock().await);
     let namings = std::mem::take(&mut *state.load_namings.lock().await);
     let appliances = state.appliances.lock().await.clone();
+    expire_queued_press(state, now).await;
     let geyser_request = state.geyser_request.lock().await.take();
+    let resume = state.geyser_resume.swap(false, std::sync::atomic::Ordering::SeqCst);
+    let boost = state.geyser_boost().await;
     let request_key = geyser_request.map(request_key);
-    let board = geyser_board(config).await;
+    let board = geyser_board(config, family_run).await;
     let (geyser_heard_at, geyser_heard_button) = board.as_ref().and_then(|status| heard_from(status, now)).unzip();
     if !memory.lease.handled_loaded {
         memory.lease.handled_loaded = true;
         memory.lease.handled = crate::storage::load_auto_off_handled(services.app);
     }
-    let controlled = config.enabled && geyser_remote_wanted(config);
+    let leased = |family_run: bool| config.enabled && geyser_remote_wanted(config) || family_run && !config.geyser_esp32_host.is_empty();
+    let controlled = leased(family_run);
     let auto_off = board.as_ref().filter(|_| controlled).and_then(|status| lease::fired(status, now, memory.lease.handled.as_ref()));
     if !memory.loads_restored {
         memory.loads_restored = true;
@@ -1476,7 +1747,7 @@ async fn loads_reminder(
     let recent_from = ctx.samples.partition_point(|sample| sample.at < now - chrono::Duration::minutes(LOADS_RECENT_MINUTES));
     let ev_reader_busy = scooter.busy().await;
     let grid_before = memory.loads.grid_now().is_some();
-    let automatic = state.ai_configured();
+    let automatic = state.ai_configured() && !standing_by;
     let mut step = loads::step(
         &mut memory.loads,
         &LoadsInput {
@@ -1513,6 +1784,7 @@ async fn loads_reminder(
             ev_reading,
             ev_reader_busy,
             remote_ready,
+            end_ready,
             geyser_request,
             geyser_heard_at,
             geyser_heard_button: geyser_heard_button.flatten(),
@@ -1523,10 +1795,22 @@ async fn loads_reminder(
             no_battery,
             press_on_load: source != BatterySource::Ble,
             automatic,
-            topups: loads::TopUpInput { sun: topup_settings.sun, evening: topup_settings.evening, mode_hold, mode_settling, night_probe },
+            topups: loads::TopUpInput { sun: topup_settings.sun, evening: topup_settings.evening, mode_hold, mode_settling },
             auto_off,
+            smart_load_on: state.smart_load_just_set().unwrap_or(reading.smart_load == Some(true)),
+            resume,
+            boost,
+            history: &ctx.samples,
         },
     );
+    if state.geyser_jobs.corrections() != corrections {
+        step.geyser_command = None;
+    }
+    match step.refused.take() {
+        Some(reason) => state.refuse_geyser(reason, now),
+        None if step.accepted => state.clear_geyser_refusal(),
+        None => {}
+    }
     if let Some(fired) = auto_off {
         memory.lease.handled = Some(fired);
         if let Err(error) = crate::storage::save_auto_off_handled(services.app, &fired) {
@@ -1537,7 +1821,7 @@ async fn loads_reminder(
         step.asks.clear();
         step.ai_request = None;
         step.ev_read = None;
-        step.notify.retain(|notice| notice.importance == Importance::Info && notice.title == loads::GEYSER_TITLE);
+        step.notify.retain(|notice| (family_run || notice.importance == Importance::Info) && notice.title == loads::GEYSER_TITLE);
     }
     if !step.learned.is_empty() {
         let mut known = state.appliances.lock().await;
@@ -1590,47 +1874,36 @@ async fn loads_reminder(
         tracing::info!("geyser: pressing {:?} for {:?} — {}", command.buttons, command.intent, step.status.geyser.row.note.as_deref().unwrap_or(""));
         let night = ctx.clock.window() != Window::Day || now >= ctx.clock.sunset_today;
         let quiet = memory.loads.take_quiet_press();
-        let resolving = memory.loads.take_resolving_press();
         let probe = match press_check(source, night, config.dry_run, reading.mode, ble_connected) {
-            PressCheck::NightProbe if !quiet => battery_probe(services, memory, reading).await,
+            PressCheck::NightProbe if !quiet => battery_probe(state, services, memory, reading, config, now).await,
             PressCheck::NightProbe => None,
             PressCheck::DaySbg => Some(None),
             PressCheck::HouseLoad => None,
         };
-        let mut before = match probe {
+        let before = match probe {
             Some(_) => battery_draw_w(services.battery).await,
             None => None,
         };
-        if resolving && before.is_none() {
-            let message = memory.loads.resolve_unmeasurable(now);
-            services.notifier.send(Importance::Alert, loads::GEYSER_TITLE, message);
-        }
-        let mut next = (!(resolving && before.is_none())).then_some((command, false));
-        while let Some((command, undoing)) = next.take() {
-            let Some(sent) = press_and_record(state, services, memory, &command, now, config, request_key.filter(|_| !undoing)).await else { break };
-            let Some(before_w) = before.filter(|_| sent != loads::Sent::Failed) else { break };
+        let sent = press_and_record(state, services, memory, &command, now, config, request_key).await;
+        if let Some(before_w) = before.filter(|_| sent.is_some_and(|sent| sent != loads::Sent::Failed)) {
             tokio::time::sleep(BATTERY_CHECK_SETTLE).await;
-            let Some(after_w) = battery_draw_w(services.battery).await else { break };
-            let check = loads::BatteryCheck { before_w, after_w };
-            loads_log(state, now, &serde_json::json!({ "at": now, "battery_check": { "before_w": before_w, "after_w": after_w, "undoing": undoing } }));
-            if !night {
-                memory.loads.geyser_battery_hint(&command, check, config);
-                break;
-            }
-            let (again, message) = memory.loads.geyser_battery_checked(&command, check, undoing, now, config);
-            if let Some(message) = message {
-                let failed = memory.loads.geyser_check_failed();
-                let importance = if failed { Importance::Alert } else { Importance::Info };
-                if !failed {
-                    state.notify_event(format!("{}: {message}", loads::GEYSER_TITLE)).await;
+            if let Some(after_w) = battery_draw_w(services.battery).await {
+                let check = loads::BatteryCheck { before_w, after_w };
+                loads_log(state, now, &serde_json::json!({ "at": now, "battery_check": { "before_w": before_w, "after_w": after_w } }));
+                if !night {
+                    memory.loads.geyser_battery_hint(&command, check, config);
+                } else if let Some(message) = memory.loads.geyser_battery_checked(&command, check, now, config) {
+                    if memory.loads.geyser_check_failed() {
+                        services.notifier.send(Importance::Alert, loads::GEYSER_TITLE, &message);
+                    } else {
+                        state.notify_event(format!("{}: {message}", loads::GEYSER_TITLE)).await;
+                        services.notifier.send(Importance::Info, loads::GEYSER_TITLE, &message);
+                    }
                 }
-                services.notifier.send(importance, loads::GEYSER_TITLE, &message);
             }
-            before = Some(after_w);
-            next = again.map(|again| (again, true));
         }
         if let Some(restore) = probe.flatten() {
-            restore_mode(services, memory, restore).await;
+            restore_mode(&press_engine(state, services, config), memory, restore).await;
         }
     }
     if let Some(power_cycle) = step.ev_read {
@@ -1651,10 +1924,14 @@ async fn loads_reminder(
     let night = ctx.clock.window() != Window::Day || now >= ctx.clock.sunset_today;
     let belief = memory.loads.lease_belief(now, config);
     let evening_run = memory.loads.evening_active(now);
-    let lease_next = memory
-        .lease
-        .sync(lease::Sync { host: &config.geyser_esp32_host, controlled, now, night, board, pressed: pressed_now, belief, evening_run })
-        .await;
+    let ending = family_run || memory.loads.family_run();
+    let lease_next = if standing_by && !ending {
+        None
+    } else {
+        let controlled = leased(ending);
+        let call = lease::Sync { host: &config.geyser_esp32_host, controlled, now, night, board, pressed: pressed_now, belief, evening_run };
+        memory.lease.sync(call).await
+    };
     let mut next_at = step.next_at.into_iter().chain(lease_next).min();
     if memory.loads.grid_now().is_some() != grid_before {
         next_at = Some(now);
@@ -1665,7 +1942,13 @@ async fn loads_reminder(
     status.ev.read_error = scooter.last_error().await;
     state.set_status(|current| current.loads = status).await;
     state.mark_ready().await;
-    if let Some((input, checker)) = step.ai_request {
+    if let Some((mut input, checker)) = step.ai_request {
+        input.now = with_part_of_day(
+            now.format("%A %d %b %Y, %H:%M").to_string(),
+            now.time(),
+            ctx.clock.sunrise_today.time(),
+            ctx.clock.sunset_today.time(),
+        );
         crate::events::emit(services.app, crate::events::AUTOMATION_STATUS, state.status().await);
         ask_loads(state, services.agent, &mut memory.loads, input, checker, reading.load_w, now, generation).await;
         next_at = Some(now);
@@ -1697,8 +1980,8 @@ fn press_check(source: BatterySource, night: bool, dry_run: bool, mode: Option<u
 /// When a geyser button last went out: the family's own remote heard by the
 /// ESP32's receiver, or a press on the ESP32's web page. The app's own presses
 /// show up here too, which is harmless: they count as recent already.
-async fn geyser_board(config: &AutomationConfig) -> Option<RemoteStatus> {
-    if !geyser_remote_wanted(config) {
+async fn geyser_board(config: &AutomationConfig, ending: bool) -> Option<RemoteStatus> {
+    if !geyser_remote_wanted(config) && !(ending && !config.geyser_esp32_host.is_empty()) {
         return None;
     }
     GeyserRemote::new(&config.geyser_esp32_host).status().await.ok()
@@ -1755,8 +2038,15 @@ fn geyser_remote_wanted(config: &AutomationConfig) -> bool {
 }
 
 async fn geyser_remote_ready(memory: &mut EngineMemory, config: &AutomationConfig, fresh: bool) -> bool {
+    if config.dry_run || !config.geyser_auto_control {
+        return false;
+    }
+    geyser_answers(memory, config, fresh).await
+}
+
+async fn geyser_answers(memory: &mut EngineMemory, config: &AutomationConfig, fresh: bool) -> bool {
     let host = &config.geyser_esp32_host;
-    if config.dry_run || !config.geyser_auto_control || host.is_empty() {
+    if host.is_empty() {
         return false;
     }
     if let Some((checked_host, at, ready)) = &memory.geyser_remote {
@@ -1797,7 +2087,7 @@ fn request_key(request: loads::GeyserRequest) -> &'static str {
     match request {
         loads::GeyserRequest::Toggle(button) => button.as_str(),
         loads::GeyserRequest::Switch(loads::GeyserIntent::Off) => "off",
-        loads::GeyserRequest::Switch(loads::GeyserIntent::On(_)) => "on",
+        loads::GeyserRequest::Switch(loads::GeyserIntent::On(_)) | loads::GeyserRequest::For { .. } => "on",
     }
 }
 
@@ -1861,6 +2151,9 @@ async fn press_and_record(
         memory.lease.own_pressed = memory.lease.own_pressed.or(lease::Mask::from_buttons(&command.buttons));
     }
     memory.loads.geyser_sent(command, now, sent);
+    if sent == loads::Sent::Failed && job.is_some() {
+        state.refuse_geyser("The ESP32 geyser remote didn't answer, so nothing was pressed.".into(), now);
+    }
     if let Some((key, id)) = job {
         match sent {
             loads::Sent::Pressed => state.geyser_jobs.await_check(key, id, format!("Pressed {}, checking the load…", button_names(command))),
@@ -1906,41 +2199,54 @@ async fn clear_to_press(memory: &mut EngineMemory, config: &AutomationConfig, no
     }
 }
 
+fn press_engine<'a>(state: &'a AutomationState, services: &Services<'a>, config: &'a AutomationConfig) -> Engine<'a> {
+    Engine {
+        state,
+        client: services.client,
+        modes: services.client,
+        notifier: services.notifier,
+        agent: services.agent,
+        config,
+    }
+}
+
 /// At night a press is read on the live battery, which needs the battery to
 /// carry the house: with the grid on and the inverter not in SBG, it goes to
 /// SBG for the check. `Some(restore)` means the check can run; `restore`
 /// holds the mode to put back afterwards, if one was changed.
-async fn battery_probe(services: &Services<'_>, memory: &mut EngineMemory, reading: &EngineReading) -> Option<Option<u32>> {
+async fn battery_probe(
+    state: &AutomationState,
+    services: &Services<'_>,
+    memory: &mut EngineMemory,
+    reading: &EngineReading,
+    config: &AutomationConfig,
+    now: NaiveDateTime,
+) -> Option<Option<u32>> {
     if !services.battery.connection_status().await.connected {
         return None;
     }
     let mode = if memory.night.geyser_hold { memory.night.effective_mode } else { reading.mode };
-    if mode == Some(SBG_MODE) || reading.grid_on() == Some(false) {
-        return Some(None);
+    let allowed = config.enabled && !state.timed.pins_mode() && agent::unavailable_reason(services.app).is_none();
+    if let Some(previous) = mode.filter(|mode| allowed && *mode != SBG_MODE && reading.grid_on() != Some(false)) {
+        memory.probe_restore = Some(previous);
+        state.timed.set_probing(true);
+        persist_modes(services, memory, now, state.timed.quitting());
     }
-    let previous = mode?;
-    if let Err(error) = services.client.write_output_priority(None, SBG_MODE.to_string()).await {
-        tracing::warn!("geyser check: could not switch to SBG: {error}");
-        return None;
+    let probe = probe_to_sbg(services.client, memory, mode, reading.grid_on(), allowed).await;
+    if let Some(previous) = memory.probe_restore.filter(|_| probe.is_none()) {
+        restore_mode(&press_engine(state, services, config), memory, previous).await;
     }
-    tracing::info!("geyser check: SBG for a minute so the battery shows the press");
-    memory.mode_probe_at = Some(Instant::now());
-    tokio::time::sleep(MODE_SWITCH_SETTLE).await;
-    Some(Some(previous))
+    if matches!(probe, Some(Some(_))) {
+        tokio::time::sleep(MODE_SWITCH_SETTLE).await;
+    }
+    probe
 }
 
-async fn restore_mode(services: &Services<'_>, memory: &mut EngineMemory, mode: u32) {
-    for attempt in 1..=2 {
-        match services.client.write_output_priority(None, mode.to_string()).await {
-            Ok(_) => {
-                tracing::info!("geyser check: output mode back to {mode}");
-                memory.mode_probe_at = Some(Instant::now());
-                return;
-            }
-            Err(error) => tracing::warn!("geyser check: could not put the output mode back (attempt {attempt}): {error}"),
-        }
+async fn restore_mode(engine: &Engine<'_>, memory: &mut EngineMemory, mode: u32) {
+    engine.state.set_pending_mode(None);
+    if engine.write_mode(mode).await {
+        memory.mode_probe_at = Some(Instant::now());
     }
-    services.notifier.send(Importance::Alert, loads::GEYSER_TITLE, "The app switched the inverter to SBG to check the geyser and couldn't switch it back. Check the output mode.");
 }
 
 /// The battery's draw in watts (discharge positive), averaged over a few
@@ -1965,7 +2271,8 @@ async fn press_geyser(state: &AutomationState, config: &AutomationConfig, comman
     let jobs = &state.geyser_jobs;
     let epoch = jobs.engine_epoch();
     let plan = if job.is_some() { &MANUAL_PLAN } else { &AUTOMATIC_PLAN };
-    let cancelled = || job.is_some() && jobs.engine_epoch() != epoch;
+    let corrections = jobs.corrections();
+    let cancelled = || jobs.corrections() != corrections || (job.is_some() && jobs.engine_epoch() != epoch);
     for (index, button) in command.buttons.iter().enumerate() {
         if index > 0 {
             tokio::time::sleep(GEYSER_PRESS_GAP).await;
@@ -2124,6 +2431,11 @@ fn record_loads_decision(state: &AutomationState, now: NaiveDateTime, mode: &str
 
 async fn idle(engine: &Engine<'_>, memory: &mut EngineMemory) -> Duration {
     memory.reset_automation();
+    memory.seen_picks = engine.state.mode_picks();
+    engine.state.battery_unread.store(false, std::sync::atomic::Ordering::SeqCst);
+    if memory.probe_restore.is_none() {
+        engine.state.set_pending_mode(None);
+    }
     engine
         .state
         .set_status(|status| {
@@ -2165,6 +2477,7 @@ async fn sync_plan_status(engine: &Engine<'_>, memory: &EngineMemory, ctx: &Cont
         .await;
 }
 
+#[derive(Clone)]
 struct ClampedPlan {
     on_battery: bool,
     reserve_soc: f64,
@@ -2345,8 +2658,11 @@ async fn ask_night(
     let requirement = night_requirement(outlook.as_ref(), standby, soc);
     let coming_day = input.coming_day.clone();
     let brief = input.grid_charge.clone();
+    let cut = input.outage_return.clone();
+    let cut_reserve = cut.as_ref().map_or(0.0, |cut| cut.reserve_soc);
     let mut rejected: Vec<String> = Vec::new();
     let mut chosen = None;
+    let mut raised = None;
     for attempt in 1..=NIGHT_AI_ATTEMPTS {
         let answer = match engine.agent.run_night(input.clone()).await {
             Ok(answer) => answer,
@@ -2365,17 +2681,31 @@ async fn ask_night(
             }
             None => plan.grid_charge = None,
         }
+        let reserve = plan.reserve_soc.max(requirement.min_reserve).max(cut_reserve);
+        if let Some(cut) = cut.as_ref().filter(|cut| plan.on_battery && soc > plan.reserve_soc && plan.reserve_soc < cut.reserve_soc) {
+            if problems.is_empty() {
+                raised = Some((attempt, ClampedPlan { reserve_soc: reserve, ..plan.clone() }));
+            }
+            problems.push(format!(
+                "reserve_soc {}% is too low: the grid is usually off {}–{}, so with \"sbg\" the reserve must be at least {}% to leave about {}% when it returns.",
+                plan.reserve_soc, cut.from, cut.until, cut.reserve_soc, cut.return_soc
+            ));
+        }
         if problems.is_empty() {
-            chosen = Some((attempt, ClampedPlan { reserve_soc: plan.reserve_soc.max(requirement.min_reserve), ..plan }));
+            chosen = Some((attempt, ClampedPlan { reserve_soc: reserve, ..plan }));
             break;
         }
         tracing::warn!("night AI answer {attempt} was rejected: {}", problems.join(" | "));
         rejected = problems.clone();
         input.problems = problems;
     }
-    let (attempts, plan, fallback) = match chosen {
+    let (attempts, plan, fallback) = match chosen.or(raised) {
         Some((attempts, plan)) => (attempts, plan, false),
-        None => (NIGHT_AI_ATTEMPTS, night_fallback_plan(outlook.as_ref(), requirement, &coming_day), true),
+        None => {
+            let mut plan = night_fallback_plan(outlook.as_ref(), requirement, &coming_day);
+            plan.reserve_soc = plan.reserve_soc.max(cut_reserve);
+            (NIGHT_AI_ATTEMPTS, plan, true)
+        }
     };
     log_night_decision(engine, ctx, &input, &plan, attempts, fallback, &rejected, outlook.as_ref(), requirement, soc);
     Ok(plan)
@@ -2411,6 +2741,7 @@ fn log_night_decision(
         "dark_day": outlook.map(RefillOutlook::dark_day),
         "longest_outage_h": input.longest_outage.as_ref().map(|outage| outage.before_sun_hours),
         "min_reserve_required": requirement.min_reserve,
+        "outage_return_reserve": input.outage_return.as_ref().map(|cut| cut.reserve_soc),
         "stay_solar": requirement.stay_solar,
         "grid_charge_on": plan.grid_charge.as_ref().map(|answer| answer.on),
         "grid_charge_target_soc": plan.grid_charge.as_ref().map(|answer| answer.target_soc),
@@ -2532,6 +2863,10 @@ fn battery_covers_everything_until_sunrise(
 async fn apply_smart_load(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &EngineReading, ctx: &Context) -> Option<Duration> {
     let now = ctx.clock.now;
     let config = engine.config;
+    let held = engine.state.timed.smart_load_hold();
+    if held == Some(true) || (held == Some(false) && reading.grid_on() != Some(false)) {
+        return None;
+    }
     let (enable, reason) = match memory.window? {
         Window::Day => {
             let day = &mut memory.day;
@@ -2546,6 +2881,10 @@ async fn apply_smart_load(engine: &Engine<'_>, memory: &mut EngineMemory, readin
                 (false, reason.to_string())
             } else if day.smart_load_applied == Some(true) || reading.smart_load == Some(true) {
                 return None;
+            } else if memory.loads.geyser_run_on_battery(now) {
+                day.outage_drain.clear();
+                day.outage_warned_at = None;
+                return Some(SMART_LOAD_POLL);
             } else {
                 let amps = reading
                     .battery_a
@@ -2590,6 +2929,9 @@ async fn apply_smart_load(engine: &Engine<'_>, memory: &mut EngineMemory, readin
                 (false, "disable smart load — the battery easily lasts until sunrise with everything running".to_string())
             } else if night.smart_load_applied == Some(true) || reading.smart_load == Some(true) {
                 return None;
+            } else if memory.loads.geyser_run_on_battery(now) {
+                night.drain_samples.clear();
+                return Some(SMART_LOAD_POLL);
             } else {
                 record_drain(night, reading, config, now);
                 let Some(average) = sustained_drain(&night.drain_samples, now, config) else {
@@ -2621,8 +2963,12 @@ async fn apply_smart_load(engine: &Engine<'_>, memory: &mut EngineMemory, readin
             tracing::warn!("automation could not set smart load: {error}");
             return Some(FAST_TICK);
         }
+        engine.state.timed.wrote(Setting::SmartLoad, u32::from(enable));
     }
     *applied = Some(enable);
+    if enable && held == Some(false) {
+        engine.state.timed.family_chose(Setting::SmartLoad, 1, now);
+    }
     let window = memory.window.unwrap_or(Window::Night);
     engine.record(now, window, if enable { "smart_load_on" } else { "smart_load_off" }, None, None, None, true, &capitalize(&reason));
     engine.notify_action(&reason).await;
@@ -2821,6 +3167,45 @@ fn reserve_to_cover(min_reserve: f64, hours: f64, soc_per_hour: f64) -> f64 {
     (min_reserve + hours * soc_per_hour).ceil().min(MAX_RESERVE_SOC)
 }
 
+fn outage_return(ctx: &Context, reading: &EngineReading, config: &AutomationConfig, soc: f64) -> Option<OutageReturnRow> {
+    let usual = history::usual_night_outage(&ctx.samples, ctx.clock.night(), OUTAGE_WINDOW_DAYS)?;
+    let morning = ctx.clock.night().succ_opt()?;
+    let (start, end) = (morning.and_time(usual.from), morning.and_time(usual.until));
+    let now = ctx.clock.now;
+    if now >= end {
+        return None;
+    }
+    let rated = if reading.rated_capacity_ah > 0.0 { reading.rated_capacity_ah } else { config.capacity_ah };
+    let mut draws: Vec<f64> = ctx.outcomes.iter().filter_map(|night| night.sleep_draw_a).collect();
+    draws.sort_by(f64::total_cmp);
+    let drain = match draws.get(draws.len() / 2) {
+        Some(amps) => amps * soc_per_ah(rated),
+        None => {
+            let load = sleeping_load_w(&ctx.profile).or(reading.load_w)?;
+            soc_per_hour_at(load, rated, pack_volts(reading))? * ctx.draw_ratio
+        }
+    };
+    if drain <= 0.0 {
+        return None;
+    }
+    let hours = |minutes: i64| minutes.max(0) as f64 / 60.0;
+    let inside = hours((end - start.max(now)).num_minutes());
+    let off = usual.off_hours.min(inside);
+    let target = OUTAGE_RETURN_SOC.max(config.min_soc_percent) + drain * off;
+    let reached_h = (soc - target).max(0.0) / drain;
+    let standby_h = (hours((start - now).num_minutes()) - reached_h).max(0.0) + (inside - off);
+    let reserve = (target + ctx.standby_drain_a * soc_per_ah(rated) * standby_h).ceil();
+    Some(OutageReturnRow {
+        from: hhmm(start),
+        until: hhmm(end),
+        nights: usual.nights,
+        known_nights: usual.known,
+        drain_pct_per_hour: round1(drain),
+        return_soc: OUTAGE_RETURN_SOC,
+        reserve_soc: reserve.min(OUTAGE_RETURN_MAX_SOC),
+    })
+}
+
 fn build_night_input(
     ctx: &Context,
     reading: &EngineReading,
@@ -2871,8 +3256,13 @@ fn build_night_input(
     let outlook = refill_outlook(ctx, reading, config);
     let requirement = night_requirement(outlook.as_ref(), min_reserve, soc);
 
+    let sunrise = ctx.clock.next_sunrise().time();
+    let sunset = ctx.clock.sunset_today.time();
+
     NightInput {
-        now: now.format("%a %d %b %Y, %H:%M").to_string(),
+        now: with_part_of_day(now.format("%a %d %b %Y, %H:%M").to_string(), now.time(), sunrise, sunset),
+        part_of_day: part_of_day(now.time(), sunrise, sunset).into(),
+        outage_return: outage_return(ctx, reading, config, soc),
         coming_day: relative_day(ctx.clock.next_solar_day(), now.date()),
         month: now.format("%B").to_string(),
         latitude: (ctx.latitude * 10.0).round() / 10.0,
@@ -2995,9 +3385,9 @@ async fn night_tick(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
 
     adopt_late_write(engine, &mut memory.night.last_written_mode, &mut memory.night.effective_mode, reading);
     let probe_quiet = memory.mode_probe_at.is_none_or(|at| at.elapsed() >= MODE_PROBE_QUIET);
-    let interrupted = guardrails::below_floor(soc, config.min_soc_percent)
-        || (probe_quiet && guardrails::user_took_over(reading.mode, memory.night.last_written_mode, config.dry_run));
-    if interrupted {
+    let unsettled = engine.state.pending_mode().is_some() || memory.probe_restore.is_some();
+    let took_over = probe_quiet && !unsettled && guardrails::user_took_over(reading.mode, memory.night.last_written_mode, config.dry_run);
+    if guardrails::below_floor(soc, config.min_soc_percent) || took_over {
         if let Some(boost) = memory.night.boost.take() {
             if boost.smart_load_was_on {
                 write_smart_load(engine, true).await;
@@ -3011,6 +3401,12 @@ async fn night_tick(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
             if memory.night.effective_mode == Some(SBG_MODE) {
                 revert_to_solar(engine, &mut memory.night, "switch to Solar — battery reached the floor").await;
             }
+            let waiting = engine.state.pending_mode().is_some_and(|pending| pending.mode == SOLAR_MODE);
+            if waiting || memory.night.effective_mode == Some(SBG_MODE) {
+                engine.set_reason("The battery is below the floor — switching to Solar, waiting for the inverter to take it.").await;
+                engine.set_phase(Phase::NightOnBattery).await;
+                return FAST_TICK;
+            }
             memory.night.phase = NightPhase::Paused;
             engine.notify_alert("Battery below floor — automation paused for the rest of the night").await;
         }
@@ -3018,7 +3414,7 @@ async fn night_tick(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
         return FAST_TICK;
     }
 
-    if probe_quiet && guardrails::user_took_over(reading.mode, memory.night.last_written_mode, config.dry_run) {
+    if took_over {
         let hold = now + chrono::Duration::minutes(NIGHT_USER_HOLD_MINUTES);
         let night = &mut memory.night;
         night.phase = NightPhase::UserHold;
@@ -3050,7 +3446,7 @@ async fn night_tick(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
         night.verify_samples.clear();
         night.phase = NightPhase::Deciding;
     }
-    if !config.dry_run {
+    if !config.dry_run && !unsettled {
         memory.night.effective_mode = reading.mode.or(memory.night.effective_mode);
     }
 
@@ -3062,7 +3458,17 @@ async fn night_tick(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
         return wait;
     }
 
+    let switching = engine.state.pending_mode().is_some();
     let sleep_for = match memory.night.phase {
+        NightPhase::Verifying if switching => {
+            memory.night.verify_started_at = Some(now);
+            engine.set_phase(Phase::NightVerifying).await;
+            FAST_TICK
+        }
+        NightPhase::OnBattery if switching => {
+            engine.set_phase(Phase::NightOnBattery).await;
+            FAST_TICK
+        }
         NightPhase::Deciding => {
             let measured = soc.filter(|_| reading.soc.is_some());
             night_deciding(engine, memory, reading, ctx, measured).await
@@ -3124,6 +3530,7 @@ fn hold_action(holding: bool, wants: bool, grid_on: Option<bool>, mode: Option<u
 async fn evening_geyser_hold(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &EngineReading, ctx: &Context) -> Option<Duration> {
     let now = ctx.clock.now;
     let wants = memory.loads.evening_wants_solar(now);
+    let run = if memory.loads.boost_running() { "Cold-night geyser boost" } else { "Evening geyser top-up" };
     let night = &mut memory.night;
     let action = hold_action(night.geyser_hold, wants, reading.grid_on(), night.effective_mode, night.geyser_write_at.map(|at| at.elapsed()));
     match action {
@@ -3141,7 +3548,7 @@ async fn evening_geyser_hold(engine: &Engine<'_>, memory: &mut EngineMemory, rea
             if std::mem::take(&mut night.held_from_sbg) {
                 night.engagements = night.engagements.saturating_sub(1);
             }
-            engine.notify_info("Evening geyser top-up is over: the night plan decides the inverter's mode again").await;
+            engine.notify_info("The geyser's run on the grid is over: the night plan decides the inverter's mode again").await;
             None
         }
         HoldAction::Keep | HoldAction::WriteSolar => {
@@ -3159,7 +3566,7 @@ async fn evening_geyser_hold(engine: &Engine<'_>, memory: &mut EngineMemory, rea
                     }
                     night.effective_mode = Some(SOLAR_MODE);
                     night.on_battery_since = None;
-                    engine.notify_info("Evening geyser top-up: switched to Solar mode so the grid, not the battery, carries the geyser").await;
+                    engine.notify_info(&format!("{run}: switched to Solar mode so the grid, not the battery, carries the geyser")).await;
                 }
             }
             Some(FAST_TICK)
@@ -3180,6 +3587,9 @@ async fn set_boost_status(engine: &Engine<'_>, night: &NightMemory) {
 }
 
 async fn write_smart_load(engine: &Engine<'_>, on: bool) -> bool {
+    if engine.state.timed.smart_load_hold() == Some(!on) {
+        return false;
+    }
     if engine.config.dry_run {
         return true;
     }
@@ -3240,11 +3650,13 @@ async fn oven_boost(
         .last_boost_end
         .is_none_or(|end| now - end >= chrono::Duration::minutes(BOOST_GAP_MINUTES));
     let above_reserve = soc.is_some_and(|soc| soc > reserve + BOOST_RESERVE_MARGIN);
-    if !(no_sun && rested && above_reserve && reading.grid_on() != Some(false) && load_a >= config.oven_boost_amps) {
+    let kept_on = engine.state.timed.smart_load_hold() == Some(true);
+    if !(no_sun && rested && above_reserve && !kept_on && reading.grid_on() != Some(false) && load_a >= config.oven_boost_amps) {
         return None;
     }
 
     if !engine.write_mode(SBG_MODE).await {
+        night.boosts += 1;
         return None;
     }
     let smart_load_was_on = reading.smart_load == Some(true);
@@ -3351,6 +3763,11 @@ async fn night_deciding(
         return normal_interval(config);
     }
 
+    if engine.state.mode_waits(SBG_MODE) {
+        engine.set_reason("Solar mode — the inverter hasn't taken SBG yet; the app looks again later.").await;
+        return normal_interval(config);
+    }
+
     let discharge = estimate_discharge_a(reading.load_w, reading.pv_w, reading.batt_v).unwrap_or(reading.discharge_a);
     let input = build_night_input(ctx, reading, memory, config, soc, discharge, false);
     let plan = match ask_night(engine, ctx, reading, input, soc).await {
@@ -3403,20 +3820,23 @@ async fn night_deciding(
         memory.night.next_check_at = Some(now + chrono::Duration::minutes(AI_RETRY_MINUTES));
         return until(now, memory.night.next_check_at, normal_interval(config));
     }
-    if !engine.write_mode(SBG_MODE).await {
+    let sent = engine.write_mode(SBG_MODE).await;
+    if !sent && engine.state.pending_mode().is_none_or(|pending| pending.mode != SBG_MODE) {
         return normal_interval(config);
     }
 
-    engine.record_by(plan.model.as_deref(), now, Window::Night, "sbg", Some(plan.reserve_soc), Some(plan.recheck_minutes), Some(plan.confidence), true, &plan.reason);
+    engine.record_by(plan.model.as_deref(), now, Window::Night, "sbg", Some(plan.reserve_soc), Some(plan.recheck_minutes), Some(plan.confidence), sent, &plan.reason);
     let night = &mut memory.night;
     if !config.dry_run {
         night.last_write_at = Some(Instant::now());
-        night.last_written_mode = Some(SBG_MODE);
+        if sent {
+            night.last_written_mode = Some(SBG_MODE);
+        }
     } else {
         night.sim_soc = Some(soc);
         night.sim_updated_at = Some(now);
     }
-    night.effective_mode = Some(SBG_MODE);
+    night.effective_mode = Some(if sent { SBG_MODE } else { SOLAR_MODE });
     night.engagements += 1;
     night.on_battery_since = Some(now);
     night.plan = Some(ActivePlan {
@@ -3425,9 +3845,11 @@ async fn night_deciding(
     });
     night.next_check_at = None;
     enter_verifying(night, now);
-    engine
-        .notify_action(&format!("switch to battery (SBG) until {} — {}", fmt_pct(plan.reserve_soc), plan.reason))
-        .await;
+    if sent {
+        engine
+            .notify_action(&format!("switch to battery (SBG) until {} — {}", fmt_pct(plan.reserve_soc), plan.reason))
+            .await;
+    }
     engine.set_phase(Phase::NightVerifying).await;
     FAST_TICK
 }
@@ -3507,7 +3929,7 @@ async fn night_on_battery(
         return normal_interval(config);
     }
 
-    if memory.night.next_check_at.is_none_or(|next| now >= next) {
+    if !engine.state.mode_given_up(SOLAR_MODE) && memory.night.next_check_at.is_none_or(|next| now >= next) {
         let discharge = night_discharge_a(reading, config.dry_run);
         let input = build_night_input(ctx, reading, memory, config, soc, discharge, !config.dry_run);
         return match ask_night(engine, ctx, reading, input, soc).await {
@@ -3545,6 +3967,8 @@ async fn apply_on_battery_plan(
 
     if !plan.on_battery || soc <= plan.reserve_soc {
         if !revert_to_solar(engine, &mut memory.night, &format!("switch to Solar — {}", plan.reason)).await {
+            memory.night.phase = NightPhase::OnBattery;
+            memory.night.next_check_at = Some(recheck_at);
             return normal_interval(config);
         }
         engine.record_by(plan.model.as_deref(), now, Window::Night, "solar", Some(plan.reserve_soc), Some(plan.recheck_minutes), Some(plan.confidence), true, &plan.reason);
@@ -3582,6 +4006,8 @@ async fn on_battery_ai_failure(engine: &Engine<'_>, memory: &mut EngineMemory, e
             memory.night.ai_failures = 0;
             memory.night.next_check_at = Some(now + chrono::Duration::minutes(AI_RETRY_MINUTES));
             engine.set_phase(Phase::NightDeciding).await;
+        } else {
+            memory.night.next_check_at = Some(now + chrono::Duration::minutes(AI_RETRY_MINUTES));
         }
         return normal_interval(config);
     }
@@ -3650,7 +4076,13 @@ fn sbg_not_draining(reading: &EngineReading) -> bool {
 /// battery; switching to Solar and back to SBG makes it re-apply the setting.
 async fn recover_stuck_sbg(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &EngineReading) -> Option<Duration> {
     let probing = memory.mode_probe_at.is_some_and(|at| at.elapsed() < MODE_PROBE_QUIET);
-    if engine.config.dry_run || probing || !sbg_not_draining(reading) {
+    let unsettled = engine.state.pending_mode().is_some() || memory.probe_restore.is_some();
+    let spent = match memory.window {
+        Some(Window::Day) => reading.soc.is_some_and(|soc| soc <= day_floor(engine.config)),
+        _ => guardrails::below_floor(reading.soc, engine.config.min_soc_percent),
+    };
+    let blocked = engine.state.mode_waits(SOLAR_MODE) || engine.state.mode_waits(SBG_MODE);
+    if engine.config.dry_run || probing || unsettled || blocked || spent || !sbg_not_draining(reading) {
         memory.stuck_sbg_since = None;
         return None;
     }
@@ -3664,20 +4096,22 @@ async fn recover_stuck_sbg(engine: &Engine<'_>, memory: &mut EngineMemory, readi
     memory.stuck_sbg_since = None;
     memory.last_sbg_kick_at = Some(Instant::now());
     if !engine.write_mode(SOLAR_MODE).await {
+        engine.state.set_pending_mode(None);
         return None;
     }
     tokio::time::sleep(STUCK_SBG_SETTLE).await;
-    for _ in 0..STUCK_SBG_WRITE_TRIES {
-        if engine.write_mode(SBG_MODE).await {
-            engine
-                .notify_info("The battery wasn't covering the house on SBG — switched to Solar and back to SBG to reset the inverter")
-                .await;
-            return Some(FAST_TICK);
+    if engine.write_mode(SBG_MODE).await {
+        engine
+            .notify_info("The battery wasn't covering the house on SBG — switched to Solar and back to SBG to reset the inverter")
+            .await;
+    } else {
+        let solar = Some(SOLAR_MODE);
+        match memory.window {
+            Some(Window::Day) => (memory.day.effective_mode, memory.day.last_written_mode) = (solar, solar),
+            _ => (memory.night.effective_mode, memory.night.last_written_mode) = (solar, solar),
         }
-        tokio::time::sleep(STUCK_SBG_SETTLE).await;
     }
-    engine.notify_alert("Could not switch the inverter back to SBG after resetting it — set SBG by hand").await;
-    None
+    Some(FAST_TICK)
 }
 
 fn sun_is_done(ctx: &Context, reading: &EngineReading) -> bool {
@@ -3726,6 +4160,10 @@ async fn day_tick(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &Engi
     watch_low_pv(engine, &mut memory.day, reading, ctx).await;
     let sleep_for = day_decide(engine, memory, reading, ctx).await;
     let day = &memory.day;
+    let on_sbg = day.user_hold_until.is_none() && day.effective_mode == Some(SBG_MODE);
+    let nearly_spent = reading.soc.is_some_and(|soc| soc <= day_floor(engine.config) + LEND_BACK_PTS)
+        || lend_budget(ctx, reading, engine.config).is_some_and(|lend| lend < LEND_BACK_PTS);
+    let sleep_for = if on_sbg && nearly_spent { sleep_for.min(FAST_TICK) } else { sleep_for };
     let dim_on_sbg = day.user_hold_until.is_none()
         && day.effective_mode == Some(SBG_MODE)
         && day.sky.is_some_and(|(sky, _)| sky != Sky::Sun);
@@ -3780,6 +4218,7 @@ async fn day_decide(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
     let sun_load = memory.loads.sun_only_load();
     let probe_quiet = memory.mode_probe_at.is_none_or(|at| at.elapsed() >= MODE_PROBE_QUIET);
     adopt_late_write(engine, &mut memory.day.last_written_mode, &mut memory.day.effective_mode, reading);
+    let unsettled = engine.state.pending_mode().is_some() || memory.probe_restore.is_some();
     let day = &mut memory.day;
     if let Some(hold) = day.user_hold_until {
         if now < hold {
@@ -3790,7 +4229,7 @@ async fn day_decide(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
         day.user_hold_until = None;
         day.next_check_at = None;
     }
-    if probe_quiet && guardrails::user_took_over(reading.mode, day.last_written_mode, config.dry_run) {
+    if probe_quiet && !unsettled && guardrails::user_took_over(reading.mode, day.last_written_mode, config.dry_run) {
         let hold = (now + chrono::Duration::minutes(USER_HOLD_MINUTES)).min(ctx.clock.evening_start_on(now.date()));
         day.user_hold_until = Some(hold);
         day.last_written_mode = reading.mode;
@@ -3807,10 +4246,21 @@ async fn day_decide(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
         engine.set_phase(Phase::UserHold).await;
         return until(now, Some(hold), normal_interval(config));
     }
-    if day.effective_mode.is_none() || !config.dry_run {
+    if day.effective_mode.is_none() || (!config.dry_run && !unsettled) {
         day.effective_mode = reading.mode.or(day.effective_mode);
     }
     engine.set_phase(Phase::Day).await;
+
+    let floor = day_floor(config);
+    let at_floor = reading.soc.is_some_and(|soc| soc <= floor);
+    let lend = lend_budget(ctx, reading, config);
+    let spent = day.effective_mode == Some(SBG_MODE)
+        && reading.grid_on() != Some(false)
+        && draining_on_sbg(reading)
+        && (at_floor || lend.is_some_and(|lend| lend <= 0.0));
+    if spent {
+        day.last_write_at = None;
+    }
 
     if sun_is_done(ctx, reading) {
         let evening = clock_time(ctx.clock.evening_start_on(now.date()));
@@ -3825,14 +4275,19 @@ async fn day_decide(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
         return normal_interval(config);
     }
 
-    let refills = lend_budget(ctx, reading, config).is_none_or(|lend| lend > 0.0);
+    if spent {
+        return leave_spent_sbg(engine, day, reading, now, at_floor).await;
+    }
+
+    let refills = lend.is_none_or(|lend| lend > 0.0) && !day.budget_spent && !at_floor;
     let sun_up = reading.pv_w.is_some_and(|pv| pv >= SUN_LOAD_MIN_PV_W);
     if let Some(load) = sun_load.filter(|_| refills && sun_up) {
+        let verb = if load == "the geyser" { "heats" } else { "charges" };
         let reason = format!(
-            "SBG — {load} charges on the panels, not the grid; the battery charges less meanwhile and the sun refills it later."
+            "SBG — {load} {verb} on the panels, not the grid; the battery charges less meanwhile and the sun refills it later."
         );
         if day.effective_mode != Some(SBG_MODE) {
-            let notice = format!("switch to SBG — {load} charges on the panels, not the grid; the battery charges less meanwhile");
+            let notice = format!("switch to SBG — {load} {verb} on the panels, not the grid; the battery charges less meanwhile");
             if switch_day_mode(engine, day, reading, now, SBG_MODE, &notice).await {
                 engine.record(now, Window::Day, "sbg", None, None, None, true, &reason);
             }
@@ -3867,8 +4322,19 @@ async fn day_decide(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
         _ => now,
     };
     day.sky = Some((seen, since));
-    if let Some(lend) = lend_budget(ctx, reading, config) {
+    if let Some(lend) = lend {
         return day_by_budget(engine, day, reading, now, seen, lend).await;
+    }
+    if day.effective_mode == Some(SOLAR_MODE) && (at_floor || (day.budget_spent && reading.soc.is_some_and(|soc| soc < floor + LEND_BACK_PTS))) {
+        day.next_check_at = None;
+        engine
+            .set_reason(&format!(
+                "Solar mode — the battery was down to {}, so it lends again once it is back to {}.",
+                fmt_pct(floor),
+                fmt_pct(floor + LEND_BACK_PTS)
+            ))
+            .await;
+        return normal_interval(config);
     }
     let outlook = sun_outlook(ctx);
     let (target, wait) = match seen {
@@ -3891,7 +4357,7 @@ async fn day_decide(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
         return normal_interval(config);
     }
 
-    if day.effective_mode == Some(SBG_MODE) && needs_judgement(seen, outlook) {
+    if day.effective_mode == Some(SBG_MODE) && !engine.state.mode_waits(SOLAR_MODE) && needs_judgement(seen, outlook) {
         if let Some(sleep_for) = ask_day_agent(engine, day, reading, ctx, seen, since).await {
             return sleep_for;
         }
@@ -3928,6 +4394,9 @@ async fn day_decide(engine: &Engine<'_>, memory: &mut EngineMemory, reading: &En
     if switch_day_mode(engine, day, reading, now, target, &notice).await {
         engine.record(now, Window::Day, if target == SBG_MODE { "sbg" } else { "solar" }, None, None, None, true, &reason);
         day.next_check_at = None;
+        if target == SBG_MODE {
+            day.budget_spent = false;
+        }
     }
     engine.set_reason(&reason).await;
     normal_interval(config)
@@ -3958,12 +4427,16 @@ fn sun_refill(ctx: &Context, reading: &EngineReading, config: &AutomationConfig)
     }
     let sunset = ctx.clock.sunset_today;
     let mut steps = Vec::new();
+    let usual = recent_load_w(ctx, reading);
+    let sustained = sustained_load_w(ctx, reading).filter(|_| reading.mode != Some(SBG_MODE));
+    let sustained_until = ctx.clock.now + chrono::Duration::minutes(SUSTAINED_HOLD_MINUTES);
     let mut at = ctx.clock.now;
     while at < sunset {
         let end = (at + chrono::Duration::minutes(LEND_STEP_MINUTES)).min(sunset);
         let middle = at + (end - at) / 2;
         let pv = solar::curve_at(&ctx.today_pv, middle).unwrap_or(0.0);
-        let house = typical_day_load(ctx, middle.hour()).or(reading.load_w).unwrap_or(0.0);
+        let typical = typical_day_load(ctx, middle.hour()).or(usual).unwrap_or(0.0);
+        let house = sustained.filter(|load| middle < sustained_until && *load > typical + SUSTAINED_ABOVE_W).unwrap_or(typical);
         steps.push((pv - house, (end - at).num_seconds() as f64 / 3600.0));
         at = end;
     }
@@ -3973,6 +4446,34 @@ fn sun_refill(ctx: &Context, reading: &EngineReading, config: &AutomationConfig)
         per_ah: soc_per_ah(reading.rated_capacity_ah),
         max_charge_a: reading.max_charge_a,
     })
+}
+
+fn recent_load_w(ctx: &Context, reading: &EngineReading) -> Option<f64> {
+    let since = ctx.clock.now - chrono::Duration::minutes(SKY_WINDOW_MINUTES);
+    let loads: Vec<f64> = ctx
+        .samples
+        .iter()
+        .filter(|sample| sample.at > since && sample.at < ctx.clock.now)
+        .filter_map(|sample| sample.load_w)
+        .chain(reading.load_w)
+        .collect();
+    (!loads.is_empty()).then(|| loads.iter().sum::<f64>() / loads.len() as f64)
+}
+
+fn sustained_load_w(ctx: &Context, reading: &EngineReading) -> Option<f64> {
+    let since = ctx.clock.now - chrono::Duration::minutes(SUSTAINED_WINDOW_MINUTES);
+    let loads: Vec<f64> = ctx
+        .samples
+        .iter()
+        .filter(|sample| sample.at > since && sample.at < ctx.clock.now)
+        .filter_map(|sample| sample.load_w)
+        .chain(reading.load_w)
+        .collect();
+    (loads.len() >= SUSTAINED_MIN_READINGS).then(|| loads.into_iter().fold(f64::INFINITY, f64::min))
+}
+
+fn day_floor(config: &AutomationConfig) -> f64 {
+    config.min_soc_percent + LEND_FLOOR_MARGIN_PTS
 }
 
 fn projected_sunset_soc(ctx: &Context, reading: &EngineReading, config: &AutomationConfig) -> Option<f64> {
@@ -3992,7 +4493,7 @@ fn lend_budget(ctx: &Context, reading: &EngineReading, config: &AutomationConfig
     if refilled < FULL_SOC {
         return Some(refilled - FULL_SOC);
     }
-    let most = (soc - (config.min_soc_percent + LEND_FLOOR_MARGIN_PTS)).max(0.0);
+    let most = (soc - day_floor(config)).max(0.0);
     if refill(soc - most) >= FULL_SOC {
         return Some(most);
     }
@@ -4057,6 +4558,7 @@ async fn day_by_budget(
             engine.record(now, Window::Day, "sbg", None, None, None, true, &reason);
             day.lend_since = None;
             day.next_check_at = None;
+            day.budget_spent = false;
         }
         engine.set_reason(&reason).await;
         return normal_interval(config);
@@ -4082,11 +4584,40 @@ async fn day_by_budget(
         "Solar mode — at {pv} W the battery is draining and the sun left today can't refill any more, so the grid carries the house and the battery is kept for tonight."
     );
     let notice = "switch to Solar — the sun left today can't refill what the battery gives, so the grid carries the house";
+    day.budget_spent = true;
     if switch_day_mode(engine, day, reading, now, SOLAR_MODE, notice).await {
         engine.record(now, Window::Day, "solar", None, None, None, true, &reason);
     }
     engine.set_reason(&reason).await;
     normal_interval(config)
+}
+
+async fn leave_spent_sbg(engine: &Engine<'_>, day: &mut DayMemory, reading: &EngineReading, now: NaiveDateTime, at_floor: bool) -> Duration {
+    let (reason, notice) = if at_floor {
+        let level = fmt_pct(reading.soc.unwrap_or_default().round());
+        (
+            format!("Solar mode — the battery is down to {level} and still draining, so the grid carries the house."),
+            format!("switch to Solar — the battery is down to {level}, so the grid carries the house"),
+        )
+    } else {
+        (
+            format!(
+                "Solar mode — at {} W the battery is draining and the sun left today can't refill any more, so the grid carries the house and the battery is kept for tonight.",
+                reading.pv_w.unwrap_or_default().round()
+            ),
+            "switch to Solar — the sun left today can't refill what the battery gives, so the grid carries the house".to_string(),
+        )
+    };
+    day.lend_since = None;
+    day.next_check_at = None;
+    day.budget_spent = true;
+    if !switch_day_mode(engine, day, reading, now, SOLAR_MODE, &notice).await {
+        engine.set_reason("Switching to Solar, waiting for the inverter to take it — the battery has nothing left to lend.").await;
+        return FAST_TICK;
+    }
+    engine.record(now, Window::Day, "solar", None, None, None, true, &reason);
+    engine.set_reason(&reason).await;
+    normal_interval(engine.config)
 }
 
 /// The unclear middle the rules can't settle: a grey or dark sky where the
@@ -4250,7 +4781,12 @@ fn build_day_input(
         .collect();
 
     DayInput {
-        now: now.format("%a %d %b %Y, %H:%M").to_string(),
+        now: with_part_of_day(
+            now.format("%a %d %b %Y, %H:%M").to_string(),
+            now.time(),
+            ctx.clock.sunrise_today.time(),
+            ctx.clock.sunset_today.time(),
+        ),
         sunset: hhmm(ctx.clock.sunset_today),
         hours_of_sun_left: (((ctx.clock.sunset_today - now).num_minutes().max(0) as f64) / 60.0 * 10.0).round() / 10.0,
         current_mode: output_mode_name(day.effective_mode.unwrap_or(SBG_MODE)),
@@ -4467,6 +5003,9 @@ fn build_insights(
 mod tests {
     use super::*;
     use crate::automation::history::HistoryStore;
+
+    mod safety_tests;
+    mod timed_tests;
     use crate::inverter::client::SolarCredentials;
     use crate::inverter::types::{GridBasis, GridStatus};
     use futures_util::future::BoxFuture;
@@ -4613,6 +5152,7 @@ mod tests {
             Engine {
                 state: &self.state,
                 client: &self.client,
+                modes: &self.client,
                 notifier: &self.notifier,
                 agent,
                 config: &self.config,
@@ -5694,6 +6234,24 @@ mod tests {
         assert!(cap.is_none());
         assert_eq!(memory.night.smart_load_applied, Some(true), "the lower drain with heavy loads cut doesn't turn it off");
         assert_eq!(h.notifier.sent.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn smart_load_waits_out_a_hand_started_geyser_run_and_times_the_drain_afresh() {
+        let h = Harness::new(true);
+        let agent = FakeAgent::new(vec![]);
+        let engine = h.engine(&agent);
+        let mut memory = on_battery();
+        memory.loads.set_hand_run_for_test(at(26, 21, 0), true);
+        drain_minutes(&engine, &mut memory, at(26, 21, 0), &[30.0; 15], sbg_drain).await;
+        assert_eq!(memory.night.smart_load_applied, None, "not during the run");
+
+        memory.loads.set_hand_run_for_test(at(26, 21, 15), false);
+        drain_minutes(&engine, &mut memory, at(26, 21, 16), &[30.0; 14], sbg_drain).await;
+        assert_eq!(memory.night.smart_load_applied, None, "the run's own drain doesn't count");
+
+        drain_minutes(&engine, &mut memory, at(26, 21, 30), &[30.0; 3], sbg_drain).await;
+        assert_eq!(memory.night.smart_load_applied, Some(true), "a drain that goes on still turns it on");
     }
 
     #[tokio::test]
@@ -7816,7 +8374,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_manual_night_press_goes_through_the_remote_and_the_app_switches_it_off_after_30_minutes() {
+    async fn a_manual_night_press_goes_through_the_remote_and_the_app_switches_it_off_after_15_minutes() {
         let esp = FakeEsp32::start().await;
         let harness = Harness::new(false);
         let config = AutomationConfig {
@@ -7830,7 +8388,7 @@ mod tests {
         let mut memory = EngineMemory::default();
         let typical = |_: u32| Some(300.0);
         let started = at(10, 22, 50);
-        let (request_at, deadline) = (at(10, 23, 0), at(10, 23, 30));
+        let (request_at, deadline) = (at(10, 23, 0), at(10, 23, 15));
         let mut press_times = Vec::new();
         let mut arm_times = Vec::new();
         let mut now = started;
@@ -7871,6 +8429,7 @@ mod tests {
                 ev_reading: None,
                 ev_reader_busy: false,
                 remote_ready: true,
+                end_ready: false,
                 geyser_request: request,
                 geyser_heard_at: None,
                 geyser_heard_button: None,
@@ -7883,6 +8442,10 @@ mod tests {
                 automatic: true,
                 topups: loads::TopUpInput::default(),
                 auto_off: None,
+                smart_load_on: false,
+                resume: false,
+                boost: loads::GeyserBoost::default(),
+                history: &[],
             };
             let step = loads::step(&mut memory.loads, &input);
             if let Some(command) = &step.geyser_command {
@@ -7891,7 +8454,7 @@ mod tests {
                 assert_eq!(sent, loads::Sent::Pressed);
                 memory.loads.geyser_sent(command, now, sent);
                 let check = loads::BatteryCheck { before_w, after_w: esp.house_w(now) };
-                memory.loads.geyser_battery_checked(command, check, false, now, &config);
+                memory.loads.geyser_battery_checked(command, check, now, &config);
                 press_times.push(now);
             }
             let armed_before = esp.arms.lock().unwrap().len();

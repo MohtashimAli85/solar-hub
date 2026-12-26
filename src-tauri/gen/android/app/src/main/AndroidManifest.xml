@@ -63,6 +63,14 @@
         </receiver>
 
         <receiver
+            android:name=".WakeReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".AnswerReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".SolarWidget"
             android:exported="false"
             android:label="@string/widget_title">

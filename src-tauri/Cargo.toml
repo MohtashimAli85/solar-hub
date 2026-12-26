@@ -9,6 +9,13 @@ edition = "2021"
 name = "solar_hub_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+e2e = []
+
+[[example]]
+name = "e2e"
+required-features = ["e2e"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -44,6 +51,9 @@ tracing-appender = "0.2"
 axum = "0.8"
 local-ip-address = "0.6"
 
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
 [target.'cfg(not(target_os = "android"))'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["default-tls", "macos-system-configuration"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
@@ -61,6 +71,7 @@ strip = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-notification-sys = "0.6.15"
+objc2 = "0.6"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-window-state = "=2.4.1"

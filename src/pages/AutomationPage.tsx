@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { MacSide } from "@/components/remote/MacSide";
 import { AutomationHero } from "@/components/automation/AutomationHero";
 import { AutomationSettingsForm } from "@/components/automation/AutomationSettingsForm";
 import { DecisionTimeline } from "@/components/automation/DecisionTimeline";
@@ -20,7 +21,7 @@ export function AutomationPage({ onOpenSettings }: { onOpenSettings: () => void 
   const { status, config, insights } = automation;
 
   return (
-    <div className="space-y-5">
+    <MacSide className="space-y-5">
       <div>
         <h1 className="text-xl font-bold tracking-tight sm:text-2xl">Automation</h1>
         <p className="text-sm text-muted-foreground">
@@ -101,6 +102,6 @@ export function AutomationPage({ onOpenSettings }: { onOpenSettings: () => void 
           </p>
         </>
       )}
-    </div>
+    </MacSide>
   );
 }

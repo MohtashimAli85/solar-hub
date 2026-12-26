@@ -4,6 +4,7 @@ import { PairScreen } from "@/components/remote/PairScreen";
 import { PhoneAccessCard } from "@/components/settings/PhoneAccessCard";
 import { PhoneAlertsCard, phoneAlertsAvailable } from "@/components/settings/PhoneAlertsCard";
 import { PhoneLinkCard } from "@/components/settings/PhoneLinkCard";
+import { PhonePermissionsCard } from "@/components/settings/PhonePermissionsCard";
 import { SetupChecklist } from "@/components/settings/SetupChecklist";
 import { TourCard } from "@/components/settings/TourCard";
 import { RemindersCard } from "@/components/settings/RemindersCard";
@@ -201,7 +202,12 @@ export function SettingsPage() {
         </section>
         {phoneAlertsAvailable ? (
           <section className="space-y-4">
-            <SectionTitle eyebrow="Phone" title="Alerts on this phone" />
+            <SectionTitle eyebrow="Phone" title="This phone" />
+            {onItsOwn ? (
+              <GoToAnchor id="settings.phone-permissions">
+                <PhonePermissionsCard />
+              </GoToAnchor>
+            ) : null}
             <GoToAnchor id="settings.phone-alerts">
               <PhoneAlertsCard />
             </GoToAnchor>

@@ -213,6 +213,24 @@ export interface GeyserStatus extends LoadRow {
   elements: GeyserElements | null;
   asking_since: LocalDateTime | null;
   rainy_plan: boolean;
+  now?: GeyserNow;
+  held_off_until?: LocalDateTime | null;
+  needs_answer?: boolean;
+  run_until?: LocalDateTime | null;
+  last_refusal?: { text: string; at: LocalDateTime } | null;
+}
+
+export interface GeyserNow {
+  kind: "on" | "off" | "unsure";
+  watts: number | null;
+  hot: boolean;
+  by: "app" | "family" | "remote" | "timer" | null;
+  since: LocalDateTime | null;
+}
+
+export interface GeyserBoost {
+  enabled: boolean;
+  below_c: number;
 }
 
 export type ElementState = "heating" | "keep_warm" | "off";
@@ -235,7 +253,7 @@ export interface GeyserCheck {
 
 export type SocBasis = "read" | "live" | "estimated" | "full" | "set";
 
-export type EditState = "on" | "off" | "done";
+export type EditState = "on" | "off" | "done" | "hot";
 
 export interface LoadEdit {
   load: LoadKind;
@@ -399,6 +417,48 @@ export interface GridChargeStatus {
   simulated: boolean;
 }
 
+export type TimedKind = "grid_charge" | "output_mode" | "smart_load";
+
+export interface TimedControl {
+  control: TimedKind;
+  value: string;
+  started_at: LocalDateTime;
+  minutes: number | null;
+  minutes_left: number | null;
+  ends_at: LocalDateTime | null;
+  soc: number | null;
+  estimate_at: LocalDateTime | null;
+  paused: "grid_off" | null;
+  restartable: boolean;
+  state: "starting" | "running" | "ending" | "failed";
+  message: string | null;
+}
+
+export interface QuitStep {
+  label: string;
+  state: "waiting" | "working" | "done" | "failed";
+  note: string | null;
+}
+
+export interface QuitPrompt {
+  id: number;
+  items: string[];
+  steps: QuitStep[];
+  working: boolean;
+}
+
+export interface TimedRequest {
+  control: TimedKind;
+  value: string;
+  minutes: number | null;
+  soc: number | null;
+}
+
+export interface TimedDefaults {
+  grid_soc: number;
+  grid_minutes: number;
+}
+
 export interface AutomationStatus {
   ready?: boolean;
   enabled: boolean;
@@ -411,6 +471,7 @@ export interface AutomationStatus {
   sunrise: string | null;
   sunset: string | null;
   blocked_reason: string | null;
+  other_controller?: string | null;
   ai_reason: string | null;
   ai_model: string | null;
   reserve_soc: number | null;
@@ -422,6 +483,8 @@ export interface AutomationStatus {
   water: WaterStatus;
   loads: LoadsStatus;
   grid_charge: GridChargeStatus;
+  timed?: TimedControl[];
+  timed_defaults?: TimedDefaults;
 }
 
 /** Local wall-clock time without a zone, e.g. "2026-09-26T21:05:00". */

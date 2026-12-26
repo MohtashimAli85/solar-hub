@@ -1,5 +1,6 @@
 package com.mohtashimali.solarhub
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,15 +8,20 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.net.wifi.WifiManager
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.webkit.JavascriptInterface
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -29,6 +35,8 @@ class SolarWatchService : Service() {
   private var worker: Thread? = null
   private var wakeLock: PowerManager.WakeLock? = null
   private var multicastLock: WifiManager.MulticastLock? = null
+  private var wifiLock: WifiManager.WifiLock? = null
+  private val shownQuestions = HashMap<String, Long>()
   private var lastBringUp = 0L
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -52,7 +60,9 @@ class SolarWatchService : Service() {
       stopSelf()
       return START_NOT_STICKY
     }
+    holdWifi()
     startWorker()
+    if (intent?.action == ACTION_TICK) tickNow()
     return START_STICKY
   }
 
@@ -64,6 +74,8 @@ class SolarWatchService : Service() {
     wakeLock = null
     multicastLock?.let { if (it.isHeld) it.release() }
     multicastLock = null
+    wifiLock?.let { if (it.isHeld) it.release() }
+    wifiLock = null
     super.onDestroy()
   }
 
@@ -88,6 +100,28 @@ class SolarWatchService : Service() {
     worker = Thread({ loop() }, "solar-watch").apply { start() }
   }
 
+  /** Keeps the Wi-Fi up with the screen off, only while this phone runs the automation. */
+  @Suppress("DEPRECATION")
+  private fun holdWifi() {
+    val needed = needsTicks(this)
+    val lock = wifiLock ?: (applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)
+      ?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "SolarHub:automation")
+      ?.apply { setReferenceCounted(false) }
+      ?.also { wifiLock = it }
+      ?: return
+    if (needed && !lock.isHeld) lock.acquire()
+    if (!needed && lock.isHeld) lock.release()
+  }
+
+  private fun tickNow() {
+    try {
+      wakeAutomation()
+    } catch (_: UnsatisfiedLinkError) {
+      // the app isn't loaded yet; the check brings it up
+    }
+    worker?.interrupt()
+  }
+
   private fun loop() {
     while (running) {
       val json = try {
@@ -101,12 +135,72 @@ class SolarWatchService : Service() {
       if (json.isEmpty()) bringUpIfDue()
       val ready = json.isNotEmpty() && handle(json)
       val live = ready && JSONObject(json).optBoolean("live", false)
-      try {
-        Thread.sleep(if (!ready) RETRY_MS else if (live) LIVE_EVERY_MS else CHECK_EVERY_MS)
-      } catch (_: InterruptedException) {
-        return
-      }
+      waitShowingQuestions(if (!ready) RETRY_MS else if (live) LIVE_EVERY_MS else CHECK_EVERY_MS)
     }
+  }
+
+  private fun waitShowingQuestions(forMs: Long) {
+    val until = SystemClock.elapsedRealtime() + forMs
+    try {
+      while (running) {
+        holdWifi()
+        showQuestions()
+        val left = until - SystemClock.elapsedRealtime()
+        if (left <= 0) return
+        Thread.sleep(minOf(left, QUESTIONS_EVERY_MS))
+      }
+    } catch (_: InterruptedException) {
+      // a tick: check again now
+    }
+  }
+
+  private fun showQuestions() {
+    if (!ownControl(this) || !notificationsOn(this)) return
+    val questions = try {
+      JSONArray(openQuestions())
+    } catch (_: UnsatisfiedLinkError) {
+      return
+    } catch (_: Exception) {
+      return
+    }
+    val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    val open = HashSet<String>()
+    for (index in 0 until questions.length()) {
+      val question = questions.optJSONObject(index) ?: continue
+      val tag = "question:" + question.optString("topic")
+      val id = question.optLong("id")
+      open.add(tag)
+      if (shownQuestions[tag] == id) continue
+      shownQuestions[tag] = id
+      manager.notify(tag, QUESTION_ID, questionNotification(tag, id, question))
+    }
+    shownQuestions.keys.filter { it !in open }.forEach {
+      manager.cancel(it, QUESTION_ID)
+      shownQuestions.remove(it)
+    }
+  }
+
+  private fun questionNotification(tag: String, id: Long, question: JSONObject): Notification {
+    val builder = NotificationCompat.Builder(this, QUESTIONS_CHANNEL)
+      .setSmallIcon(R.drawable.ic_stat_solar)
+      .setContentTitle(question.optString("title"))
+      .setContentText(question.optString("body"))
+      .setStyle(NotificationCompat.BigTextStyle().bigText(question.optString("body")))
+      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setContentIntent(openApp(this))
+      .setAutoCancel(true)
+    val buttons = question.optJSONArray("buttons") ?: JSONArray()
+    for (choice in 0 until buttons.length()) {
+      val intent = Intent(this, AnswerReceiver::class.java)
+        .setData(Uri.parse("solarhub://answer/$id/$choice"))
+        .putExtra(AnswerReceiver.EXTRA_TAG, tag)
+        .putExtra(AnswerReceiver.EXTRA_ID, id)
+        .putExtra(AnswerReceiver.EXTRA_CHOICE, choice)
+      val pending = PendingIntent.getBroadcast(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+      builder.addAction(0, buttons.optString(choice), pending)
+    }
+    if (question.optBoolean("open_app")) builder.addAction(0, "Open app", openApp(this))
+    return builder.build()
   }
 
   private fun bringUpIfDue() {
@@ -125,6 +219,8 @@ class SolarWatchService : Service() {
     }
     val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     manager.cancel(TAP_ID)
+    val timer = check.optBoolean("timer_live", false)
+    if (timer != timerLive(this)) setTimerLive(this, timer)
     SolarWidget.save(this, check.optJSONObject("widget"))
     val alerts = check.optJSONArray("alerts") ?: return true
     if (!alertsEnabled(this)) return true
@@ -160,11 +256,19 @@ class SolarWatchService : Service() {
 
   private external fun checkAlerts(): String
 
+  private external fun openQuestions(): String
+
+  private external fun wakeAutomation()
+
   companion object {
     private const val TAG = "SolarWatch"
     private const val WATCHING_CHANNEL = "watching_quiet"
     private const val OLD_WATCHING_CHANNEL = "watching"
     private const val ALERTS_CHANNEL = "alerts"
+    private const val QUESTIONS_CHANNEL = "questions"
+    const val QUESTION_ID = 4
+    private const val QUESTIONS_EVERY_MS = 10 * 1000L
+    private const val ACTION_TICK = "com.mohtashimali.solarhub.TICK"
     private const val WATCHING_ID = 1
     private const val ALERT_ID = 2
     private const val TAP_ID = 3
@@ -176,8 +280,12 @@ class SolarWatchService : Service() {
     private const val PREFS = "solar_watch"
     private const val ENABLED = "enabled"
     private const val STANDALONE = "standalone"
+    private const val ON_ITS_OWN = "on_its_own"
     private const val AUTOMATION = "automation"
     private const val NOTIFICATIONS = "notifications"
+    private const val TIMER = "timer_live"
+    private const val TIMER_SET_AT = "timer_set_at"
+    private const val TIMER_SETTLE_MS = 60 * 1000L
     private const val BOOT_GUARD_MS = 60 * 1000L
 
     @Volatile var activityAlive = false
@@ -195,7 +303,7 @@ class SolarWatchService : Service() {
     fun alertsEnabled(context: Context): Boolean = isEnabled(context) && notificationsOn(context)
 
     fun shouldRun(context: Context): Boolean =
-      (isStandalone(context) && automationOn(context)) || alertsEnabled(context)
+      (isStandalone(context) && automationOn(context)) || alertsEnabled(context) || timerLive(context)
 
     fun isStandalone(context: Context): Boolean =
       context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(STANDALONE, false)
@@ -220,16 +328,44 @@ class SolarWatchService : Service() {
       startIfNeeded(context)
     }
 
+    /** This phone, not a computer, is the one switching things. */
+    fun ownControl(context: Context): Boolean =
+      context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(ON_ITS_OWN, false) && automationOn(context)
+
+    fun setOnItsOwn(context: Context, on: Boolean) {
+      context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(ON_ITS_OWN, on).apply()
+      startIfNeeded(context)
+    }
+
+    fun timerLive(context: Context): Boolean =
+      isStandalone(context) && context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(TIMER, false)
+
+    fun needsTicks(context: Context): Boolean = ownControl(context) || timerLive(context)
+
+    fun setTimerLive(context: Context, on: Boolean) {
+      val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      if (!on) {
+        // a check that began before the timer was started can't know about it
+        if (!prefs.getBoolean(TIMER, false)) return
+        if (System.currentTimeMillis() - prefs.getLong(TIMER_SET_AT, 0L) < TIMER_SETTLE_MS) return
+      }
+      prefs.edit().putBoolean(TIMER, on).putLong(TIMER_SET_AT, System.currentTimeMillis()).apply()
+      startIfNeeded(context)
+    }
+
     fun startIfNeeded(context: Context) {
+      if (needsTicks(context)) WakeReceiver.schedule(context) else WakeReceiver.cancel(context)
       if (shouldRun(context)) start(context) else stop(context)
     }
+
+    fun tick(context: Context) = start(context, ACTION_TICK)
 
     fun stop(context: Context) {
       context.stopService(Intent(context, SolarWatchService::class.java))
     }
 
-    fun start(context: Context) {
-      val intent = Intent(context, SolarWatchService::class.java)
+    fun start(context: Context, action: String? = null) {
+      val intent = Intent(context, SolarWatchService::class.java).setAction(action)
       try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
           context.startForegroundService(intent)
@@ -270,6 +406,11 @@ class SolarWatchService : Service() {
         },
       )
       manager.createNotificationChannel(
+        NotificationChannel(QUESTIONS_CHANNEL, "Questions", NotificationManager.IMPORTANCE_HIGH).apply {
+          description = "Questions about your loads, with buttons to answer"
+        },
+      )
+      manager.createNotificationChannel(
         NotificationChannel(ALERTS_CHANNEL, "Solar alerts", NotificationManager.IMPORTANCE_HIGH).apply {
           description = "Solar starting or stopping, grid changes, battery and inverter problems"
         },
@@ -304,13 +445,55 @@ class PhoneAlertsBridge(private val context: Context) {
   fun setStandalone(on: Boolean) = SolarWatchService.setStandalone(context, on)
 
   @JavascriptInterface
+  fun setOnItsOwn(on: Boolean) = SolarWatchService.setOnItsOwn(context, on)
+
+  @JavascriptInterface
   fun setAutomationOn(on: Boolean) = SolarWatchService.setAutomationOn(context, on)
 
   @JavascriptInterface
   fun setNotificationsOn(on: Boolean) = SolarWatchService.setNotificationsOn(context, on)
 
   @JavascriptInterface
+  fun setTimerLive(on: Boolean) = SolarWatchService.setTimerLive(context, on)
+
+  @JavascriptInterface
   fun canDrawOverlays(): Boolean = android.provider.Settings.canDrawOverlays(context)
+
+  /** What this phone needs granted to keep running on its own. */
+  @JavascriptInterface
+  fun permissions(): String {
+    val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+    val bluetooth = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+      context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+    return JSONObject()
+      .put("battery", power.isIgnoringBatteryOptimizations(context.packageName))
+      .put("notifications", NotificationManagerCompat.from(context).areNotificationsEnabled())
+      .put("overlay", Settings.canDrawOverlays(context))
+      .put("bluetooth", bluetooth)
+      .toString()
+  }
+
+  @JavascriptInterface
+  fun grant(permission: String) {
+    val app = Uri.parse("package:" + context.packageName)
+    val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app)
+    val intent = when (permission) {
+      "battery" -> Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, app)
+      "overlay" -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, app)
+      "notifications" ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        } else {
+          details
+        }
+      else -> details
+    }
+    try {
+      context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (error: Exception) {
+      Log.w("SolarWatch", "couldn't open the $permission screen", error)
+    }
+  }
 
   @JavascriptInterface
   fun requestBatteryOptOut() {

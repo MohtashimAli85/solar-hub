@@ -187,7 +187,7 @@ export function BottomNav({ tab, onSelect, tabs = TABS }: NavProps) {
             onClick={() => onSelect(id)}
             aria-current={tab === id ? "page" : undefined}
             className={cn(
-              "flex h-16 flex-col items-center justify-center gap-1 text-micro font-medium transition-colors",
+              "flex h-16 flex-col items-center justify-center gap-1 text-[length:min(var(--text-micro),2.8vw)] font-medium transition-colors",
               tab === id ? "text-foreground" : "text-muted-foreground",
             )}
           >

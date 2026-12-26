@@ -137,7 +137,24 @@ async fn read_once(name: &str, mac: Option<&str>, power_cycle: bool) -> Result<S
     result
 }
 
+/// Kept for the life of the app on macOS, where btleplug never frees an adapter.
+#[cfg(target_os = "macos")]
 async fn adapter() -> Result<Adapter, String> {
+    static ADAPTER: tokio::sync::OnceCell<Adapter> = tokio::sync::OnceCell::const_new();
+    let adapter = ADAPTER.get_or_try_init(new_adapter).await?.clone();
+    let _ = with_timeout(STEP_TIMEOUT, "clear Bluetooth peripherals", adapter.clear_peripherals().map_err(|error| error.to_string())).await;
+    Ok(adapter)
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn adapter() -> Result<Adapter, String> {
+    new_adapter().await
+}
+
+async fn new_adapter() -> Result<Adapter, String> {
+    if cfg!(feature = "e2e") {
+        return Err("Bluetooth is off in the test harness".into());
+    }
     let manager = with_timeout(
         Duration::from_secs(8),
         "create Bluetooth manager",

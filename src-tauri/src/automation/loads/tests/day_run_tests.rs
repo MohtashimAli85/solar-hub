@@ -35,7 +35,7 @@ fn a_sunny_day_manual_on_runs_past_30_minutes_and_ends_at_sunset() {
 }
 
 #[test]
-fn a_manual_on_by_night_still_stops_after_its_30_minutes() {
+fn a_manual_on_by_night_still_stops_after_its_15_minutes() {
     let mut home = sunny_home();
     home.sunset = Some(at(17, 1));
     home.skip = true;
@@ -44,7 +44,7 @@ fn a_manual_on_by_night_still_stops_after_its_30_minutes() {
     assert!(result.geyser_command.is_some(), "{:?}", result.notify);
     home.run((18, 2), (18, 40));
     assert_eq!(home.off_presses().len(), 1, "{:?}", home.presses);
-    assert!(minutes_between(at(18, 0), home.off_presses()[0]) >= 28 && minutes_between(at(18, 0), home.off_presses()[0]) <= 36);
+    assert!(minutes_between(at(18, 0), home.off_presses()[0]) >= 14 && minutes_between(at(18, 0), home.off_presses()[0]) <= 21);
 }
 
 #[test]
@@ -138,4 +138,41 @@ fn a_rainy_day_run_keeps_the_grid_carrying_it_by_day() {
     home.run((9, 0), (12, 20));
     assert!(home.on.0);
     assert!(home.memory.grid_now().is_some(), "Solar mode, so the grid and not the battery carries the run");
+}
+
+#[test]
+fn until_hot_takes_the_time_limit_off_by_day_and_presses_nothing() {
+    let mut home = sunny_home();
+    home.skip = true;
+    home.run((9, 0), (10, 58));
+    let timed = home.tick(at(11, 0), Some(GeyserRequest::For { watts: 800.0, minutes: 20 }));
+    assert!(timed.accepted && timed.geyser_command.is_some(), "{:?}", timed.notify);
+    home.run((11, 2), (11, 8));
+    assert_eq!(home.memory.geyser.run_end, Some(at(11, 20)));
+    let presses = home.presses.len();
+    let kept = home.tick(at(11, 10), Some(GeyserRequest::Switch(GeyserIntent::On(800.0))));
+    assert!(kept.accepted && kept.refused.is_none() && kept.geyser_command.is_none(), "{:?}", kept.notify);
+    assert!(kept.notify.iter().any(|notice| notice.body.starts_with("No time limit now")), "{:?}", kept.notify);
+    assert_eq!(home.memory.geyser.run_end, None);
+    assert_eq!(home.memory.lease_belief(at(11, 10), home.config).run_until, None);
+    home.run((11, 12), (12, 30));
+    assert!(home.on.0, "{:?}", home.presses);
+    assert_eq!(home.presses.len(), presses, "{:?}", home.presses);
+}
+
+#[test]
+fn until_hot_leaves_the_time_limit_in_place_at_night() {
+    let mut home = sunny_home();
+    home.sunset = Some(at(17, 1));
+    home.skip = true;
+    home.run((9, 0), (17, 58));
+    let timed = home.tick(at(18, 0), Some(GeyserRequest::For { watts: 800.0, minutes: 10 }));
+    assert!(timed.accepted, "{:?}", timed.notify);
+    home.run((18, 2), (18, 4));
+    let presses = home.presses.len();
+    let kept = home.tick(at(18, 6), Some(GeyserRequest::Switch(GeyserIntent::On(800.0))));
+    assert!(kept.geyser_command.is_none() && !kept.accepted);
+    assert!(kept.notify.iter().any(|notice| notice.body == "The geyser is already on at 800 W until 6:10 PM."), "{:?}", kept.notify);
+    assert_eq!(home.memory.geyser.run_end, Some(at(18, 10)));
+    assert_eq!(home.presses.len(), presses);
 }

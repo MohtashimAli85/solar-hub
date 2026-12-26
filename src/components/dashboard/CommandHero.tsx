@@ -17,6 +17,7 @@ interface CommandHeroProps {
   outlook: SunOutlook | null;
   gridCharger?: boolean;
   gridChargeLimit?: number | null;
+  gridChargeTimed?: boolean;
   batteryLoading: boolean;
   inverterLoading: boolean;
 }
@@ -36,7 +37,7 @@ function ageText(updatedAt: number | null, now: number): string | null {
   return `updated ${fmtDuration(seconds / 60)} ago`;
 }
 
-export function CommandHero({ feed, inverter, inverterUpdatedAt, sunset, outlook, gridCharger = false, gridChargeLimit = null, batteryLoading, inverterLoading }: CommandHeroProps) {
+export function CommandHero({ feed, inverter, inverterUpdatedAt, sunset, outlook, gridCharger = false, gridChargeLimit = null, gridChargeTimed = false, batteryLoading, inverterLoading }: CommandHeroProps) {
   const now = useNow(10_000);
   const fields = inverter?.fields ?? {};
   const source = feed.source;
@@ -49,7 +50,7 @@ export function CommandHero({ feed, inverter, inverterUpdatedAt, sunset, outlook
   const pvWatts = inverter ? flowPowerWatts(inverter.pv_panel_flow) ?? fieldPowerWatts(fields, ["pvInputPower", "generationPower", "pvPower"]) : null;
 
   return (
-    <section className="overflow-hidden rounded-xl border border-border bg-card">
+    <section className="@container overflow-hidden rounded-xl border border-border bg-card">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 sm:px-5 py-3 text-xs">
         <span className="font-semibold uppercase tracking-wide text-muted-foreground">Live plant</span>
         <span className="ml-auto flex flex-wrap items-center gap-3 text-muted-foreground">
@@ -58,9 +59,9 @@ export function CommandHero({ feed, inverter, inverterUpdatedAt, sunset, outlook
         </span>
       </div>
 
-      <div className={cn("grid grid-cols-1 sm:grid-cols-2 sm:divide-x", COLUMN_CLASS[columns])}>
+      <div className={cn("grid grid-cols-2", COLUMN_CLASS[columns])}>
         {hasBattery ? <BatteryColumn feed={feed} loading={batteryLoading} now={now} /> : null}
-        {showRate ? <RateColumn reading={feed.reading} loading={batteryLoading} now={now} sunset={sunset} outlook={outlook} gridCharger={gridCharger} gridChargeLimit={gridChargeLimit} pvWatts={pvWatts} /> : null}
+        {showRate ? <RateColumn reading={feed.reading} loading={batteryLoading} now={now} sunset={sunset} outlook={outlook} gridCharger={gridCharger} gridChargeLimit={gridChargeLimit} gridChargeTimed={gridChargeTimed} pvWatts={pvWatts} /> : null}
         <SolarColumn inverter={inverter} loading={inverterLoading} fields={fields} />
         <HouseColumn inverter={inverter} loading={inverterLoading} fields={fields} />
       </div>
@@ -68,7 +69,11 @@ export function CommandHero({ feed, inverter, inverterUpdatedAt, sunset, outlook
   );
 }
 
-const COLUMN_CLASS: Record<number, string> = { 2: "lg:grid-cols-2", 3: "lg:grid-cols-3", 4: "lg:grid-cols-4" };
+const COLUMN_CLASS: Record<number, string> = {
+  2: "",
+  3: "[&>*:last-child]:col-span-2 @2xl:grid-cols-3 @2xl:[&>*]:border-t-0 @2xl:[&>*+*]:border-l @2xl:[&>*:last-child]:col-span-1",
+  4: "@4xl:grid-cols-4 @4xl:[&>*]:border-t-0 @4xl:[&>*+*]:border-l",
+};
 
 function BmsStatus({ reading, deviceName }: { reading: BatteryReading | null; deviceName: string | null }) {
   const freshness = reading?.freshness ?? "unavailable";
@@ -79,7 +84,7 @@ function BmsStatus({ reading, deviceName }: { reading: BatteryReading | null; de
 
 function Column({ label, children, className }: { label: string; children: React.ReactNode; className?: string }) {
   return (
-    <div className={cn("border-t px-4 sm:px-5 py-4 first:border-t-0 sm:[&:nth-child(2)]:border-t-0 lg:border-t-0", className)}>
+    <div className={cn("min-w-0 border-t px-3 py-4 even:border-l [&:nth-child(-n+2)]:border-t-0 @lg:px-5", className)}>
       <p className="text-micro font-medium uppercase tracking-wide text-muted-foreground">
         {label}
       </p>
@@ -167,6 +172,7 @@ function RateColumn({
   outlook,
   gridCharger,
   gridChargeLimit,
+  gridChargeTimed,
   pvWatts,
 }: {
   reading: BatteryReading | null;
@@ -176,6 +182,7 @@ function RateColumn({
   outlook: SunOutlook | null;
   gridCharger: boolean;
   gridChargeLimit: number | null;
+  gridChargeTimed: boolean;
   pvWatts: number | null;
 }) {
   if (loading) {
@@ -208,7 +215,7 @@ function RateColumn({
       eta = { headline: `${gridChargeLimit}% in ~${fmtDuration((missing / input.current) * 60)}`, detail: "grid charging stops there" };
     }
   } else if (eta && gridCharger && state === "charging" && (pvWatts ?? 0) < GRID_ONLY_PV_WATTS) {
-    eta = { headline: eta.headline, detail: "grid charging won't stop by itself" };
+    eta = { headline: eta.headline, detail: gridChargeTimed ? "grid charging stops on your timer" : "grid charging won't stop by itself" };
   }
   const moving = state === "charging" || state === "discharging";
   const power = wattsParts(watts);

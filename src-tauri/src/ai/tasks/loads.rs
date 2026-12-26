@@ -202,7 +202,7 @@ pub fn build_prompt(input: &LoadsAiInput) -> String {
     };
 
     format!(
-        r#"Solar loads decision. It is {now}, {time}; sunset {sunset}. Times are 24-hour HH:MM.
+        r#"Solar loads decision. It is {now}. Times are 24-hour HH:MM.
 
 House battery: {soc} of {battery_kwh}{battery_in}. With no flexible loads the sun would fill it {full_by} and leave it at {sunset_soc} at sunset. The family's rules: the battery is back to 100% before the sun fades (your plan may not end the day lower than the sun alone would), and in the day it never goes below {floor}. The loads only get sun beyond that. So in the day the battery can lend at most about {lend} to the loads, and only if spare sun later puts it back: keep each hour's runs within that hour's spare sun, borrowing little.
 
@@ -237,7 +237,6 @@ Answer:
 - reason: one or two sentences on what decided the plan."#,
         now = input.now,
         time = input.time,
-        sunset = input.sunset,
         soc = n(Some(input.soc), "%", 0),
         battery_kwh = n(Some(input.battery_kwh), " kWh", 1),
         battery_in = input.battery_w.map(|w| format!(", {} going in", n(Some(w), " W", 0))).unwrap_or_default(),

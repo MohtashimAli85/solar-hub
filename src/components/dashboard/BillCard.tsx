@@ -6,6 +6,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useEnergyUnits } from "@/hooks/useEnergyUnits";
+import { useGoTo } from "@/hooks/useGoTo";
 import { fmtNumber } from "@/lib/format";
 import { meterLabel } from "@/lib/meters";
 import type { BillEstimate, BillRates, MeterBill, MeterInfo, PeriodSavings } from "@/lib/types";
@@ -30,7 +31,8 @@ function monthOf(at: string): string {
   return new Date(year, month - 1, 1).toLocaleDateString("en-GB", { month: "short", year: "numeric" });
 }
 
-export function BillCard({ sn }: { sn?: string }) {
+export function BillCard({ sn, readOnly = false }: { sn?: string; readOnly?: boolean }) {
+  const goTo = useGoTo();
   const { summary, saveBillUnits, saveRates } = useEnergyUnits(sn);
   if (!summary || (summary.configured && summary.updated_at == null && !summary.error)) {
     return (
@@ -46,16 +48,23 @@ export function BillCard({ sn }: { sn?: string }) {
 
   return (
     <section className="overflow-hidden rounded-xl border border-border bg-card" aria-labelledby="bill-title">
-      <div className="border-b px-4 sm:px-5 py-3">
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 border-b px-4 sm:px-5 py-3">
+        <div>
         <h2 id="bill-title" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           Bill &amp; savings
         </h2>
         <p className="text-micro text-muted-foreground">IESCO A-1 protected residential{meters.length === 2 ? " · both connections, 2 kW each" : ""}</p>
+        </div>
+        {readOnly ? (
+          <Button type="button" variant="link" size="sm" className="h-auto p-0 text-micro" onClick={() => void goTo({ tab: "settings", section: "settings.meters" })}>
+            Rates and bill units
+          </Button>
+        ) : null}
       </div>
       <div className="grid grid-cols-1 lg:grid-cols-5 lg:divide-x">
         <div className="px-4 sm:px-5 py-4 lg:col-span-2">
           {estimate ? (
-            <ExpectedBill estimate={estimate} configured={meters} />
+            <ExpectedBill estimate={estimate} configured={meters} readOnly={readOnly} />
           ) : (
             <p className="text-sm text-muted-foreground">The expected bill shows up once this bill has a few hours of data.</p>
           )}
@@ -63,6 +72,7 @@ export function BillCard({ sn }: { sn?: string }) {
         <div className="border-t px-4 sm:px-5 py-4 lg:col-span-3 lg:border-t-0">
           <SavingsTable
             solarOnly={sn !== undefined}
+            readOnly={readOnly}
             meters={meters}
             rows={summary.savings}
             pending={saveBillUnits.isPending}
@@ -71,17 +81,19 @@ export function BillCard({ sn }: { sn?: string }) {
           />
         </div>
       </div>
-      <RatesRow
-        rates={summary.bill_rates}
-        pending={saveRates.isPending}
-        error={saveRates.error ? String(saveRates.error) : null}
-        onSave={(fpa, qtr, adjustment) => saveRates.mutate({ fpa, qtr, adjustment })}
-      />
+      {readOnly ? null : (
+        <RatesRow
+          rates={summary.bill_rates}
+          pending={saveRates.isPending}
+          error={saveRates.error ? String(saveRates.error) : null}
+          onSave={(fpa, qtr, adjustment) => saveRates.mutate({ fpa, qtr, adjustment })}
+        />
+      )}
     </section>
   );
 }
 
-function ExpectedBill({ estimate, configured }: { estimate: BillEstimate; configured: MeterInfo[] }) {
+function ExpectedBill({ estimate, configured, readOnly }: { estimate: BillEstimate; configured: MeterInfo[]; readOnly: boolean }) {
   const meters = estimate.meters
     .filter((entry) => configured.some((meter) => meter.id === entry.id))
     .map((entry) => ({ meter: entry.id, bill: entry.bill }));
@@ -139,7 +151,7 @@ function ExpectedBill({ estimate, configured }: { estimate: BillEstimate; config
         ))}
       </ul>
       <p className="mt-2 text-micro leading-snug text-muted-foreground">
-        The fuel adjustment is charged on the units of the bill two months back, at the rate below.
+        The fuel adjustment is charged on the units of the bill two months back, at the rate {readOnly ? "set in Settings" : "below"}.
       </p>
     </div>
   );
@@ -182,6 +194,7 @@ function SlabWarning({ label, bill }: { label: string; bill: MeterBill }) {
 
 function SavingsTable({
   solarOnly,
+  readOnly,
   meters,
   rows,
   pending,
@@ -189,6 +202,7 @@ function SavingsTable({
   onSave,
 }: {
   solarOnly: boolean;
+  readOnly: boolean;
   meters: MeterInfo[];
   rows: PeriodSavings[];
   pending: boolean;
@@ -199,6 +213,9 @@ function SavingsTable({
   const finished = rows.filter((row) => !row.partial);
   const total = finished.reduce((sum, row) => sum + row.saved, 0);
   const newestFirst = [...rows].reverse();
+  const stacks = !solarOnly;
+  const gap = stacks ? "pl-2" : undefined;
+  const wide = stacks ? "hidden @md:table-cell" : undefined;
 
   return (
     <div>
@@ -215,26 +232,27 @@ function SavingsTable({
       ) : (
         <>
           <SavingsBars rows={rows} />
-          <div className="overflow-x-auto">
-            <table className="mt-2 w-full min-w-[30rem] text-xs tabular-nums">
+          <div className={cn(stacks && "@container", "overflow-x-auto")}>
+            <table className={cn("mt-2 w-full text-xs tabular-nums", !stacks && "min-w-[30rem]")}>
               <thead className="text-muted-foreground">
-                <tr>
+                <tr className={stacks ? "align-bottom" : undefined}>
                   <th scope="col" className="pb-1 text-left font-normal">
                     Bill
                   </th>
-                  <th scope="col" className="pb-1 text-right font-normal">
+                  <th scope="col" className={cn("pb-1 text-right font-normal", gap)}>
                     Units
                   </th>
-                  <th scope="col" className="pb-1 text-right font-normal">
+                  <th scope="col" className={cn("pb-1 text-right font-normal", gap, wide)}>
                     Without solar
                   </th>
-                  <th scope="col" className="pb-1 text-right font-normal">
+                  <th scope="col" className={cn("pb-1 text-right font-normal", gap)}>
                     Bill
+                    {stacks ? <span className="block @md:hidden">without solar</span> : null}
                   </th>
-                  <th scope="col" className="pb-1 text-right font-normal">
+                  <th scope="col" className={cn("pb-1 text-right font-normal", gap, wide)}>
                     Without solar
                   </th>
-                  <th scope="col" className="pb-1 text-right font-normal">
+                  <th scope="col" className={cn("pb-1 text-right font-normal", gap)}>
                     Saved
                   </th>
                 </tr>
@@ -263,7 +281,7 @@ function SavingsTable({
                         <span className="ml-1.5 inline-flex items-center gap-1">
                           {row.partial ? (
                             <Badge variant="secondary">so far</Badge>
-                          ) : row.billed ? null : (
+                          ) : row.billed || readOnly ? null : (
                             <button type="button" onClick={() => setEditing(row.start)} className={cn(TEXT_BUTTON, "text-micro")}>
                               enter bill
                             </button>
@@ -275,11 +293,17 @@ function SavingsTable({
                           ) : null}
                         </span>
                       </th>
-                      <td className="py-1 text-right">{fmtNumber(row.units, 0)}</td>
-                      <td className="py-1 text-right text-muted-foreground">{fmtNumber(row.units_without, 0)}</td>
-                      <td className="py-1 text-right">{rupees(row.bill)}</td>
-                      <td className="py-1 text-right text-muted-foreground">{rupees(row.bill_without)}</td>
-                      <td className="py-1 text-right font-semibold">{rupees(row.saved)}</td>
+                      <td className={cn("py-1 text-right", gap)}>
+                        {fmtNumber(row.units, 0)}
+                        {stacks ? <span className="block text-muted-foreground @md:hidden">{fmtNumber(row.units_without, 0)}</span> : null}
+                      </td>
+                      <td className={cn("py-1 text-right text-muted-foreground", gap, wide)}>{fmtNumber(row.units_without, 0)}</td>
+                      <td className={cn("py-1 text-right", gap)}>
+                        {rupees(row.bill)}
+                        {stacks ? <span className="block text-muted-foreground @md:hidden">{rupees(row.bill_without)}</span> : null}
+                      </td>
+                      <td className={cn("py-1 text-right text-muted-foreground", gap, wide)}>{rupees(row.bill_without)}</td>
+                      <td className={cn("py-1 text-right font-semibold", gap)}>{rupees(row.saved)}</td>
                     </tr>
                   ),
                 )}
@@ -401,7 +425,7 @@ function SavingsBars({ rows }: { rows: PeriodSavings[] }) {
   );
 }
 
-function BilledUnitsForm({
+export function BilledUnitsForm({
   label,
   meters,
   pending,
@@ -453,12 +477,16 @@ function BilledUnitsForm({
   );
 }
 
-function RatesRow({
+export function RatesRow({
   rates,
   pending,
   error,
   onSave,
+  className = "flex flex-wrap items-center gap-x-4 gap-y-2 border-t px-4 sm:px-5 py-3 text-xs text-muted-foreground",
+  title = "Rates from your latest bill",
 }: {
+  className?: string;
+  title?: string | null;
   rates: BillRates;
   pending: boolean;
   error: string | null;
@@ -488,11 +516,8 @@ function RatesRow({
     { key: "adjustment", label: "Tariff adjustment", hint: "per unit, negative is a discount" },
   ] as const;
   return (
-    <form
-      onSubmit={submit}
-      className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t px-4 sm:px-5 py-3 text-xs text-muted-foreground"
-    >
-      <span className="font-semibold text-foreground">Rates from your latest bill</span>
+    <form onSubmit={submit} className={className}>
+      {title ? <span className="font-semibold text-foreground">{title}</span> : null}
       {fields.map((field) => (
         <label key={field.key} className="inline-flex items-center gap-1.5" title={field.hint}>
           {field.label}

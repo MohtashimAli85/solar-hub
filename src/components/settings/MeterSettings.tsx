@@ -373,7 +373,7 @@ function CalibrationHint({
   );
 }
 
-function MeterSettings({ sn }: { sn?: string }) {
+function MeterSettings({ sn, entries }: { sn?: string; entries?: ReactNode }) {
   const canEdit = useCanEdit();
   const goTo = useGoTo();
   const { summary, saveReading, saveStandby, saveMeterAlert, saveMeters } = useEnergyUnits(sn);
@@ -393,6 +393,7 @@ function MeterSettings({ sn }: { sn?: string }) {
 
   return (
     <FieldGroup className="gap-6">
+      {entries}
       <SettingsSection title="Reading day" hint="When the meters are read each month.">
         <ReadingPicker
           day={summary.bill_reading_day}
@@ -440,7 +441,7 @@ function MeterSettings({ sn }: { sn?: string }) {
             gapHours={summary.bill ? summary.bill.elapsed_hours - summary.bill.log_hours : 0}
             pending={saveStandby.isPending}
             onUse={(watts) => saveStandby.mutate(watts)}
-            onFixReadings={() => void goTo({ tab: "dashboard", section: "dashboard.units.readings" })}
+            onFixReadings={() => void goTo(sn ? { tab: "dashboard", section: "dashboard.units.readings" } : { tab: "settings", section: "settings.meters.readings" })}
           />
         </div>
       </SettingsSection>
@@ -454,7 +455,7 @@ function MeterSettings({ sn }: { sn?: string }) {
   );
 }
 
-export function MeterSettingsCard() {
+export function MeterSettingsCard({ entries }: { entries?: ReactNode }) {
   const active = useActiveDevice();
   const canEdit = useCanEdit();
   const focusCount = () => {
@@ -465,9 +466,9 @@ export function MeterSettingsCard() {
       anchor="settings.meters"
       onReveal={focusCount}
       title="Electricity meters"
-      description="How many meters you have, the day they are read, and when to be warned."
+      description={entries ? "Meter readings and bill entries, how many meters you have, the day they are read, and when to be warned." : "How many meters you have, the day they are read, and when to be warned."}
     >
-      <MeterSettings sn={active.source === "watchpower" ? active.id : undefined} />
+      <MeterSettings sn={active.source === "watchpower" ? active.id : undefined} entries={entries} />
     </SettingsCard>
   );
 }

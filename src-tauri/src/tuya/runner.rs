@@ -9,6 +9,7 @@ use super::schedule::{decide, Action, Decision, SolarContext};
 use super::TuyaState;
 use crate::automation::AutomationState;
 use crate::notifications::{Importance, Notifier};
+use crate::one_controller::Hold;
 use crate::storage::load_app_settings;
 
 const TICK: Duration = Duration::from_secs(30);
@@ -47,6 +48,12 @@ async fn solar_context(automation: &AutomationState, now: NaiveDateTime) -> Sola
         fills_today: insights.day.as_ref().is_some_and(|day| day.fills()),
         grid_on: insights.grid.as_ref().and_then(|grid| grid.on),
     }
+}
+
+/// While another Solar Hub runs the automation it runs the schedules too.
+/// Switching off (a run's end, a protection) is safe to repeat, so it stays.
+fn runs_schedules(hold: &Hold) -> bool {
+    matches!(hold, Hold::Clear)
 }
 
 struct Memory {
@@ -124,6 +131,9 @@ async fn tick(state: &TuyaState, automation: &AutomationState, notifier: &Option
         .await;
     }
 
+    if !runs_schedules(&automation.controller.borrow()) {
+        return;
+    }
     let mut notes = state.notes.lock().await;
     for schedule in &config.schedules {
         let Some(device) = config.devices.iter().find(|device| device.id == schedule.device_id) else { continue };
@@ -172,5 +182,17 @@ async fn tick(state: &TuyaState, automation: &AutomationState, notifier: &Option
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schedules_wait_while_another_solar_hub_is_in_charge_or_that_is_not_known_yet() {
+        assert!(runs_schedules(&Hold::Clear));
+        assert!(!runs_schedules(&Hold::Checking));
+        assert!(!runs_schedules(&Hold::Held(crate::one_controller::MAIN_APP_RUNNING)));
     }
 }

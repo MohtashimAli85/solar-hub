@@ -3,6 +3,7 @@ pub mod jbd_protocol;
 pub mod manager;
 pub mod power;
 pub mod reading;
+pub mod retry;
 pub mod types;
 
 use std::sync::atomic::AtomicBool;
@@ -61,6 +62,7 @@ pub struct BatteryInner {
     pub session_tasks: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
     pub reconnect_kick: Notify,
     pub bluetooth_off_handled: AtomicBool,
+    pub turn_on_budget: Mutex<retry::TurnOnBudget>,
     pub inverter_feed: Mutex<Option<InverterFeed>>,
     pub last_emitted: Mutex<Option<(BatteryReading, Instant)>>,
 }
@@ -84,6 +86,7 @@ impl BatteryInner {
             session_tasks: Mutex::new(Vec::new()),
             reconnect_kick: Notify::new(),
             bluetooth_off_handled: AtomicBool::new(false),
+            turn_on_budget: Mutex::new(Default::default()),
             inverter_feed: Mutex::new(None),
             last_emitted: Mutex::new(None),
         }
@@ -112,6 +115,8 @@ impl BatteryState {
             Some(peripheral) => manager::is_connected(peripheral).await,
             None => false,
         };
+        #[cfg(feature = "e2e")]
+        let connected = connected || crate::e2e::battery_connected();
         let meta = self.inner.meta.lock().await;
         types::ConnectionStatus {
             connected,

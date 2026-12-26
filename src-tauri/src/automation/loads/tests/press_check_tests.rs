@@ -176,18 +176,21 @@ fn after_the_ten_minute_deadline_the_unknown_level_rule_lets_the_tap_through() {
     assert_eq!(replay.check(), Some(CheckState::NotConfirmed));
     assert!(replay.memory.geyser.pending.is_none());
     let tap = calm(&mut replay, clock(15, 18, 50), 1400.0, off("x"));
-    assert!(tap.geyser_command.is_some(), "{:?}", tap.notify);
+    assert!(tap.geyser_command.is_none(), "on or off can't be promised while the level is unknown");
+    assert!(tap.notify.iter().any(|notice| notice.body.contains("say what the geyser is doing")), "{:?}", tap.notify);
     let element = calm(&mut replay, clock(15, 19, 10), 1400.0, Some(GeyserRequest::Toggle(Button::W800)));
-    assert!(element.geyser_command.is_some() || element.notify.iter().any(|notice| !notice.body.starts_with("Already switching")), "{:?}", element.notify);
+    assert!(element.geyser_command.is_some(), "one element's button still goes through: {:?}", element.notify);
 }
 
 #[test]
-fn a_manual_press_still_goes_through_when_the_level_is_unknown_even_after_an_unsettled_one() {
+fn only_an_element_button_goes_through_when_the_level_is_unknown_even_after_an_unsettled_press() {
     let mut replay = cooking_replay(1709.0);
     calm(&mut replay, clock(15, 7, 57), 1711.0, off("x"));
     replay.memory.geyser.unknown = true;
     let tap = calm(&mut replay, clock(15, 8, 30), 1711.0, off("x"));
-    assert!(tap.geyser_command.is_some());
+    assert!(tap.geyser_command.is_none(), "{:?}", tap.notify);
+    let element = calm(&mut replay, clock(15, 8, 50), 1711.0, Some(GeyserRequest::Toggle(Button::W800)));
+    assert!(element.geyser_command.is_some(), "{:?}", element.notify);
 }
 
 #[test]

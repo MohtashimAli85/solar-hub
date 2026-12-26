@@ -134,19 +134,31 @@ fn a_battery_seen_carrying_the_geyser_presses_it_off_at_once() {
 }
 
 #[test]
-fn a_thermostat_cut_ends_the_run_and_switches_the_elements_off_quietly() {
+fn a_thermostat_cut_ends_the_run_with_no_tidy_up_press_and_switches_off_later_quietly() {
     let config = night_config();
     let mut memory = started(&config);
+    step(&mut memory, &evening(at(21, 50), 1100.0, &config));
     let cut = step(&mut memory, &evening(at(22, 10), 300.0, &config));
     assert!(cut.notify.iter().any(|notice| notice.body.starts_with("Evening top-up done")));
     assert_eq!(alerts(&cut.notify), 0);
-    let off = cut.geyser_command.expect("the idle element is switched off");
+    assert!(cut.geyser_command.is_none(), "{:?}", cut.geyser_command);
+    assert!(memory.elements.hot && memory.elements.selected == Some((true, false)));
+    assert_eq!(memory.geyser.night_done, Some(at(0, 0).date() + Duration::days(1)));
+    let mut off = None;
+    for minute in (15..=59).step_by(5) {
+        let now = if minute < 30 { at(22, 30 + minute) } else { at(23, minute - 30) };
+        if let Some(command) = step(&mut memory, &evening(now, 300.0, &config)).geyser_command {
+            off = Some((now, command));
+            break;
+        }
+    }
+    let (now, off) = off.expect("the element is switched off later");
+    assert!(now >= at(22, 40), "{now}");
     assert_eq!(off, GeyserCommand { intent: GeyserIntent::Off, buttons: vec![Button::W800] });
     assert!(memory.take_quiet_press(), "no battery probe for an element that isn't drawing");
-    memory.geyser_sent(&off, at(22, 10), Sent::Pressed);
-    let later = step(&mut memory, &evening(at(22, 20), 300.0, &config));
+    memory.geyser_sent(&off, now, Sent::Pressed);
+    let later = step(&mut memory, &evening(now + Duration::minutes(10), 300.0, &config));
     assert!(later.geyser_command.is_none(), "done for the night: it doesn't start again");
-    assert_eq!(memory.geyser.night_done, Some(at(0, 0).date() + Duration::days(1)));
 }
 
 #[test]
@@ -245,58 +257,26 @@ fn the_night_rule_and_the_evening_run_do_not_fight() {
     let running = step(&mut memory, &evening(at(21, 33), 1100.0, &config));
     assert_eq!(running.status.geyser.row.phase, LoadPhase::Running);
     assert!(running.geyser_command.is_none(), "the night rule's 'off until its start' does not switch the run off");
+    step(&mut memory, &evening(at(21, 45), 1100.0, &config));
     let cut = step(&mut memory, &evening(at(22, 0), 300.0, &config));
-    assert!(cut.geyser_command.is_some());
+    assert!(cut.geyser_command.is_none());
     assert_eq!(memory.geyser.night_done, Some(morning), "the heat counts for the night rule, so it doesn't heat again before morning");
 }
 
 #[test]
-fn an_unsure_level_is_resolved_with_the_night_battery_check_before_anything_else() {
-    let config = night_config();
-    let mut memory = running_app();
-    memory.elements.unsure = true;
-    memory.geyser.unknown = true;
-    let probe = TopUpInput { evening: true, night_probe: true, ..TopUpInput::default() };
-    let first = step(&mut memory, &LoadsInput { topups: probe, ..evening(at(21, 30), 300.0, &config) });
-    assert_eq!(first.geyser_command, Some(GeyserCommand { intent: GeyserIntent::Off, buttons: vec![Button::W800] }), "one element, read on the battery");
-    assert!(memory.take_resolving_press());
-    memory.geyser_sent(first.geyser_command.as_ref().unwrap(), at(21, 30), Sent::Pressed);
-    let command = first.geyser_command.unwrap();
-    let (undo, _) = memory.geyser_battery_checked(&command, BatteryCheck { before_w: 400.0, after_w: 1200.0 }, false, at(21, 31), &config);
-    let undo = undo.expect("a rise means the press switched an element on, so it is pressed again");
-    assert_eq!(undo, GeyserCommand { intent: GeyserIntent::Off, buttons: vec![Button::W800] });
-    memory.geyser_sent(&undo, at(21, 31), Sent::Pressed);
-    memory.geyser_battery_checked(&undo, BatteryCheck { before_w: 1200.0, after_w: 400.0 }, true, at(21, 32), &config);
-    assert_eq!(memory.elements.selected, Some((false, false)));
-    let wait = step(&mut memory, &LoadsInput { topups: probe, ..evening(at(21, 33), 300.0, &config) });
-    assert!(wait.geyser_command.is_none(), "5 minutes between presses");
-    let second = step(&mut memory, &LoadsInput { topups: probe, ..evening(at(21, 36), 300.0, &config) });
-    assert_eq!(second.geyser_command.as_ref().map(|command| command.buttons.clone()), Some(vec![Button::W1200]), "{:?} {:?}", second.notify.iter().map(|n| &n.body).collect::<Vec<_>>(), memory.geyser.resolve);
-    assert!(!memory.geyser.unknown || memory.geyser.resolve.is_some());
-}
-
-#[test]
-fn an_unknown_level_that_cannot_be_measured_raises_one_alert_and_never_toggles_blindly() {
+fn an_unsure_level_is_never_pressed_and_the_family_is_asked_once() {
     let config = night_config();
     let mut memory = running_app();
     memory.geyser.unknown = true;
     memory.elements.unsure = true;
-    let blind = LoadsInput { topups: TopUpInput { evening: true, night_probe: false, ..TopUpInput::default() }, ..evening(at(19, 0), 300.0, &config) };
-    let first = step(&mut memory, &blind);
-    assert!(first.geyser_command.is_none());
-    assert_eq!(alerts(&first.notify), 1);
-    assert!(first.notify.iter().any(|notice| notice.body.contains("panel")));
-    let again = step(&mut memory, &LoadsInput { now: at(19, 10), ..blind });
-    assert!(again.geyser_command.is_none());
-    assert_eq!(alerts(&again.notify), 0, "the same night is told once");
-    let unmeasurable = {
-        let mut memory = running_app();
-        memory.geyser.unknown = true;
-        memory.elements.unsure = true;
-        step(&mut memory, &evening(at(19, 0), 300.0, &config));
-        memory.resolve_unmeasurable(at(19, 0)).to_string()
-    };
-    assert!(unmeasurable.contains("tap Change"));
+    let mut asked = 0;
+    for minute in [30, 33, 36, 40, 50] {
+        let result = step(&mut memory, &evening(at(21, minute), 300.0, &config));
+        assert!(result.geyser_command.is_none(), "{minute}");
+        assert!(result.status.geyser.needs_answer);
+        asked += result.notify.iter().filter(|notice| notice.importance == Importance::Action && notice.body.contains("Devices page")).count();
+    }
+    assert_eq!(asked, 1);
 }
 
 #[test]
@@ -407,12 +387,11 @@ fn the_late_sun_top_up_ends_at_the_window_end_and_when_the_thermostat_cuts_out()
     let on = step(&mut memory, &late_sun(at(15, 20), 320.0, &sun, &config)).geyser_command.unwrap();
     memory.geyser_sent(&on, at(15, 20), Sent::Pressed);
     step(&mut memory, &late_sun(at(15, 24), 1120.0, &sun, &config));
+    step(&mut memory, &late_sun(at(15, 36), 1120.0, &sun, &config));
     let cut = step(&mut memory, &late_sun(at(15, 50), 320.0, &sun, &config));
     assert!(cut.notify.iter().any(|notice| notice.body.starts_with("Late top-up done")));
-    let off = cut.geyser_command.expect("the idle element goes off");
-    assert_eq!(off.intent, GeyserIntent::Off);
-    memory.geyser_sent(&off, at(15, 50), Sent::Pressed);
-    assert!(step(&mut memory, &late_sun(at(16, 10), 320.0, &sun, &config)).geyser_command.is_none());
+    assert!(cut.geyser_command.is_none(), "no tidy-up press after the thermostat");
+    assert!(step(&mut memory, &late_sun(at(16, 0), 320.0, &sun, &config)).geyser_command.is_none());
 
     let mut window = hot_day(&config, &sun);
     let on = step(&mut window, &late_sun(at(15, 20), 320.0, &sun, &config)).geyser_command.unwrap();

@@ -19,7 +19,7 @@ export const TOUR_STEPS: TourStep[] = [
     selector: '[data-tour="search"]',
     text: () => (narrow() ? "Find any setting here. Tap the magnifier." : `Find any setting here. Press ${SEARCH_KEYS}.`),
   },
-  { id: "loads", selector: '[data-tour="loads"]', text: () => "Switch the geyser and other loads here." },
+  { id: "loads", selector: '[data-tour="loads"]', text: () => "What each load is doing. Tap one to switch it." },
   { id: "info", selector: '[data-tour="info"]', text: () => "Tap ⓘ to see what a word means." },
   {
     id: "gestures",

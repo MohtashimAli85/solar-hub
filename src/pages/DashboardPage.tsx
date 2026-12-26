@@ -3,24 +3,16 @@ import { AutomationSummaryCard } from "@/components/dashboard/AutomationSummaryC
 import { CommandHero } from "@/components/dashboard/CommandHero";
 import { BillCard } from "@/components/dashboard/BillCard";
 import { UnitsCard } from "@/components/dashboard/UnitsCard";
-import { SolarLoadsCard } from "@/components/dashboard/SolarLoadsCard";
+import { NowCard } from "@/components/dashboard/NowCard";
 import { SunCurveCard } from "@/components/dashboard/SunCurveCard";
-import { OutputSourcePanel } from "@/components/inverter/OutputSourcePanel";
 import { useAutomation } from "@/hooks/useAutomation";
 import { useBattery } from "@/hooks/useBattery";
 import { useInverterSettings } from "@/hooks/useInverterSettings";
 import { useInverterSnapshot } from "@/hooks/useInverterSnapshot";
-import type { AutomationConfig } from "@/lib/types";
-
-function geyserLevels(config: AutomationConfig | undefined): number[] {
-  if (!config) return [800, 1200, 2000];
-  const { geyser_low_watts: low, geyser_high_watts: high } = config;
-  return [...new Set([Math.min(low, high), Math.max(low, high), low + high])];
-}
 
 const DASHBOARD_DECISIONS = 6;
 
-export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAutomation: () => void; onOpenSettings: () => void }) {
+export function DashboardPage({ onOpenAutomation }: { onOpenAutomation: () => void }) {
   const battery = useBattery();
   const inverter = useInverterSnapshot();
   const settingsHook = useInverterSettings();
@@ -31,6 +23,7 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
   const appDecides = automation.config?.grid_charge_enabled ?? false;
   const gridLimit = automation.config?.grid_charge_max_soc ?? 50;
   const batteryAmps = battery.reading?.current_a ?? null;
+  const gridRun = automation.status?.timed?.find((run) => run.control === "grid_charge");
   const chargeAmps = gridCharger && batteryAmps != null && batteryAmps > 0 ? batteryAmps : null;
   const batteryLoading =
     battery.isLoading ||
@@ -54,96 +47,51 @@ export function DashboardPage({ onOpenAutomation, onOpenSettings }: { onOpenAuto
             : null
         }
         gridCharger={gridCharger}
-        gridChargeLimit={appDecides && gridCharger ? gridLimit : null}
+        gridChargeLimit={gridCharger ? (gridRun ? gridRun.soc : appDecides ? gridLimit : null) : null}
+        gridChargeTimed={gridRun != null}
         batteryLoading={batteryLoading}
         inverterLoading={inverter.isLoading}
       />
 
-      <div className="grid gap-4 lg:grid-cols-5">
-        <div className="lg:col-span-3">
-          <OutputSourcePanel
-            className="h-full"
-            settings={settings}
-            pending={settingsHook.setPriority.isPending}
-            smartLoadPending={settingsHook.setSmartLoad.isPending}
-            onSet={(mode) => settingsHook.setPriority.mutate(mode)}
-            onSetSmartLoad={(enabled) => settingsHook.setSmartLoad.mutate(enabled)}
-            onRefresh={settingsHook.refresh}
-            refreshing={settingsHook.isFetching}
-            gridCharge={{
-              config: automation.config,
-              status: automation.status,
-              chargeAmps,
-              chargerPending: settingsHook.setCharger.isPending,
-              autoPending: automation.saveConfig.isPending,
-              onSetCharger: (value) => settingsHook.setCharger.mutate(value),
-              onSetAuto: (enabled) => {
-                if (automation.config) automation.saveConfig.mutate({ ...automation.config, grid_charge_enabled: enabled });
-              },
-              onOpenSettings,
-            }}
-          />
-        </div>
-        <div className="lg:col-span-2">
-          <AutomationSummaryCard status={automation.status} gridCharger={gridCharger ? { appDecides, limit: gridLimit } : null} failed={automation.statusFailed} onOpen={onOpenAutomation} />
-        </div>
-      </div>
-
       <div className="grid gap-4 xl:grid-cols-2">
-          <SunCurveCard
-            forecast={automation.insights?.weather?.today_pv}
-            measured={automation.insights?.weather?.today_measured}
-            check={automation.insights?.weather?.forecast_check}
-            fetchedAt={automation.insights?.weather?.fetched_at}
-            refreshing={automation.refreshingForecast}
-            loading={automation.insightsLoading}
-            failed={automation.insightsFailed}
-            onRefresh={() => automation.forecastRefresh.mutate()}
-          />
-
-          <SolarLoadsCard
-            onOpenAutomation={onOpenAutomation}
-            onOpenSettings={onOpenSettings}
+        <div className="flex min-w-0 flex-col gap-4">
+          <NowCard
+            settings={settings}
+            settingsFailed={settingsHook.error != null}
+            chargeAmps={chargeAmps}
+            config={automation.config}
             water={automation.status?.water}
             loads={automation.status?.loads}
-            waterPending={automation.waterDone.isPending}
-            geyserPending={automation.geyserDone.isPending || automation.geyserCloudy.isPending}
-            scooterPending={automation.scooterRead.isPending}
-            skipPending={automation.scooterSkip.isPending}
-            hotplatePending={automation.hotplateFinish.isPending || automation.hotplateSkip.isPending}
-            editPending={automation.loadEdit.isPending}
-            config={automation.config}
-            automation={automation.status}
-            geyserLevels={geyserLevels(automation.config)}
-            onWaterDone={() => automation.waterDone.mutate()}
-            onGeyserDone={() => automation.geyserDone.mutate()}
-            onGeyserCloudy={(onNow) => automation.geyserCloudy.mutate(onNow)}
-            onSwitchGeyser={(watts) => automation.geyserSwitch.mutate(watts)}
-            switchError={automation.geyserSwitch.error ? String(automation.geyserSwitch.error) : null}
-            onAskAi={() => automation.checkNow.mutate()}
-            askingAi={automation.checking}
-            onReadScooter={() => automation.scooterRead.mutate(true)}
-            onSkipScooter={() => automation.scooterSkip.mutate()}
-            onEdit={(edit) => automation.loadEdit.mutate(edit)}
-            onHotplateDone={() => automation.hotplateFinish.mutate()}
-            onHotplateSkip={() => automation.hotplateSkip.mutate()}
             failed={automation.statusFailed}
-            onNameLoad={(name) => automation.loadName.mutate(name)}
-            namePending={automation.loadName.isPending}
-            nameError={automation.loadName.error ? String(automation.loadName.error) : null}
+            timed={automation.status?.timed}
+            updatedAt={automation.statusUpdatedAt}
           />
+          <div className="flex-1">
+            <AutomationSummaryCard status={automation.status} failed={automation.statusFailed} onOpen={onOpenAutomation} />
+          </div>
+        </div>
+        <SunCurveCard
+          forecast={automation.insights?.weather?.today_pv}
+          measured={automation.insights?.weather?.today_measured}
+          check={automation.insights?.weather?.forecast_check}
+          fetchedAt={automation.insights?.weather?.fetched_at}
+          refreshing={automation.refreshingForecast}
+          loading={automation.insightsLoading}
+          failed={automation.insightsFailed}
+          onRefresh={() => automation.forecastRefresh.mutate()}
+        />
       </div>
 
       <DecisionTimeline
-          decisions={automation.decisions}
-          canShowMore={(automation.decisions?.length ?? 0) >= DASHBOARD_DECISIONS}
-          onShowMore={onOpenAutomation}
-          moreLabel="All decisions"
-        />
+        decisions={automation.decisions}
+        canShowMore={(automation.decisions?.length ?? 0) >= DASHBOARD_DECISIONS}
+        onShowMore={onOpenAutomation}
+        moreLabel="All decisions"
+      />
 
-      <UnitsCard />
+      <UnitsCard readOnly />
 
-      <BillCard />
+      <BillCard readOnly />
     </div>
   );
 }
