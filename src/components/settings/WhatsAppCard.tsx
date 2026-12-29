@@ -52,6 +52,9 @@ export function WhatsAppCard() {
             <Input
               id="wa-token"
               type="password"
+              autoComplete="off"
+              autoCapitalize="off"
+              spellCheck={false}
               placeholder="paste token"
               value={config.token}
               onChange={(event) => setConfig({ ...config, token: event.target.value })}

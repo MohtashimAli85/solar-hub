@@ -101,7 +101,11 @@ const reply = (response, status, body) => {
 };
 
 createServer(async (request, response) => {
-  if (!authorized(request.headers.authorization, TOKEN)) return reply(response, 401, { error: "unauthorized" });
+  if (!authorized(request.headers.authorization, TOKEN)) {
+    const sent = (request.headers.authorization ?? "").replace(/^Bearer\s+/i, "").length;
+    console.warn(`Rejected a request: its token has ${sent} characters, the expected one has ${TOKEN.length}.`);
+    return reply(response, 401, { error: "unauthorized" });
+  }
   if (request.method === "GET" && request.url === "/health") {
     return reply(response, 200, { connected, group: Boolean(groupJid) });
   }
