@@ -228,6 +228,9 @@ pub fn run() {
             mobile::import_mac_setup,
             mobile::set_direct_mode,
             mobile::start_local_services,
+            whatsapp::get_whatsapp_config,
+            whatsapp::save_whatsapp_config,
+            whatsapp::send_test_whatsapp,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
