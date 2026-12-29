@@ -888,6 +888,23 @@ export interface PvString {
   volts: number | null;
 }
 
+export interface InverterAlert {
+  kind: "fault" | "warning";
+  code: number | null;
+  title: string;
+  detail: string;
+  action: string;
+  battery_related: boolean;
+  benign: boolean;
+}
+
+export interface AlertEvent {
+  at: number;
+  last_seen: number;
+  alert: InverterAlert;
+  raw: string | null;
+}
+
 export interface WatchPowerReading {
   device: WatchPowerDevice;
   read_at: string;
@@ -897,10 +914,13 @@ export interface WatchPowerReading {
   live: boolean;
   live_age_secs: number | null;
   live_alert: string | null;
+  alerts: InverterAlert[];
+  cloud_status_note: string | null;
   working_mode: string | null;
   output_priority: string | null;
   output_mode: number | null;
   charger_priority: string | null;
+  battery_type: string | null;
   pv_w: number | null;
   pv_strings: PvString[];
   load_w: number | null;
@@ -1124,4 +1144,22 @@ export interface LivePoint {
   load_w: number;
   grid_v: number;
   grid_on: boolean;
+  soc: number;
+  battery_v: number;
+  charge_a: number;
+  discharge_a: number;
+}
+
+export type BmsVerdict = "ok" | "warn" | "unknown";
+
+export interface BmsCheckItem {
+  id: string;
+  title: string;
+  verdict: BmsVerdict;
+  detail: string;
+}
+
+export interface BmsCheck {
+  overall: BmsVerdict;
+  checks: BmsCheckItem[];
 }

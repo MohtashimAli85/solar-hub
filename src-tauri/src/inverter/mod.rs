@@ -1,3 +1,5 @@
+pub mod alerts;
+pub mod bms_check;
 pub mod client;
 pub mod commands;
 pub mod crypto;

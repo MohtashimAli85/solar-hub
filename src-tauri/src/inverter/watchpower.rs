@@ -170,11 +170,17 @@ pub struct WatchPowerReading {
     pub live_age_secs: Option<f64>,
     /// A fault or warning the inverter is reporting right now (live link only).
     pub live_alert: Option<String>,
+    /// What each active fault or warning means (live link only).
+    pub alerts: Vec<super::alerts::InverterAlert>,
+    /// Set when the cloud's fault/warning status disagrees with the live link.
+    pub cloud_status_note: Option<String>,
     pub working_mode: Option<String>,
     pub output_priority: Option<String>,
     /// The output priority in Solar Hub's terms: 0 Solar, 1 SBG, 2 Utility.
     pub output_mode: Option<u32>,
     pub charger_priority: Option<String>,
+    /// The battery type set on the inverter ("Pylontech", "User-defined", ...), when WatchPower says.
+    pub battery_type: Option<String>,
     pub pv_w: Option<f64>,
     pub pv_strings: Vec<PvString>,
     pub load_w: Option<f64>,
@@ -205,6 +211,7 @@ struct ControlField {
 struct ControlValues {
     output: Option<String>,
     charger: Option<String>,
+    battery_type: Option<String>,
 }
 
 struct Session {
@@ -487,8 +494,9 @@ impl WatchPowerClient {
         let live = ControlValues {
             output: find_label(params, &["output", "priority"]).filter(|label| classify_output(label).is_some()),
             charger: find_label(params, &["charg", "priority"]).filter(|label| classify_charger(label).is_some()),
+            battery_type: find_label(params, &["battery", "type"]),
         };
-        if live.output.is_some() && live.charger.is_some() {
+        if live.output.is_some() && live.charger.is_some() && live.battery_type.is_some() {
             return live;
         }
         if let Some((at, values)) = self.cache.lock().await.control_values.get(&device.sn) {
@@ -496,6 +504,7 @@ impl WatchPowerClient {
                 return ControlValues {
                     output: live.output.or_else(|| values.output.clone()),
                     charger: live.charger.or_else(|| values.charger.clone()),
+                    battery_type: live.battery_type.or_else(|| values.battery_type.clone()),
                 };
             }
         }
@@ -508,11 +517,18 @@ impl WatchPowerClient {
                 if let Some(field) = control_for(&fields, &["charg", "priority"]) {
                     values.charger = self.query_control(device, field).await;
                 }
+                if let Some(field) = control_for(&fields, &["battery", "type"]) {
+                    values.battery_type = self.query_control(device, field).await;
+                }
             }
             Err(error) => tracing::warn!("watchpower: setting list failed: {error}"),
         }
         self.cache.lock().await.control_values.insert(device.sn.clone(), (Instant::now(), values.clone()));
-        ControlValues { output: live.output.or(values.output), charger: live.charger.or(values.charger) }
+        ControlValues {
+            output: live.output.or(values.output),
+            charger: live.charger.or(values.charger),
+            battery_type: live.battery_type.or(values.battery_type),
+        }
     }
 
     async fn control_fields(&self, device: &WatchPowerDevice) -> Result<Vec<ControlField>, InverterError> {
@@ -564,6 +580,8 @@ fn build_reading(
         live: false,
         live_age_secs: None,
         live_alert: None,
+        alerts: Vec::new(),
+        cloud_status_note: None,
         working_mode: params
             .iter()
             .find(|param| param.id == "model" || param.name.to_lowercase().contains("working mode"))
@@ -572,6 +590,7 @@ fn build_reading(
         output_mode: controls.output.as_deref().and_then(classify_output),
         output_priority: controls.output,
         charger_priority: controls.charger,
+        battery_type: controls.battery_type,
         pv_w: value("pvInputPower"),
         pv_strings: pv_strings(params),
         load_w: value("outputActivePower"),
@@ -1259,7 +1278,7 @@ mod tests {
         assert_eq!(groups.iter().map(|group| group.title.as_str()).collect::<Vec<_>>(), ["Summary", "Live", "Ratings", "System"]);
         let params: Vec<Param> = groups.iter().flat_map(|group| group.params.iter().cloned()).collect();
         let at = data_moment(&last["gts"], &chrono::Local, &chrono::Local::now()).unwrap();
-        let controls = ControlValues { output: Some("Solar-Utility-Battery".into()), charger: Some("Solar first".into()) };
+        let controls = ControlValues { output: Some("Solar-Utility-Battery".into()), charger: Some("Solar first".into()), battery_type: None };
         let reading = build_reading(device(), groups, &params, controls, Some(at), at + chrono::Duration::minutes(180));
 
         assert_eq!(reading.pv_w, Some(190.0));

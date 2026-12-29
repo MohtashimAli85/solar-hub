@@ -19,6 +19,7 @@ use tokio::time::{sleep, timeout};
 
 mod share;
 
+use super::alerts;
 use super::types::MAINS_PRESENT_VOLTS;
 use super::watchpower::{status_name, WatchPowerReading};
 use crate::storage::{load_local_settings, save_local_settings as store_local_settings};
@@ -39,6 +40,8 @@ const RETRY_FIRST: Duration = Duration::from_secs(3);
 const RETRY_MAX: Duration = Duration::from_secs(30);
 const HISTORY_KEEP_MS: i64 = 30 * 60 * 1000;
 const SLOW_POLL_EVERY: u32 = 5;
+const ALERT_LOG_KEEP: usize = 30;
+const ALERT_GAP_MS: i64 = 5_000;
 const MIN_BATTERY_VOLTS: f64 = 5.0;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -61,6 +64,10 @@ pub struct LivePoint {
     pub load_w: f64,
     pub grid_v: f64,
     pub grid_on: bool,
+    pub soc: f64,
+    pub battery_v: f64,
+    pub charge_a: f64,
+    pub discharge_a: f64,
 }
 
 impl LivePoint {
@@ -71,6 +78,10 @@ impl LivePoint {
             load_w: values.output_w,
             grid_v: values.grid_v,
             grid_on: values.grid_v >= MAINS_PRESENT_VOLTS,
+            soc: values.battery_soc,
+            battery_v: values.battery_v,
+            charge_a: values.battery_charge_a,
+            discharge_a: values.battery_discharge_a,
         }
     }
 }
@@ -92,9 +103,12 @@ pub struct LiveValues {
     pub pv_v: [f64; 2],
     /// From `^P006MOD`, refreshed every few polls.
     pub mode: Option<String>,
-    /// Fault code and number of active warnings from `^P005FWS`.
+    /// Fault code and the positions of the raised warning flags from `^P005FWS`.
     pub fault_code: Option<u32>,
-    pub warning_count: Option<u32>,
+    pub warnings: Option<Vec<usize>>,
+    /// The `^P005FWS` reply as the inverter sent it.
+    #[serde(default)]
+    pub fws_raw: Option<String>,
 }
 
 impl LiveValues {
@@ -123,16 +137,25 @@ impl LiveValues {
         if let Some(mode) = &self.mode {
             reading.working_mode = Some(mode.clone());
         }
+        reading.alerts = match self.fault_code {
+            Some(code) => alerts::decode(code, self.warnings.as_deref().unwrap_or(&[])),
+            None => Vec::new(),
+        };
         if let Some(code) = self.fault_code {
-            let status = if code > 0 { 2 } else if self.warning_count.unwrap_or(0) > 0 { 4 } else { 0 };
+            // A notice such as "battery needs charging" isn't a warning state.
+            let real_warning = reading.alerts.iter().any(|alert| alert.kind == "warning" && !alert.benign);
+            let status = if code > 0 { 2 } else if real_warning { 4 } else { 0 };
+            if matches!(reading.device.status, 2 | 4) && reading.device.status != status {
+                let why = if reading.alerts.is_empty() { "reports no matching fault or warning" } else { "only reports a harmless notice" };
+                reading.cloud_status_note = Some(format!(
+                    "WatchPower's cloud lists this inverter as \"{}\", but the inverter itself {why} right now.",
+                    reading.device.status_name
+                ));
+            }
             reading.device.status = status;
             reading.device.status_name = status_name(status).to_string();
         }
-        reading.live_alert = match (self.fault_code, self.warning_count) {
-            (Some(code), _) if code > 0 => Some(format!("Inverter fault {code}")),
-            (_, Some(count)) if count > 0 => Some(format!("{count} inverter warning{}", if count == 1 { "" } else { "s" })),
-            _ => None,
-        };
+        reading.live_alert = alerts::summary(&reading.alerts);
         let now = chrono::Local::now();
         reading.data_time = Some(now.to_rfc3339());
         reading.data_age_minutes = Some(0);
@@ -177,11 +200,42 @@ struct Shared {
     collector_pn: Option<String>,
     live: Option<(Instant, LiveValues)>,
     history: VecDeque<LivePoint>,
+    alert_log: VecDeque<AlertEvent>,
+}
+
+/// A fault or warning the live link saw, kept after it has cleared.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AlertEvent {
+    /// Unix milliseconds when it was first seen.
+    pub at: i64,
+    /// Unix milliseconds when it was last seen.
+    pub last_seen: i64,
+    pub alert: alerts::InverterAlert,
+    /// The inverter's raw `^P005FWS` reply when it was first seen.
+    pub raw: Option<String>,
 }
 
 impl Shared {
+    fn log_alerts(&mut self, values: &LiveValues, t: i64) {
+        let Some(code) = values.fault_code else { return };
+        for alert in alerts::decode(code, values.warnings.as_deref().unwrap_or(&[])) {
+            // The same alert still showing is one event, not a new one every poll.
+            match self.alert_log.iter_mut().find(|event| event.alert == alert && t - event.last_seen <= 2 * ALERT_GAP_MS) {
+                Some(event) => event.last_seen = t,
+                None => {
+                    tracing::info!("inverter alert: {} (raw FWS {:?})", alert.title, values.fws_raw);
+                    self.alert_log.push_back(AlertEvent { at: t, last_seen: t, alert, raw: values.fws_raw.clone() })
+                }
+            }
+        }
+        while self.alert_log.len() > ALERT_LOG_KEEP {
+            self.alert_log.pop_front();
+        }
+    }
+
     fn publish(&mut self, values: LiveValues, at: Instant) {
         let t = chrono::Utc::now().timestamp_millis();
+        self.log_alerts(&values, t);
         self.history.push_back(LivePoint::from(&values, t));
         while self.history.front().is_some_and(|point| t - point.t > HISTORY_KEEP_MS) {
             self.history.pop_front();
@@ -240,6 +294,7 @@ impl LocalLink {
                 my_id: rand::random(),
                 live: None,
                 history: VecDeque::new(),
+                alert_log: VecDeque::new(),
             })),
             task: Arc::new(Mutex::new(None)),
         }
@@ -286,6 +341,11 @@ impl LocalLink {
         }
         values.apply(reading, age);
         true
+    }
+
+    /// Faults and warnings seen since the app started, newest first.
+    pub fn alert_log(&self) -> Vec<AlertEvent> {
+        self.state.lock().unwrap().alert_log.iter().rev().cloned().collect()
     }
 
     pub fn history(&self) -> Vec<LivePoint> {
@@ -345,7 +405,7 @@ async fn session(state: &Arc<Mutex<Shared>>, settings: &LocalSettings, got_data:
     let mut tid: u16 = 0;
     let mut last_heartbeat = Instant::now();
     let mut cycle: u32 = 0;
-    let mut slow: (Option<String>, Option<(u32, u32)>) = (None, None);
+    let mut slow_mode: Option<String> = None;
     let reply = exchange(&mut stream, &mut tid, FC_HEARTBEAT, &heartbeat_payload()).await?;
     remember_pn(state, &reply);
     loop {
@@ -357,22 +417,22 @@ async fn session(state: &Arc<Mutex<Shared>>, settings: &LocalSettings, got_data:
         }
         let reply = exchange(&mut stream, &mut tid, FC_FORWARD, &pi18_request("^P005GS")).await?;
         let mut values = parse_gs(&pi18_body(&reply)?)?;
+        // A warning can last only seconds, so faults are read every cycle; the mode can wait.
+        let fws_body = exchange(&mut stream, &mut tid, FC_FORWARD, &pi18_request("^P005FWS"))
+            .await
+            .ok()
+            .and_then(|reply| pi18_body(&reply).ok());
+        let fws = fws_body.as_deref().and_then(parse_fws);
         if cycle % SLOW_POLL_EVERY == 0 {
-            // Mode and faults are nice to have; a failed read mustn't drop the link.
+            // The mode is nice to have; a failed read mustn't drop the link.
             let mode = exchange(&mut stream, &mut tid, FC_FORWARD, &pi18_request("^P006MOD")).await.ok();
-            slow = (
-                mode.and_then(|reply| pi18_body(&reply).ok()).map(|body| mode_name(&body)),
-                exchange(&mut stream, &mut tid, FC_FORWARD, &pi18_request("^P005FWS"))
-                    .await
-                    .ok()
-                    .and_then(|reply| pi18_body(&reply).ok())
-                    .and_then(|body| parse_fws(&body)),
-            );
+            slow_mode = mode.and_then(|reply| pi18_body(&reply).ok()).map(|body| mode_name(&body));
         }
         cycle = cycle.wrapping_add(1);
-        values.mode = slow.0.clone();
-        values.fault_code = slow.1.map(|(code, _)| code);
-        values.warning_count = slow.1.map(|(_, count)| count);
+        values.mode = slow_mode.clone();
+        values.fault_code = fws.as_ref().map(|(code, _)| *code);
+        values.fws_raw = fws.as_ref().and(fws_body);
+        values.warnings = fws.map(|(_, raised)| raised);
         {
             let mut state = state.lock().unwrap();
             state.publish(values, Instant::now());
@@ -599,7 +659,8 @@ fn parse_gs(body: &str) -> Result<LiveValues, String> {
         pv_v: [number(18, 10.0)?, number(19, 10.0)?],
         mode: None,
         fault_code: None,
-        warning_count: None,
+        warnings: None,
+        fws_raw: None,
     })
 }
 
@@ -616,11 +677,11 @@ fn mode_name(body: &str) -> String {
     }
 }
 
-/// `^P005FWS`: a fault code, then one 0/1 flag per warning. Returns (fault code, warnings raised).
-fn parse_fws(body: &str) -> Option<(u32, u32)> {
+/// `^P005FWS`: a fault code, then one 0/1 flag per warning. Returns (fault code, positions of the warnings raised).
+fn parse_fws(body: &str) -> Option<(u32, Vec<usize>)> {
     let mut fields = body.split(',').map(str::trim);
     let code = fields.next()?.parse::<u32>().ok()?;
-    let warnings = fields.filter(|flag| *flag == "1").count() as u32;
+    let warnings = fields.enumerate().filter(|(_, flag)| *flag == "1").map(|(index, _)| index).collect();
     Some((code, warnings))
 }
 
@@ -645,6 +706,16 @@ fn watch_grid(app: AppHandle, link: LocalLink) {
 #[tauri::command]
 pub fn get_local_history(local: State<'_, LocalLink>) -> Vec<LivePoint> {
     local.history()
+}
+
+#[tauri::command]
+pub fn get_bms_check(local: State<'_, LocalLink>, battery_type: Option<String>) -> super::bms_check::BmsCheck {
+    super::bms_check::run(battery_type.as_deref(), &local.history(), &local.alert_log())
+}
+
+#[tauri::command]
+pub fn get_local_alert_log(local: State<'_, LocalLink>) -> Vec<AlertEvent> {
+    local.alert_log()
 }
 
 #[tauri::command]
@@ -737,7 +808,7 @@ mod tests {
     fn reads_mode_and_faults() {
         assert_eq!(mode_name("05"), "Hybrid mode");
         assert_eq!(mode_name("09"), "Mode 09");
-        assert_eq!(parse_fws("00,0,1,0,1"), Some((0, 2)));
+        assert_eq!(parse_fws("00,0,1,0,1"), Some((0, vec![1, 3])));
         assert_eq!(parse_fws("x"), None);
     }
 
@@ -761,5 +832,43 @@ mod tests {
         assert_eq!(redirect_message(Ipv4Addr::new(192, 168, 100, 252)), "set>server=192.168.100.252:8899;");
         assert!(is_redirect_ack(b"rsp>server=1;"));
         assert!(!is_redirect_ack(b"rsp>server=0;"));
+    }
+}
+
+#[cfg(test)]
+mod alert_log_tests {
+    use super::*;
+
+    fn shared() -> Shared {
+        Shared {
+            role: Role::Leader,
+            my_id: 0,
+            settings: LocalSettings::default(),
+            phase: Phase::Off,
+            error: None,
+            found_ip: None,
+            collector_pn: None,
+            live: None,
+            history: VecDeque::new(),
+            alert_log: VecDeque::new(),
+        }
+    }
+
+    fn with_warnings(raised: &[usize]) -> LiveValues {
+        LiveValues { fault_code: Some(0), warnings: Some(raised.to_vec()), ..parse_gs(TEST_GS).unwrap() }
+    }
+
+    const TEST_GS: &str = "2433,501,2433,501,0437,0372,007,015,000,000,000,000,000,034,000,000,0355,0000,3767,0000,0,2,0,1,1,2,1,0";
+
+    #[test]
+    fn a_warning_seen_in_a_row_is_one_event_and_a_return_is_another() {
+        let mut state = shared();
+        state.log_alerts(&with_warnings(&[5]), 1_000);
+        state.log_alerts(&with_warnings(&[5]), 3_000);
+        state.log_alerts(&with_warnings(&[]), 5_000);
+        assert_eq!(state.alert_log.len(), 1);
+        assert_eq!(state.alert_log[0].last_seen, 3_000);
+        state.log_alerts(&with_warnings(&[5]), 60_000);
+        assert_eq!(state.alert_log.len(), 2);
     }
 }

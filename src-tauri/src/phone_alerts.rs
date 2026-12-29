@@ -38,6 +38,8 @@ pub struct Facts {
     /// False when WatchPower lists the inverter offline or its data is stale.
     pub online: Option<bool>,
     pub status: Option<i64>,
+    /// What the inverter says is wrong, when the live link could tell.
+    pub alert: Option<String>,
     pub pv_w: Option<f64>,
     pub load_w: Option<f64>,
     pub load_percent: Option<f64>,
@@ -60,6 +62,7 @@ impl Facts {
         Facts {
             online: Some(true),
             status,
+            alert: reading.live_alert.clone(),
             pv_w: reading.pv_w,
             load_w: reading.load_w,
             load_percent: reading.load_percent,
@@ -166,7 +169,10 @@ const RULES: &[Rule] = &[
         title: "Inverter fault",
         fires: |facts| facts.status.map(|status| status == STATUS_FAULT),
         clears: |facts| facts.status.map(|status| status != STATUS_FAULT),
-        body: |_| "WatchPower reports a fault on the inverter.".into(),
+        body: |facts| match &facts.alert {
+            Some(alert) => format!("{alert}. Open Solar Hub for what to do."),
+            None => "WatchPower reports a fault on the inverter.".into(),
+        },
     },
     Rule {
         key: "warning",
@@ -174,7 +180,10 @@ const RULES: &[Rule] = &[
         title: "Inverter warning",
         fires: |facts| facts.status.map(|status| status == STATUS_WARNING),
         clears: |facts| facts.status.map(|status| status != STATUS_WARNING),
-        body: |_| "WatchPower reports a warning on the inverter.".into(),
+        body: |facts| match &facts.alert {
+            Some(alert) => format!("{alert}. Open Solar Hub for details."),
+            None => "WatchPower reports a warning on the inverter.".into(),
+        },
     },
     Rule {
         key: "overload",
@@ -462,6 +471,7 @@ mod tests {
         Facts {
             online: Some(true),
             status: Some(0),
+            alert: None,
             pv_w: Some(pv),
             load_w: Some(load),
             load_percent: None,

@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   addWatchpowerAppliance,
+  getBmsCheck,
+  getLocalAlertLog,
   getLocalHistory,
   getSources,
   getWatchpowerAppliances,
@@ -42,6 +44,24 @@ export function useLiveHistory(enabled: boolean) {
   return useQuery({
     queryKey: ["local", "history"],
     queryFn: getLocalHistory,
+    enabled,
+    refetchInterval: 5_000,
+  });
+}
+
+export function useBmsCheck(batteryType: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: ["local", "bms-check", batteryType],
+    queryFn: () => getBmsCheck(batteryType),
+    enabled,
+    refetchInterval: 10_000,
+  });
+}
+
+export function useAlertLog(enabled: boolean) {
+  return useQuery({
+    queryKey: ["local", "alert-log"],
+    queryFn: getLocalAlertLog,
     enabled,
     refetchInterval: 5_000,
   });

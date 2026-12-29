@@ -4,6 +4,8 @@ import { clock as hourClock } from "@/components/automation/shared";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { BmsLinkCheckCard } from "@/components/battery/BmsLinkCheckCard";
+import { AlertDetails } from "@/components/inverter/AlertDetails";
 import { BillCard } from "@/components/dashboard/BillCard";
 import { spareNowText } from "@/components/dashboard/spareSun";
 import { WatchPowerLoadsCard } from "@/components/dashboard/WatchPowerLoadsCard";
@@ -14,6 +16,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input, Label } from "@/components/ui/input";
 import { useCanEdit } from "@/hooks/useCanEdit";
 import {
+  useAlertLog,
   useRefreshWatchpowerOutlook,
   useRefreshWatchpowerReading,
   useSaveWatchpowerPanelWatts,
@@ -70,6 +73,9 @@ function statusVariant(status: number): "success" | "warning" | "destructive" | 
 }
 
 function LiveCard({ reading }: { reading: WatchPowerReading }) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const log = useAlertLog(reading.live).data ?? [];
+  const hasAlert = log.length > 0 || reading.device.status === 2 || reading.device.status === 4 || reading.alerts.length > 0 || reading.cloud_status_note != null;
   const solar = watts(reading.pv_w);
   const house = watts(reading.load_w);
   const strings = reading.pv_strings
@@ -82,11 +88,17 @@ function LiveCard({ reading }: { reading: WatchPowerReading }) {
 
   return (
     <section className="overflow-hidden rounded-xl border border-border bg-card">
+      {hasAlert ? <AlertDetails reading={reading} log={log} open={detailsOpen} onOpenChange={setDetailsOpen} /> : null}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-3 text-xs sm:px-5">
         <span className="font-semibold uppercase tracking-wide text-muted-foreground">Live inverter</span>
         <span className="ml-auto flex flex-wrap items-center gap-2 text-muted-foreground">
           <Badge variant={statusVariant(reading.device.status)}>{reading.device.status_name}</Badge>
-          {reading.live_alert ? <Badge variant="destructive">{reading.live_alert}</Badge> : null}
+          {reading.live_alert ? <Badge variant={reading.alerts.every((alert) => alert.benign) ? "info" : "destructive"}>{reading.live_alert}</Badge> : null}
+          {hasAlert ? (
+            <button type="button" className="font-medium text-primary underline-offset-2 hover:underline" onClick={() => setDetailsOpen(true)}>
+              Details
+            </button>
+          ) : null}
           {reading.live ? <Badge variant="success">Live</Badge> : null}
           {reading.stale ? <Badge variant="warning">Old data</Badge> : null}
           <span className="tabular-nums">{dataAge(reading)}</span>
@@ -568,6 +580,7 @@ export function WatchPowerDashboardPage({
         <>
           <LiveCard reading={reading} />
           {reading.live ? <LiveChartCard /> : null}
+          <BmsLinkCheckCard reading={reading} />
           <SunSection sn={sn} onOpenSettings={onOpenSettings} />
           <WatchPowerLoadsCard sn={sn} onOpenDevices={onOpenDevices} />
           <AppliancesOnSunCard sn={sn} />

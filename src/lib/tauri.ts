@@ -14,6 +14,8 @@ import type {
   AutomationStatus,
   GeyserTopups,
   BatteryReading,
+  AlertEvent,
+  BmsCheck,
   LivePoint,
   LocalStatus,
   BatterySetup,
@@ -148,6 +150,8 @@ export const getSources = () => invoke<Source[]>("get_sources");
 export const getLocalStatus = () => invoke<LocalStatus>("get_local_status");
 
 export const getLocalHistory = () => invoke<LivePoint[]>("get_local_history");
+export const getBmsCheck = (batteryType: string | null) => invoke<BmsCheck>("get_bms_check", { batteryType });
+export const getLocalAlertLog = () => invoke<AlertEvent[]>("get_local_alert_log");
 
 export const saveLocalSettings = (enabled: boolean, dongleIp: string, shareKey?: string) =>
   invoke<LocalStatus>("save_local_settings", { enabled, dongleIp, shareKey });
