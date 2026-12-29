@@ -2,6 +2,7 @@ import { useState } from "react";
 import { BatterySourceForm } from "@/components/settings/BatterySourceForm";
 import { PairScreen } from "@/components/remote/PairScreen";
 import { PhoneAccessCard } from "@/components/settings/PhoneAccessCard";
+import { WhatsAppCard } from "@/components/settings/WhatsAppCard";
 import { PhoneAlertsCard, phoneAlertsAvailable } from "@/components/settings/PhoneAlertsCard";
 import { PhoneLinkCard } from "@/components/settings/PhoneLinkCard";
 import { SetupChecklist } from "@/components/settings/SetupChecklist";
@@ -181,6 +182,7 @@ export function SettingsPage() {
                 <RemindersCard />
               </GoToAnchor>
               <TourCard />
+              {isDesktop ? <WhatsAppCard /> : null}
               {isDesktop ? (
                 <GoToAnchor id="settings.phone-access">
                   <PhoneAccessCard />
@@ -205,6 +207,7 @@ export function SettingsPage() {
             <GoToAnchor id="settings.phone-alerts">
               <PhoneAlertsCard />
             </GoToAnchor>
+            <WhatsAppCard />
           </section>
         ) : null}
       </SettingsGroup>

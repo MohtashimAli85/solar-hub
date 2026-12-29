@@ -28,6 +28,7 @@ pub mod resume;
 pub mod scooter;
 pub mod site;
 pub mod state;
+pub mod whatsapp;
 pub mod storage;
 pub mod tuya;
 
@@ -407,6 +408,9 @@ pub fn run() {
             automation::commands::switch_geyser,
             automation::commands::toggle_geyser_element,
             automation::commands::send_test_notification,
+            whatsapp::get_whatsapp_config,
+            whatsapp::save_whatsapp_config,
+            whatsapp::send_test_whatsapp,
             energy::commands::get_energy_summary,
             energy::commands::set_bill_reading,
             energy::commands::set_active_meter,

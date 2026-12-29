@@ -239,6 +239,15 @@ export const getAutomationDecisions = (limit: number) =>
 
 export const openRecordsFolder = () => invoke<void>("open_records_folder");
 
+export interface WhatsAppBridgeConfig {
+  url: string;
+  token: string;
+}
+
+export const getWhatsAppConfig = () => invoke<WhatsAppBridgeConfig>("get_whatsapp_config");
+export const saveWhatsAppConfig = (config: WhatsAppBridgeConfig) => invoke<void>("save_whatsapp_config", { config });
+export const sendTestWhatsApp = () => invoke<void>("send_test_whatsapp");
+
 export const sendTestNotification = () => invoke<void>("send_test_notification");
 
 export const markWaterDone = () => invoke<AutomationStatus>("mark_water_done");

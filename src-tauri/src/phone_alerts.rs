@@ -363,6 +363,9 @@ pub fn tuya_alerts(app: &AppHandle) -> Vec<Alert> {
 pub async fn check(app: &AppHandle) -> Check {
     let mut check = check_inverters(app).await;
     check.alerts.extend(tuya_alerts(app));
+    for alert in &check.alerts {
+        crate::whatsapp::forward(app, &alert.title, &alert.body);
+    }
     check
 }
 

@@ -1,0 +1,19 @@
+{
+  "name": "solar-hub-whatsapp-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Posts Solar Hub alerts to a WhatsApp group from the phone itself (run in Termux).",
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "7.3.1",
+    "pino": "10.4.0",
+    "qrcode-terminal": "0.12.0"
+  }
+}

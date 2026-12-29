@@ -29,6 +29,8 @@ Settings only).
 macOS notifications fire for grid off/back, low battery, high discharge,
 battery temperature, BMS protection and every automation switch.
 
+**WhatsApp group alerts**: run the small [whatsapp-bridge](whatsapp-bridge/README.md) on your own phone (Termux) or computer, then paste its access token under **Settings → App → WhatsApp group alerts**. Every alert that raises a notification is also posted to your group.
+
 ## Requirements
 
 - macOS

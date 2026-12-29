@@ -431,6 +431,9 @@ impl Notifier {
             return;
         }
         play_alert_sound();
+        if !force {
+            crate::whatsapp::forward(&app, title, body);
+        }
         let title = title.to_string();
         let body = body.to_string();
         tauri::async_runtime::spawn(async move {
