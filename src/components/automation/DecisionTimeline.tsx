@@ -9,6 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 const MODE_LABELS: Record<string, string> = {
   sbg: "Battery",
   solar: "Solar",
+  utility: "Utility",
   boost_sbg: "Battery · oven boost",
   smart_load_on: "Smart load on · heavy loads cut",
   smart_load_off: "Smart load off · everything runs",
@@ -98,7 +99,7 @@ export function DecisionTimeline({ decisions, canShowMore, onShowMore, moreLabel
                     </div>
                     <p className="text-sm leading-snug">{decision.reason}</p>
                     <p className="text-[11px] text-muted-foreground">
-                      {decision.model ? `Decided by ${modelLabel(decision.model)}` : "Decided by the app's own rules"}
+                      {decision.model === "you" ? "Set by you" : decision.model ? `Decided by ${modelLabel(decision.model)}` : "Decided by the app's own rules"}
                     </p>
                   </div>
                 </li>

@@ -38,6 +38,12 @@ export function InverterPage() {
   const batteryAmps = battery.reading?.current_a ?? null;
   const chargeAmps = settings?.charger_source_priority_value === 1 && batteryAmps != null && batteryAmps > 0 ? batteryAmps : null;
 
+  const capacityAh = automation.config?.capacity_ah ?? 0;
+  const managed = automation.status?.enabled && automation.status.phase !== "user_hold";
+  const drainPerHour = !managed && batteryAmps != null && batteryAmps < 0 && capacityAh > 0 ? (-batteryAmps / capacityAh) * 100 : 0;
+
+  const holdUntil = automation.status?.family_hold_until;
+
   const refreshAll = () => {
     snapshotHook.refresh();
     settingsHook.refresh();
@@ -76,6 +82,18 @@ export function InverterPage() {
           onSetSmartLoad={(enabled) => settingsHook.setSmartLoad.mutate(enabled)}
           onRefresh={settingsHook.refresh}
           refreshing={settingsHook.isFetching}
+          hold={
+            holdUntil
+              ? {
+                  until: holdUntil,
+                  busy: automation.releaseHold.isPending,
+                  error: automation.releaseHold.error ? String(automation.releaseHold.error) : null,
+                  onRelease: () => automation.releaseHold.mutate(),
+                }
+              : undefined
+          }
+          outages={automation.status?.usual_outages}
+          drainPerHour={drainPerHour}
           timed={{ output: outputTimed, smartLoad: smartLoadTimed, updatedAt: automation.statusUpdatedAt, blocked: away?.reason }}
           gridCharge={{
             config: automation.config,

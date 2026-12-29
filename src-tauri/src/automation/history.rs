@@ -58,6 +58,9 @@ pub struct Sample {
     pub source: String,
 }
 
+/// Stored as the model of a decision a person made with a tap or a timer.
+pub const BY_YOU: &str = "you";
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DecisionRow {
     pub at: NaiveDateTime,
@@ -74,28 +77,12 @@ pub struct DecisionRow {
 }
 
 const WANTED_MODE_FILE: &str = "wanted-mode.json";
-const NIGHT_RESERVE_FILE: &str = "night-reserve.json";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct WantedMode {
     pub mode: u32,
     pub tries: u32,
     pub at: NaiveDateTime,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct NightReserve {
-    pub at: NaiveDateTime,
-    pub until: NaiveDateTime,
-    pub soc: f64,
-    #[serde(default)]
-    pub planned: Option<f64>,
-}
-
-impl NightReserve {
-    pub fn covers(&self, now: NaiveDateTime) -> bool {
-        self.at <= now && now < self.until
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -146,15 +133,6 @@ impl HistoryStore {
 
     pub fn wanted_mode(&self) -> Option<WantedMode> {
         serde_json::from_str(&fs::read_to_string(self.root.join(WANTED_MODE_FILE)).ok()?).ok()
-    }
-
-    pub fn save_night_reserve(&self, reserve: &NightReserve) -> std::io::Result<()> {
-        fs::create_dir_all(&self.root)?;
-        fs::write(self.root.join(NIGHT_RESERVE_FILE), serde_json::to_string(reserve)?)
-    }
-
-    pub fn night_reserve(&self) -> Option<NightReserve> {
-        serde_json::from_str(&fs::read_to_string(self.root.join(NIGHT_RESERVE_FILE)).ok()?).ok()
     }
 
     pub fn append_sample(&self, sample: &Sample) -> std::io::Result<()> {
@@ -733,6 +711,76 @@ pub fn outages(samples: &[Sample], since: NaiveDateTime) -> Vec<Outage> {
     events
 }
 
+const USUAL_OUTAGE_DAYS: i64 = 7;
+const USUAL_OUTAGE_MIN_DAYS: usize = 2;
+const USUAL_OUTAGE_SPREAD_MINUTES: i64 = 60;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UsualOutage {
+    pub from: NaiveTime,
+    pub minutes: i64,
+    pub days: usize,
+    pub of_days: usize,
+}
+
+/// Outages that started at about the same time of day on at least two of the last seven days.
+pub fn usual_outages(samples: &[Sample], today: NaiveDate) -> Vec<UsualOutage> {
+    let first = today - Duration::days(USUAL_OUTAGE_DAYS);
+    let of_days = (0..USUAL_OUTAGE_DAYS)
+        .filter(|day| {
+            let date = first + Duration::days(*day);
+            let hours: BTreeSet<u32> = samples.iter().filter(|s| s.at.date() == date && s.grid_on.is_some()).map(|s| s.at.hour()).collect();
+            hours.len() >= NIGHT_OUTAGE_KNOWN_HOURS
+        })
+        .count();
+    let minute = |at: NaiveDateTime| i64::from(at.hour() * 60 + at.minute());
+    let apart = |a: i64, b: i64| (a - b + 720).rem_euclid(1440) - 720;
+    let mut left: Vec<Outage> = outages(samples, (first - Duration::days(1)).and_time(NaiveTime::MIN))
+        .into_iter()
+        .filter(|outage| !outage.ongoing && outage.minutes >= NIGHT_OUTAGE_MIN_MINUTES as f64)
+        .collect();
+    let mut usual = Vec::new();
+    loop {
+        let best = left
+            .iter()
+            .map(|centre| {
+                let centre = minute(centre.start);
+                let near: Vec<(i64, i64)> = left
+                    .iter()
+                    .filter(|outage| apart(minute(outage.start), centre).abs() <= USUAL_OUTAGE_SPREAD_MINUTES)
+                    .filter(|outage| {
+                        let day = (outage.start + Duration::minutes(720 - centre)).date();
+                        day >= first && day < today
+                    })
+                    .map(|outage| (apart(minute(outage.start), centre), outage.minutes.round() as i64))
+                    .collect();
+                let days: BTreeSet<NaiveDate> = left
+                    .iter()
+                    .filter(|outage| apart(minute(outage.start), centre).abs() <= USUAL_OUTAGE_SPREAD_MINUTES)
+                    .map(|outage| (outage.start + Duration::minutes(720 - centre)).date())
+                    .filter(|day| *day >= first && *day < today)
+                    .collect();
+                (days.len(), centre, near)
+            })
+            .max_by_key(|(days, _, near)| (*days, near.len()));
+        let Some((days, centre, near)) = best.filter(|(days, ..)| *days >= USUAL_OUTAGE_MIN_DAYS) else { break };
+        let middle = |mut values: Vec<i64>| {
+            values.sort_unstable();
+            values[values.len() / 2]
+        };
+        let from = (centre + middle(near.iter().map(|one| one.0).collect())).rem_euclid(1440) as u32;
+        usual.push(UsualOutage {
+            from: NaiveTime::from_hms_opt(from / 60, from % 60, 0).unwrap_or(NaiveTime::MIN),
+            minutes: middle(near.iter().map(|one| one.1).collect()),
+            days,
+            of_days: of_days.max(days),
+        });
+        left.retain(|outage| apart(minute(outage.start), centre).abs() > USUAL_OUTAGE_SPREAD_MINUTES);
+    }
+    usual.sort_by_key(|outage| outage.from);
+    usual
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NightOutage {
     pub from: NaiveTime,
@@ -1238,6 +1286,43 @@ mod tests {
         let profile = night_profile(&samples, at(12, 0, 0).date(), 7);
         assert_eq!(profile.nights_with_data, 1, "night 11 is too sparse, night 12 is tonight");
         assert_eq!(profile.load_at(21), Some(900.0));
+    }
+
+    fn week_with_outages(cuts: &[(u32, u32, u32, u32)]) -> Vec<Sample> {
+        let mut samples = Vec::new();
+        let mut at = at(19, 0, 0);
+        let end = at + Duration::days(8);
+        while at < end {
+            let off = cuts.iter().any(|&(day, hour, minute, minutes)| {
+                let start = self::at(day, hour, minute);
+                at >= start && at < start + Duration::minutes(i64::from(minutes))
+            });
+            samples.push(sample(at, 300.0, 60.0, Some(!off)));
+            at += Duration::minutes(5);
+        }
+        samples
+    }
+
+    #[test]
+    fn an_outage_is_usual_from_two_days_and_a_one_off_is_not() {
+        let samples = week_with_outages(&[(20, 4, 0, 60), (22, 4, 10, 60), (24, 3, 55, 60), (23, 15, 0, 120)]);
+        let usual = usual_outages(&samples, at(27, 0, 0).date());
+        assert_eq!(usual.len(), 1);
+        assert_eq!((usual[0].from.format("%H:%M").to_string(), usual[0].minutes, usual[0].days, usual[0].of_days), ("04:00".to_string(), 60, 3, 7));
+    }
+
+    #[test]
+    fn an_outage_that_starts_either_side_of_midnight_is_one_usual_outage() {
+        let samples = week_with_outages(&[(20, 23, 50, 60), (22, 0, 10, 60), (23, 23, 55, 60)]);
+        let usual = usual_outages(&samples, at(27, 0, 0).date());
+        assert_eq!(usual.len(), 1);
+        assert_eq!((usual[0].days, usual[0].from.format("%H:%M").to_string()), (3, "23:55".to_string()));
+    }
+
+    #[test]
+    fn no_history_has_no_usual_outage() {
+        assert!(usual_outages(&[], at(27, 0, 0).date()).is_empty());
+        assert!(usual_outages(&week_with_outages(&[]), at(27, 0, 0).date()).is_empty());
     }
 
     #[test]

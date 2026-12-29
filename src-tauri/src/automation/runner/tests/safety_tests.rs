@@ -852,3 +852,133 @@ async fn the_familys_sbg_pick_stays_while_there_is_no_battery_reading() {
     watch.minutes(noon, 20..50, None).await;
     assert!(watch.port.calls().is_empty());
 }
+
+fn late_sunrise(now: NaiveDateTime) -> Context {
+    let mut clock = clock(now);
+    clock.sunrise_today = now.date().and_hms_opt(7, 0, 0).unwrap();
+    clock.sunrise_tomorrow = now.date().succ_opt().unwrap().and_hms_opt(7, 0, 0).unwrap();
+    clock.morning_buffer = chrono::Duration::hours(1);
+    Context::build(clock, 31.5, Vec::new(), None, &AutomationConfig::default())
+}
+
+async fn ticks(engine: &Engine<'_>, memory: &mut EngineMemory, soc: f64, mode: u32, from: NaiveDateTime, to: NaiveDateTime) {
+    let mut now = from;
+    while now <= to {
+        automate(engine, memory, &reading(soc, mode, 600.0), &late_sunrise(now)).await;
+        now += chrono::Duration::minutes(5);
+    }
+}
+
+fn morning_on_solar() -> EngineMemory {
+    let mut memory = night_memory();
+    memory.night.last_written_mode = Some(SOLAR_MODE);
+    memory.night.effective_mode = Some(SOLAR_MODE);
+    memory.night.last_reserve_soc = Some(38.0);
+    memory
+}
+
+#[tokio::test]
+async fn sbg_tapped_in_the_morning_is_kept_past_the_reserve_and_the_window_change() {
+    let h = live();
+    let port = FakeModes::default();
+    let agent = FakeAgent::new((0..20).map(|_| plan("solar", 38.0, 15.0)).collect());
+    let engine = Engine { modes: &port, ..h.engine(&agent) };
+    let mut memory = morning_on_solar();
+    h.state.family_picked_mode();
+    ticks(&engine, &mut memory, 39.0, SBG_MODE, at(27, 7, 10), at(27, 7, 10)).await;
+    ticks(&engine, &mut memory, 35.0, SBG_MODE, at(27, 7, 28), at(27, 8, 8)).await;
+    assert!(port.calls().is_empty(), "{:?}", port.calls());
+    assert_eq!(memory.window, Some(Window::Day));
+    assert_eq!(h.state.status().await.phase, Phase::UserHold);
+    let rows = h.state.history.recent_decisions(at(27, 8, 0).date(), 10);
+    assert_eq!(rows.iter().map(|row| (row.mode.as_str(), row.model.as_deref())).collect::<Vec<_>>(), vec![("sbg", Some("you"))]);
+    ticks(&engine, &mut memory, 35.0, SBG_MODE, at(27, 8, 11), at(27, 8, 11)).await;
+    assert_ne!(h.state.status().await.phase, Phase::UserHold, "60 minutes are up");
+}
+
+#[tokio::test]
+async fn a_mode_tapped_by_day_is_kept_until_evening() {
+    let h = live();
+    let port = FakeModes::default();
+    let agent = FakeAgent::new((0..20).map(|_| plan("solar", 38.0, 15.0)).collect());
+    let engine = Engine { modes: &port, ..h.engine(&agent) };
+    let mut memory = day_memory(SOLAR_MODE);
+    h.state.family_picked_mode();
+    ticks(&engine, &mut memory, 40.0, SBG_MODE, at(26, 10, 0), at(26, 17, 55)).await;
+    assert!(port.calls().is_empty(), "{:?}", port.calls());
+    assert_eq!(h.state.status().await.phase, Phase::UserHold);
+    ticks(&engine, &mut memory, 40.0, SBG_MODE, at(26, 18, 0), at(26, 18, 5)).await;
+    assert_ne!(h.state.status().await.phase, Phase::UserHold);
+}
+
+#[tokio::test]
+async fn the_minimum_battery_ends_a_tapped_sbg() {
+    let h = live();
+    let port = FakeModes::default();
+    let agent = FakeAgent::new(vec![]);
+    let engine = Engine { modes: &port, ..h.engine(&agent) };
+    let mut memory = day_memory(SOLAR_MODE);
+    h.state.family_picked_mode();
+    ticks(&engine, &mut memory, 40.0, SBG_MODE, at(26, 10, 0), at(26, 10, 0)).await;
+    ticks(&engine, &mut memory, 22.0, SBG_MODE, at(26, 10, 5), at(26, 10, 10)).await;
+    assert!(port.calls().is_empty(), "the day floor doesn't count");
+    ticks(&engine, &mut memory, 19.0, SBG_MODE, at(26, 10, 15), at(26, 10, 15)).await;
+    assert_eq!(port.calls(), vec![SOLAR_MODE]);
+}
+
+#[tokio::test]
+async fn a_tapped_mode_is_still_kept_after_a_restart() {
+    let h = live();
+    let port = FakeModes::default();
+    let agent = FakeAgent::new((0..20).map(|_| plan("solar", 38.0, 15.0)).collect());
+    let engine = Engine { modes: &port, ..h.engine(&agent) };
+    let mut memory = morning_on_solar();
+    h.state.family_picked_mode();
+    ticks(&engine, &mut memory, 39.0, SBG_MODE, at(27, 7, 10), at(27, 7, 10)).await;
+    let saved = serde_json::to_string(&memory.saved_modes(at(27, 7, 10))).unwrap();
+    let mut restarted = EngineMemory::default();
+    restarted.load_modes(serde_json::from_str(&saved).ok(), at(27, 7, 20));
+    ticks(&engine, &mut restarted, 30.0, SBG_MODE, at(27, 7, 20), at(27, 8, 5)).await;
+    assert!(port.calls().is_empty(), "{:?}", port.calls());
+    assert_eq!(h.state.status().await.phase, Phase::UserHold);
+    let old: SavedModes = serde_json::from_str(r#"{"at":"2026-12-27T07:10:00"}"#).unwrap();
+    assert!(old.empty());
+}
+
+#[tokio::test]
+async fn a_mode_only_seen_changed_on_the_inverter_keeps_the_short_night_hold() {
+    let h = live();
+    let port = FakeModes::default();
+    let agent = FakeAgent::new(vec![]);
+    let engine = Engine { modes: &port, ..h.engine(&agent) };
+    let mut memory = morning_on_solar();
+    ticks(&engine, &mut memory, 60.0, SBG_MODE, at(27, 2, 0), at(27, 2, 0)).await;
+    assert_eq!(memory.night.user_hold_until, Some(at(27, 2, 10)));
+}
+
+#[tokio::test]
+async fn a_new_tap_a_timer_or_let_the_app_decide_replaces_a_tapped_mode() {
+    let h = live();
+    let port = FakeModes::default();
+    let agent = FakeAgent::new((0..20).map(|_| plan("solar", 38.0, 15.0)).collect());
+    let engine = Engine { modes: &port, ..h.engine(&agent) };
+    let mut memory = day_memory(SOLAR_MODE);
+    h.state.family_picked_mode();
+    ticks(&engine, &mut memory, 40.0, SBG_MODE, at(26, 10, 0), at(26, 10, 0)).await;
+    h.state.note_pick(at(26, 17, 30), Some(2));
+    h.state.family_picked_mode();
+    ticks(&engine, &mut memory, 40.0, 2, at(26, 17, 30), at(26, 17, 30)).await;
+    assert_eq!(h.state.status().await.family_hold_until, Some(at(26, 18, 30)), "at least 60 minutes");
+
+    h.state.release_mode_hold.store(true, std::sync::atomic::Ordering::SeqCst);
+    ticks(&engine, &mut memory, 40.0, 2, at(26, 17, 35), at(26, 17, 35)).await;
+    assert_eq!(h.state.status().await.family_hold_until, None);
+
+    h.state.family_picked_mode();
+    ticks(&engine, &mut memory, 40.0, SBG_MODE, at(26, 17, 40), at(26, 17, 40)).await;
+    let request = crate::automation::timed::TimedRequest { control: crate::automation::timed::Control::OutputMode, value: "1".into(), minutes: Some(5), soc: None };
+    let facts = crate::automation::timed::StartFacts { now: at(26, 17, 45), has_battery: true, soc: Some(40.0), min_soc: 20.0 };
+    h.state.timed.start(&request, &facts).unwrap();
+    ticks(&engine, &mut memory, 40.0, SBG_MODE, at(26, 17, 45), at(26, 17, 45)).await;
+    assert_eq!(h.state.status().await.family_hold_until, None);
+}

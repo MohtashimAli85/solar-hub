@@ -473,7 +473,7 @@ pub async fn start_timed(
         None
     };
     let now = Local::now().naive_local();
-    let control = state.timed.start(&request, &StartFacts { now, has_battery, soc })?;
+    let control = state.timed.start(&request, &StartFacts { now, has_battery, soc, min_soc: config.min_soc_percent })?;
     state.wake.notify_one();
     Ok(control)
 }
@@ -490,6 +490,17 @@ pub async fn stop_timed(state: State<'_, AutomationState>, control: Control) -> 
         && state.ai_configured()
         && matches!(*state.controller.borrow(), Hold::Clear);
     state.timed.stop(control, Local::now().naive_local(), hand_back);
+    state.wake.notify_one();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn release_mode_hold(state: State<'_, AutomationState>) -> Result<(), String> {
+    if state.mirroring_mac.load(Ordering::SeqCst) {
+        return Err("This phone only shows values. Do it from the Mac.".into());
+    }
+    state.release_mode_hold.store(true, Ordering::SeqCst);
+    state.set_status(|status| status.family_hold_until = None).await;
     state.wake.notify_one();
     Ok(())
 }

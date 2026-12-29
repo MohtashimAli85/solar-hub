@@ -2,7 +2,7 @@ import { GridStatusPill } from "@/components/inverter/GridStatusPill";
 import { PvBreakdown } from "@/components/inverter/PvBreakdown";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useNow } from "@/hooks/useNow";
-import { batteryEta, describeEta, EMPTY_TARGET_PERCENT, type SunOutlook } from "@/lib/batteryEta";
+import { batteryEta, describeEta, EMPTY_TARGET_PERCENT } from "@/lib/batteryEta";
 import { etaInput, feedHasBattery, staleText, type BatteryFeed } from "@/lib/batteryReading";
 import { chargeState } from "@/lib/batteryStatus";
 import { fieldPowerWatts, fieldValue, flowPowerWatts, fmtDuration, fmtNumber } from "@/lib/format";
@@ -14,7 +14,6 @@ interface CommandHeroProps {
   inverter: InverterSnapshot | null;
   inverterUpdatedAt: number | null;
   sunset: string | null;
-  outlook: SunOutlook | null;
   gridCharger?: boolean;
   gridChargeLimit?: number | null;
   gridChargeTimed?: boolean;
@@ -37,7 +36,7 @@ function ageText(updatedAt: number | null, now: number): string | null {
   return `updated ${fmtDuration(seconds / 60)} ago`;
 }
 
-export function CommandHero({ feed, inverter, inverterUpdatedAt, sunset, outlook, gridCharger = false, gridChargeLimit = null, gridChargeTimed = false, batteryLoading, inverterLoading }: CommandHeroProps) {
+export function CommandHero({ feed, inverter, inverterUpdatedAt, sunset, gridCharger = false, gridChargeLimit = null, gridChargeTimed = false, batteryLoading, inverterLoading }: CommandHeroProps) {
   const now = useNow(10_000);
   const fields = inverter?.fields ?? {};
   const source = feed.source;
@@ -61,7 +60,7 @@ export function CommandHero({ feed, inverter, inverterUpdatedAt, sunset, outlook
 
       <div className={cn("grid grid-cols-2", COLUMN_CLASS[columns])}>
         {hasBattery ? <BatteryColumn feed={feed} loading={batteryLoading} now={now} /> : null}
-        {showRate ? <RateColumn reading={feed.reading} loading={batteryLoading} now={now} sunset={sunset} outlook={outlook} gridCharger={gridCharger} gridChargeLimit={gridChargeLimit} gridChargeTimed={gridChargeTimed} pvWatts={pvWatts} /> : null}
+        {showRate ? <RateColumn reading={feed.reading} loading={batteryLoading} now={now} sunset={sunset} gridCharger={gridCharger} gridChargeLimit={gridChargeLimit} gridChargeTimed={gridChargeTimed} pvWatts={pvWatts} /> : null}
         <SolarColumn inverter={inverter} loading={inverterLoading} fields={fields} />
         <HouseColumn inverter={inverter} loading={inverterLoading} fields={fields} />
       </div>
@@ -169,7 +168,6 @@ function RateColumn({
   loading,
   now,
   sunset,
-  outlook,
   gridCharger,
   gridChargeLimit,
   gridChargeTimed,
@@ -179,7 +177,6 @@ function RateColumn({
   loading: boolean;
   now: number;
   sunset: string | null;
-  outlook: SunOutlook | null;
   gridCharger: boolean;
   gridChargeLimit: number | null;
   gridChargeTimed: boolean;
@@ -208,13 +205,15 @@ function RateColumn({
   const watts = reading.volts * current;
   const sunsetMs = sunset ? new Date(sunset).getTime() : NaN;
   const input = etaInput(reading);
-  let eta = input ? describeEta(batteryEta(input, now), now, Number.isFinite(sunsetMs) && sunsetMs > now ? sunsetMs : null, outlook) : null;
-  if (input && gridChargeLimit != null && state === "charging" && (pvWatts ?? 0) < GRID_ONLY_PV_WATTS) {
+  const gridCharging = gridCharger && state === "charging" && (pvWatts ?? 0) < GRID_ONLY_PV_WATTS;
+  const sunsetAhead = Number.isFinite(sunsetMs) && sunsetMs > now ? sunsetMs : null;
+  let eta = input ? describeEta(batteryEta(input, now), now, gridCharging ? null : sunsetAhead) : null;
+  if (input && gridChargeLimit != null && gridCharging) {
     const missing = (input.rated_capacity * gridChargeLimit) / 100 - input.remaining_capacity;
     if (missing > 0 && input.current > 0) {
       eta = { headline: `${gridChargeLimit}% in ~${fmtDuration((missing / input.current) * 60)}`, detail: "grid charging stops there" };
     }
-  } else if (eta && gridCharger && state === "charging" && (pvWatts ?? 0) < GRID_ONLY_PV_WATTS) {
+  } else if (eta && gridCharging) {
     eta = { headline: eta.headline, detail: gridChargeTimed ? "grid charging stops on your timer" : "grid charging won't stop by itself" };
   }
   const moving = state === "charging" || state === "discharging";

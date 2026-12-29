@@ -26,7 +26,7 @@ fn now() -> NaiveDateTime {
 fn book_with(control: Control, value: &str) -> TimedBook {
     let book = TimedBook::default();
     let request = TimedRequest { control, value: value.into(), minutes: Some(60), soc: None };
-    book.start(&request, &StartFacts { now: now(), has_battery: true, soc: Some(60.0) }).unwrap();
+    book.start(&request, &StartFacts { now: now(), has_battery: true, soc: Some(60.0), min_soc: 20.0 }).unwrap();
     for mut run in book.runs() {
         run.phase = RunPhase::Running;
         run.wrote = true;

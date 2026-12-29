@@ -235,6 +235,7 @@ export const saveGeyserBoost = (settings: GeyserBoost) => invoke<unknown>("save_
 export const resumeGeyser = () => invoke<unknown>("resume_geyser");
 
 export const forceAutomationCheck = () => invoke<void>("force_automation_check");
+export const releaseModeHold = () => invoke<void>("release_mode_hold");
 
 export const refreshForecast = () => invoke<void>("refresh_forecast");
 

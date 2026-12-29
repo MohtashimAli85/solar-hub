@@ -161,6 +161,7 @@ export function GridChargeRow({ settings, control, disabled, className }: { sett
           error={timed.error}
           onSubmit={(limits) => void timed.start({ value: "1", ...limits }).then((ok) => ok && setEditing(false))}
           onCancel={close}
+          outages={status?.usual_outages}
         />
       ) : run ? (
         <GridChargeRun run={run} stillOn={value === 1 || value == null} control={control} onChange={open} />

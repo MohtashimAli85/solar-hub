@@ -80,6 +80,15 @@ pub struct LastEvent {
     pub message: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UsualOutageStatus {
+    pub from: String,
+    pub until: String,
+    pub days: usize,
+    pub of_days: usize,
+    pub keep_soc: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AutomationStatus {
     pub ready: bool,
@@ -108,6 +117,8 @@ pub struct AutomationStatus {
     pub grid_charge: GridChargeStatus,
     pub timed: Vec<timed::TimedControl>,
     pub timed_defaults: timed::TimedDefaults,
+    pub usual_outages: Vec<UsualOutageStatus>,
+    pub family_hold_until: Option<NaiveDateTime>,
 }
 
 impl Default for AutomationStatus {
@@ -138,6 +149,8 @@ impl Default for AutomationStatus {
             grid_charge: GridChargeStatus::default(),
             timed: Vec::new(),
             timed_defaults: timed::TimedDefaults::default(),
+            usual_outages: Vec::new(),
+            family_hold_until: None,
         }
     }
 }
@@ -241,6 +254,8 @@ pub struct AutomationState {
     pub pending_mode: Arc<std::sync::Mutex<Option<PendingMode>>>,
     pub mode_picked: Arc<AtomicBool>,
     pub mode_picks: Arc<std::sync::atomic::AtomicU64>,
+    pub picked: Arc<std::sync::Mutex<Option<(NaiveDateTime, Option<u32>)>>>,
+    pub release_mode_hold: Arc<AtomicBool>,
     pub ai_providers: Arc<AtomicUsize>,
     pub ai_providers_known: Arc<AtomicBool>,
     pub cloud_filled_at: Arc<std::sync::Mutex<Option<NaiveDateTime>>>,
@@ -351,6 +366,12 @@ impl AutomationState {
         *self.failed_mode_write.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         self.mode_picked.store(true, std::sync::atomic::Ordering::SeqCst);
         self.mode_picks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.release_mode_hold.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.wake.notify_one();
+    }
+
+    pub fn note_pick(&self, at: NaiveDateTime, mode: Option<u32>) {
+        *self.picked.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((at, mode));
     }
 
     pub fn new(config: AutomationConfig, history: HistoryStore, days: SavedDays) -> Self {
@@ -393,6 +414,8 @@ impl AutomationState {
             pending_mode: Arc::new(std::sync::Mutex::new(None)),
             mode_picked: Arc::new(AtomicBool::new(false)),
             mode_picks: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            picked: Arc::new(std::sync::Mutex::new(None)),
+            release_mode_hold: Arc::new(AtomicBool::new(false)),
             ai_providers: Arc::new(AtomicUsize::new(0)),
             ai_providers_known: Arc::new(AtomicBool::new(false)),
             cloud_filled_at: Arc::new(std::sync::Mutex::new(None)),

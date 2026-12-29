@@ -8,7 +8,7 @@ const MOVING_CURRENT_A = 0.3;
 
 export type BatteryEta =
   | { kind: "discharging"; minutes: number; at: Date }
-  | { kind: "charging"; minutes: number; at: Date }
+  | { kind: "charging"; minutes: number; at: Date; percent: number; perHour: number }
   | { kind: "below_target" }
   | { kind: "full" }
   | { kind: "steady" };
@@ -30,7 +30,7 @@ export function batteryEta(battery: EtaInput, now = Date.now()): BatteryEta {
     const missing = rated - remaining;
     if (missing <= rated * 0.005) return { kind: "full" };
     const minutes = (missing / current) * 60;
-    return { kind: "charging", minutes, at: new Date(now + minutes * 60_000) };
+    return { kind: "charging", minutes, at: new Date(now + minutes * 60_000), percent: (remaining / rated) * 100, perHour: (current / rated) * 100 };
   }
   return battery.soc >= 99 ? { kind: "full" } : { kind: "steady" };
 }
@@ -64,36 +64,11 @@ export function etaDuration(eta: BatteryEta, sunset: number | null = null): stri
   }
 }
 
-/** The planner's day: when today's forecast sun (after the planned loads) fills the battery, or how full it gets by sunset. */
-export interface SunOutlook {
-  fullBy: string | null;
-  sunsetSoc: number | null;
-}
-
-function byForecast(outlook: SunOutlook | null, now: number): { headline: string; detail: string } | null {
-  if (!outlook) return null;
-  if (outlook.fullBy) {
-    const at = new Date(outlook.fullBy);
-    if (at.getTime() > now) {
-      return { headline: `Full ${clockText(at, now)}`, detail: "on today's sun forecast, after the planned loads" };
-    }
-  }
-  if (outlook.sunsetSoc != null) {
-    return { headline: `About ${Math.round(outlook.sunsetSoc)}% by sunset`, detail: "on today's sun forecast, after the planned loads" };
-  }
-  return null;
-}
-
 export function describeEta(
   eta: BatteryEta,
   now = Date.now(),
   sunset: number | null = null,
-  outlook: SunOutlook | null = null,
 ): { headline: string; detail: string | null } {
-  if (eta.kind === "charging") {
-    const planned = byForecast(outlook, now);
-    if (planned) return planned;
-  }
   switch (eta.kind) {
     case "discharging":
       return {
@@ -102,6 +77,11 @@ export function describeEta(
       };
     case "charging":
       if (!fillsInTime(eta, sunset)) {
+        if (sunset != null) {
+          const hoursToSunset = (sunset - now) / 3_600_000;
+          const percent = Math.min(100, eta.percent + eta.perHour * hoursToSunset);
+          return { headline: `About ${Math.round(percent)}% by sunset`, detail: "at the current charge rate" };
+        }
         return {
           headline: "Charging slowly for now",
           detail: "the sun is still low — it speeds up as the day goes on",

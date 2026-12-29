@@ -1,12 +1,14 @@
+import { clock } from "@/components/automation/shared";
 import { GridChargeRow, type GridChargeControl } from "@/components/inverter/GridChargeRow";
 import { OutputHold } from "@/components/inverter/OutputHold";
 import { SmartLoadRow } from "@/components/inverter/SmartLoadRow";
 import { GoToAnchor } from "@/components/layout/GoToAnchor";
 import { InfoHint } from "@/components/shared/InfoHint";
+import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { Timed } from "@/hooks/useTimed";
 import { OUTPUT_MODES } from "@/lib/types";
-import type { InverterSettings } from "@/lib/types";
+import type { InverterSettings, UsualOutage } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Loader2 } from "lucide-react";
 
@@ -24,6 +26,9 @@ interface OutputSourcePanelProps {
   onSetSmartLoad: (enabled: boolean) => void;
   gridCharge?: GridChargeControl;
   timed?: { output: Timed; smartLoad: Timed; updatedAt: number; blocked?: string };
+  outages?: UsualOutage[];
+  drainPerHour?: number;
+  hold?: { until: string; busy: boolean; error: string | null; onRelease: () => void };
   onRefresh?: () => void;
   refreshing?: boolean;
   disabled?: boolean;
@@ -40,6 +45,9 @@ export function OutputSourcePanel({
   onSetSmartLoad,
   gridCharge,
   timed,
+  outages,
+  drainPerHour = 0,
+  hold,
   disabled,
   title = "Output source",
   compact = false,
@@ -91,8 +99,21 @@ export function OutputSourcePanel({
       </ToggleGroup>
       <p className="mt-2 text-micro leading-snug text-muted-foreground">
         {MODE_HINTS[String(currentValue ?? "")] ?? "Pick where the house draws power from."}
-        {held ? "" : " Changing it by hand pauses automation until the next window."}
+        {held || hold ? "" : " Changing it by hand pauses automation until the next window."}
       </p>
+      {hold && !held ? (
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <p className="text-sm font-medium tabular-nums">Kept until {clock(hold.until)}</p>
+          <Button size="sm" variant="outline" disabled={disabled || hold.busy} onClick={hold.onRelease}>
+            Let the app decide now
+          </Button>
+          {hold.error ? (
+            <p role="alert" className="w-full break-words text-sm text-destructive">
+              {hold.error}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       {timed ? (
         <div className="mt-2 empty:hidden">
           <OutputHold
@@ -103,6 +124,8 @@ export function OutputSourcePanel({
             floor={gridCharge?.config?.min_soc_percent ?? null}
             blocked={timed.blocked}
             disabled={disabled || pending}
+            outages={outages}
+            drainPerHour={drainPerHour}
           />
         </div>
       ) : null}

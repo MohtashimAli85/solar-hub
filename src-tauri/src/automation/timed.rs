@@ -385,6 +385,7 @@ pub struct StartFacts {
     pub now: NaiveDateTime,
     pub has_battery: bool,
     pub soc: Option<f64>,
+    pub min_soc: f64,
 }
 
 #[derive(Default)]
@@ -702,13 +703,16 @@ fn validate(request: &TimedRequest, value: u32, facts: &StartFacts) -> Result<()
     if !(0.0..=100.0).contains(&target) {
         return Err("Set a battery % between 0 and 100.".into());
     }
+    let falling = request.control == Control::OutputMode && value == SBG_OUTPUT;
+    if falling && target < facts.min_soc {
+        return Err(format!("Your minimum battery is {:.0}%, so pick that or higher.", facts.min_soc));
+    }
     let Some(soc) = facts.soc else {
         return match request.minutes {
             Some(_) => Ok(()),
             None => Err("The battery % can't be read right now, so set a time instead.".into()),
         };
     };
-    let falling = request.control == Control::OutputMode && value == SBG_OUTPUT;
     if falling && target >= soc {
         return Err(format!("The battery is at {soc:.0}%, so pick a lower % to stop at."));
     }

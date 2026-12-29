@@ -9,6 +9,7 @@ import {
   hotplateDone,
   editLoad,
   forceAutomationCheck,
+  releaseModeHold,
   refreshForecast,
   getAutomationConfig,
   getAutomationDecisions,
@@ -153,6 +154,11 @@ export function useAutomation({ withInsights = false, decisionLimit = 0, enabled
     },
   });
 
+  const releaseHold = useMutation({
+    mutationFn: releaseModeHold,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: STATUS_KEY }),
+  });
+
   const checkNow = useMutation({
     mutationFn: forceAutomationCheck,
     onMutate: () => setCheckRequestedAt(Date.now()),
@@ -246,6 +252,7 @@ export function useAutomation({ withInsights = false, decisionLimit = 0, enabled
   const insightsReady = insightsQuery.data?.ready !== false;
 
   return {
+    releaseHold,
     status: statusReady ? statusQuery.data : undefined,
     statusUpdatedAt: statusQuery.dataUpdatedAt,
     config: configQuery.data,

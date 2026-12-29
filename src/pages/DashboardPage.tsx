@@ -41,11 +41,6 @@ export function DashboardPage({ onOpenAutomation }: { onOpenAutomation: () => vo
         inverter={inverter.snapshot ?? null}
         inverterUpdatedAt={inverter.updatedAt}
         sunset={automation.status?.sunset ?? null}
-        outlook={
-          automation.status?.loads
-            ? { fullBy: automation.status.loads.full_by, sunsetSoc: automation.status.loads.projected_sunset_soc }
-            : null
-        }
         gridCharger={gridCharger}
         gridChargeLimit={gridCharger ? (gridRun ? gridRun.soc : appDecides ? gridLimit : null) : null}
         gridChargeTimed={gridRun != null}

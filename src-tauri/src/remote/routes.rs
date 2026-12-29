@@ -290,6 +290,7 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Option
         "resume_geyser" => to_json(auto::resume_geyser(app.state()).await),
         "start_timed" => to_json(auto::start_timed(app.state(), app.state(), arg(args, "request")?).await),
         "stop_timed" => to_json(auto::stop_timed(app.state(), arg(args, "control")?).await),
+        "release_mode_hold" => to_json(auto::release_mode_hold(app.state()).await),
         "force_automation_check" => to_json(auto::force_automation_check(app.state()).await),
         "refresh_forecast" => to_json(auto::refresh_forecast(app.state()).await),
         "get_automation_insights" => to_json(auto::get_automation_insights(app.state()).await),

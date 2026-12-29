@@ -72,7 +72,7 @@ impl Rig {
 
     fn start(&self, control: Control, value: &str, minutes: Option<u32>, soc: Option<f64>, now: NaiveDateTime) -> Result<TimedControl, String> {
         let request = TimedRequest { control, value: value.into(), minutes, soc };
-        self.h.state.timed.start(&request, &StartFacts { now, has_battery: true, soc: self.soc })
+        self.h.state.timed.start(&request, &StartFacts { now, has_battery: true, soc: self.soc, min_soc: self.h.config.min_soc_percent })
     }
 
     fn grid_run(&self, minutes: Option<u32>, soc: Option<f64>, now: NaiveDateTime) {
@@ -283,11 +283,11 @@ async fn the_battery_floor_ends_a_battery_hold_with_a_message() {
     let start = at(26, 10, 0);
     rig.start(Control::OutputMode, "1", Some(600), None, start).unwrap();
     rig.tick(start).await;
-    rig.soc = Some(day_floor(&rig.h.config));
+    rig.soc = Some(rig.h.config.min_soc_percent);
     rig.tick(after(start, 5)).await;
     assert!(!rig.running());
     assert_eq!(rig.device.values().0, SOLAR_MODE);
-    assert!(rig.told("its floor"));
+    assert!(rig.told("the battery reached your 20% minimum"));
 }
 
 #[tokio::test]
@@ -366,7 +366,7 @@ async fn new_limits_for_a_running_control_write_nothing_and_bad_requests_are_ref
     assert!(rig.start(Control::GridCharge, "1", None, Some(101.0), start).is_err());
     assert!(rig.start(Control::OutputMode, "1", None, Some(90.0), start).unwrap_err().contains("lower"));
     let none = TimedRequest { control: Control::GridCharge, value: "1".into(), minutes: Some(60), soc: None };
-    assert!(rig.h.state.timed.start(&none, &StartFacts { now: start, has_battery: false, soc: None }).unwrap_err().contains("no battery"));
+    assert!(rig.h.state.timed.start(&none, &StartFacts { now: start, has_battery: false, soc: None, min_soc: 20.0 }).unwrap_err().contains("no battery"));
     assert!(!rig.running());
 
     rig.grid_run(Some(60), None, start);
@@ -491,25 +491,10 @@ async fn turning_smart_load_off_by_hand_is_believed_at_once() {
 }
 
 #[tokio::test]
-async fn tonights_reserve_ends_a_battery_hold_above_the_usual_floor() {
-    let mut rig = Rig::new(SOLAR_MODE);
-    let start = at(26, 23, 0);
-    rig.memory.window = Some(Window::Night);
-    rig.memory.night.plan = Some(ActivePlan { reserve_soc: 55.0, reason: String::new() });
-    rig.soc = Some(70.0);
-    rig.start(Control::OutputMode, "1", Some(600), None, start).unwrap();
-    rig.tick(start).await;
-    assert_eq!(rig.device.values().0, SBG_MODE);
-    rig.soc = Some(55.0);
-    rig.tick(after(start, 5)).await;
-    assert_eq!((rig.device.values().0, rig.running()), (SOLAR_MODE, false));
-}
-
-#[tokio::test]
 async fn a_battery_hold_asked_for_below_the_floor_puts_an_inverter_on_sbg_back_to_solar() {
     let mut rig = Rig::new(SBG_MODE);
     let start = at(26, 10, 0);
-    rig.soc = Some(day_floor(&rig.h.config));
+    rig.soc = Some(rig.h.config.min_soc_percent);
     rig.start(Control::OutputMode, "1", Some(60), None, start).unwrap();
     rig.tick(start).await;
     assert_eq!((rig.device.values().0, rig.running()), (SOLAR_MODE, false));
@@ -648,53 +633,12 @@ async fn stop_after_the_floor_keeps_the_switch_to_solar() {
     rig.start(Control::OutputMode, "1", Some(600), None, start).unwrap();
     rig.tick(start).await;
     rig.device.set_down(true);
-    rig.soc = Some(day_floor(&rig.h.config));
+    rig.soc = Some(rig.h.config.min_soc_percent);
     rig.tick(after(start, 1)).await;
     rig.h.state.timed.stop(Control::OutputMode, after(start, 2), true);
     rig.device.set_down(false);
     rig.run(after(start, 3), after(start, 30)).await;
     assert_eq!((rig.device.values().0, rig.running()), (SOLAR_MODE, false));
-}
-
-fn work_out_the_reserve(rig: &mut Rig, now: NaiveDateTime, soc: f64) {
-    rig.h.config.battery_source = BatterySource::Ble;
-    let agent = FakeAgent::new(Vec::new());
-    timed::keep_night_reserve(&rig.h.engine(&agent), &rig.memory, &reading(soc, SBG_MODE, 600.0), &super::safety_tests::history_ctx(now, true));
-}
-
-#[tokio::test]
-async fn a_hold_started_in_the_afternoon_still_keeps_tonights_outage_reserve() {
-    let mut rig = Rig::new(SOLAR_MODE);
-    let start = at(26, 16, 0);
-    rig.soc = Some(95.0);
-    rig.start(Control::OutputMode, "1", Some(720), None, start).unwrap();
-    rig.tick(start).await;
-    enter_window(&rig.h.state, &mut rig.memory, Window::Night);
-    work_out_the_reserve(&mut rig, at(26, 21, 0), 95.0);
-    rig.soc = Some(52.0);
-    rig.tick(at(26, 21, 1)).await;
-    assert_eq!((rig.device.values().0, rig.running()), (SOLAR_MODE, false));
-}
-
-#[tokio::test]
-async fn tonights_reserve_survives_a_restart_and_is_gone_by_day() {
-    let mut rig = Rig::new(SBG_MODE);
-    let start = at(26, 22, 0);
-    rig.memory.window = Some(Window::Night);
-    rig.memory.night.plan = Some(ActivePlan { reserve_soc: 62.0, reason: String::new() });
-    work_out_the_reserve(&mut rig, start, 90.0);
-    rig.memory = EngineMemory::default();
-    rig.soc = Some(61.0);
-    rig.start(Control::OutputMode, "1", Some(600), None, start).unwrap();
-    rig.tick(after(start, 1)).await;
-    assert_eq!((rig.device.values().0, rig.running()), (SOLAR_MODE, false));
-
-    let agent = FakeAgent::new(Vec::new());
-    let mut memory = EngineMemory::default();
-    rig.h.state.timed.start(&TimedRequest { control: Control::OutputMode, value: "1".into(), minutes: Some(60), soc: None }, &StartFacts { now: start, has_battery: true, soc: Some(90.0) }).unwrap();
-    automate(&rig.h.engine(&agent), &mut memory, &reading(90.0, SBG_MODE, 600.0), &ctx(after(start, 2))).await;
-    assert_eq!(memory.night.last_reserve_soc, Some(62.0));
-    assert!(rig.h.state.history.night_reserve().is_some_and(|reserve| !reserve.covers(at(27, 10, 0))));
 }
 
 #[tokio::test]
@@ -770,17 +714,11 @@ async fn a_hand_back_still_happens_when_the_quit_is_called_off() {
     assert_eq!(rig.memory.night.last_written_mode, None);
 }
 
-fn reserve_of_62(rig: &mut Rig) {
-    rig.memory.window = Some(Window::Night);
-    rig.memory.night.plan = Some(ActivePlan { reserve_soc: 62.0, reason: String::new() });
-    work_out_the_reserve(rig, at(26, 22, 0), 90.0);
-}
-
 #[tokio::test]
 async fn with_automation_off_only_the_minimum_battery_stops_a_timed_sbg_hold() {
     let mut rig = Rig::new(SOLAR_MODE);
     let start = at(26, 22, 0);
-    reserve_of_62(&mut rig);
+    night_reserve(&mut rig, 62.0);
     rig.h.config.enabled = false;
     rig.managed = false;
     rig.soc = Some(rig.h.config.min_soc_percent + 1.0);
@@ -793,12 +731,109 @@ async fn with_automation_off_only_the_minimum_battery_stops_a_timed_sbg_hold() {
 }
 
 #[tokio::test]
-async fn a_refused_sbg_hold_names_the_reserve() {
+async fn a_refused_sbg_hold_names_the_minimum() {
     let mut rig = Rig::new(SOLAR_MODE);
     let start = at(26, 22, 0);
-    reserve_of_62(&mut rig);
+    night_reserve(&mut rig, 62.0);
+    rig.soc = Some(rig.h.config.min_soc_percent);
     rig.start(Control::OutputMode, "1", Some(60), None, start).unwrap();
     rig.tick(start).await;
     assert!(rig.device.writes().is_empty());
-    assert!(rig.told("SBG was not switched on: the battery is at 50% and the app keeps 62% in reserve."));
+    assert!(rig.told("SBG was not switched on: the battery is at 20% and your minimum is 20%."));
+}
+
+fn night_reserve(rig: &mut Rig, reserve: f64) {
+    rig.memory.window = Some(Window::Night);
+    rig.memory.night.plan = Some(ActivePlan { reserve_soc: reserve, reason: String::new() });
+}
+
+fn sbg_hold_keeps_until_25(rig: &mut Rig, start: NaiveDateTime, minutes: Option<u32>) {
+    std::fs::create_dir_all(&rig.h.dir).unwrap();
+    let saved = r#"{"at":"2026-12-26T00:00:00","until":"2026-12-28T00:00:00","soc":54.0,"planned":54.0}"#;
+    std::fs::write(rig.h.dir.join("night-reserve.json"), saved).unwrap();
+    rig.soc = Some(41.0);
+    rig.start(Control::OutputMode, "1", minutes, minutes.is_none().then_some(25.0), start).unwrap();
+}
+
+#[tokio::test]
+async fn a_persons_sbg_hold_runs_past_the_apps_reserve_and_day_floor_to_its_own_percent() {
+    for (start, night) in [(at(26, 22, 0), true), (at(26, 7, 0), false)] {
+        let mut rig = Rig::new(SOLAR_MODE);
+        rig.h.config.day_low_soc = 50.0;
+        if night {
+            night_reserve(&mut rig, 38.0);
+        }
+        sbg_hold_keeps_until_25(&mut rig, start, None);
+        rig.tick(start).await;
+        for (minute, soc) in [(2, 40.0), (4, 39.0), (6, 30.0), (8, 26.0)] {
+            rig.soc = Some(soc);
+            rig.tick(after(start, minute)).await;
+            let agent = FakeAgent::new(Vec::new());
+            assert!(!rig.h.engine(&agent).write_mode(SOLAR_MODE).await);
+            assert_eq!((rig.device.values().0, rig.running()), (SBG_MODE, true), "night: {night}, {soc}%");
+        }
+        rig.soc = Some(25.0);
+        rig.tick(after(start, 10)).await;
+        assert_eq!(rig.device.writes(), vec![(Setting::OutputMode, SBG_MODE), (Setting::OutputMode, SOLAR_MODE)], "night: {night}");
+        assert!(!rig.running());
+        assert!(rig.told("the battery is at 25%. Back on Solar mode."));
+    }
+}
+
+#[tokio::test]
+async fn a_time_only_sbg_hold_runs_its_whole_time_below_the_apps_reserve() {
+    let mut rig = Rig::new(SOLAR_MODE);
+    let start = at(26, 22, 0);
+    night_reserve(&mut rig, 38.0);
+    sbg_hold_keeps_until_25(&mut rig, start, Some(30));
+    rig.tick(start).await;
+    for (minute, soc) in [(2, 40.0), (4, 39.0), (6, 30.0), (29, 26.0)] {
+        rig.soc = Some(soc);
+        rig.tick(after(start, minute)).await;
+        assert_eq!((rig.device.values().0, rig.running()), (SBG_MODE, true), "{soc}%");
+    }
+    rig.tick(after(start, 30)).await;
+    assert_eq!((rig.device.values().0, rig.running()), (SOLAR_MODE, false));
+}
+
+#[tokio::test]
+async fn the_minimum_battery_ends_a_timed_sbg_hold_early() {
+    let mut rig = Rig::new(SOLAR_MODE);
+    let start = at(26, 22, 0);
+    night_reserve(&mut rig, 38.0);
+    sbg_hold_keeps_until_25(&mut rig, start, Some(600));
+    rig.tick(start).await;
+    rig.soc = Some(20.0);
+    rig.tick(after(start, 2)).await;
+    assert_eq!((rig.device.values().0, rig.running()), (SOLAR_MODE, false));
+    assert!(rig.told("the battery reached your 20% minimum"));
+}
+
+#[tokio::test]
+async fn after_a_hold_ends_at_25_the_app_stays_on_solar() {
+    let mut rig = Rig::new(SOLAR_MODE);
+    let start = at(26, 23, 0);
+    night_reserve(&mut rig, 38.0);
+    rig.memory.night.last_reserve_soc = Some(38.0);
+    sbg_hold_keeps_until_25(&mut rig, start, None);
+    rig.tick(start).await;
+    rig.soc = Some(25.0);
+    rig.tick(after(start, 10)).await;
+    let agent = FakeAgent::new(Vec::new());
+    for minute in 11..=40 {
+        automate(&rig.h.engine(&agent), &mut rig.memory, &reading(25.0, SOLAR_MODE, 600.0), &ctx(after(start, minute))).await;
+    }
+    assert_eq!(rig.device.values().0, SOLAR_MODE);
+    assert_eq!(rig.memory.night.effective_mode, Some(SOLAR_MODE));
+    assert!(rig.h.state.pending_mode().is_none_or(|pending| pending.mode == SOLAR_MODE));
+}
+
+#[tokio::test]
+async fn a_percent_below_the_minimum_is_refused() {
+    let rig = Rig::new(SOLAR_MODE);
+    let start = at(26, 10, 0);
+    let refused = rig.start(Control::OutputMode, "1", Some(60), Some(15.0), start).unwrap_err();
+    assert_eq!(refused, "Your minimum battery is 20%, so pick that or higher.");
+    assert!(!rig.running());
+    assert!(rig.start(Control::OutputMode, "1", None, Some(20.0), start).is_ok());
 }

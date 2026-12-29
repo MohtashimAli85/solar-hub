@@ -94,6 +94,7 @@ async fn family_mode_write<T>(
 ) -> Result<T, String> {
     automation.family_writing_mode();
     let done = write.await?;
+    automation.note_pick(chrono::Local::now().naive_local(), chosen);
     automation.family_picked_mode();
     if let Some(value) = chosen {
         automation.family_replaced_timer(Setting::OutputMode, value);

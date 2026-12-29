@@ -485,6 +485,16 @@ export interface AutomationStatus {
   grid_charge: GridChargeStatus;
   timed?: TimedControl[];
   timed_defaults?: TimedDefaults;
+  usual_outages?: UsualOutage[];
+  family_hold_until?: LocalDateTime | null;
+}
+
+export interface UsualOutage {
+  from: string;
+  until: string;
+  days: number;
+  of_days: number;
+  keep_soc: number | null;
 }
 
 /** Local wall-clock time without a zone, e.g. "2026-09-26T21:05:00". */

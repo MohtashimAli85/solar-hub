@@ -2,7 +2,10 @@ import { useState } from "react";
 import { choiceNumber, LimitChoices, type Choice, type ChoiceOption } from "@/components/timed/LimitChoices";
 import { LimitForm } from "@/components/timed/LimitForm";
 import { useComputerName } from "@/hooks/useComputerName";
+import { useNow } from "@/hooks/useNow";
+import { chargeWarning } from "@/lib/outages";
 import { isDesktop, isPhoneOnItsOwn } from "@/lib/transport";
+import type { UsualOutage } from "@/lib/types";
 
 const SOC_PICKS = [50, 80, 100];
 const MINUTE_PICKS = [60, 120, 180, 300];
@@ -26,6 +29,7 @@ export function GridChargeLimits({
   error,
   onSubmit,
   onCancel,
+  outages,
 }: {
   soc: number | null;
   initialSoc: number;
@@ -35,6 +39,7 @@ export function GridChargeLimits({
   error: string | null;
   onSubmit: (limits: { soc: number | null; minutes: number }) => void;
   onCancel: () => void;
+  outages?: UsualOutage[];
 }) {
   const computer = useComputerName();
   const [target, setTarget] = useState(() => socChoice(initialSoc, soc));
@@ -45,6 +50,7 @@ export function GridChargeLimits({
   const hours = duration.key === "other" ? choiceNumber(duration, 0.1, 24) : null;
   const minutes = duration.key !== "other" ? Number(duration.key) : hours != null ? Math.round(hours * 60) : null;
   const host = isPhoneOnItsOwn() ? "this phone" : computer({ determiner: isDesktop ? "this" : "the" });
+  const warning = chargeWarning(outages, useNow(30_000), minutes);
   const socOptions: ChoiceOption[] = [
     ...SOC_PICKS.map((pick) => ({ key: String(pick), label: `${pick}%`, disabled: soc != null && pick <= soc })),
     { key: "other", label: "Other", input: { type: "number", label: "Stop at battery percent", suffix: "%", min: lowest, max: 100, step: 1 } },
@@ -76,6 +82,7 @@ export function GridChargeLimits({
         <LimitChoices label={`${full ? "Stop after" : "or after"}${changing ? ", counted from now" : ""}`} options={timeOptions} choice={duration} onChange={setDuration} disabled={busy} />
         {duration.key === "other" && minutes == null ? <p className="text-xs text-muted-foreground">Enter hours, up to 24.</p> : null}
       </div>
+      {warning ? <p className="break-words text-sm">{warning}</p> : null}
       <p className="text-xs text-muted-foreground">
         {full ? "" : "Stops at whichever comes first. "}Solar Hub has to stay open on {host} to stop it.
       </p>

@@ -7,8 +7,10 @@ import { choiceNumber, LimitChoices, type Choice, type ChoiceOption } from "@/co
 import { Button } from "@/components/ui/button";
 import type { useAutomation } from "@/hooks/useAutomation";
 import { useGoTo } from "@/hooks/useGoTo";
+import { useInverterSettings } from "@/hooks/useInverterSettings";
 import { useMacAway } from "@/hooks/useMacAway";
 import { useNow } from "@/hooks/useNow";
+import { geyserWarning } from "@/lib/outages";
 import { isNight, leftText } from "@/lib/timed";
 import type { AutomationConfig, GeyserCheck, LoadEdit, LoadsStatus } from "@/lib/types";
 import { CorrectButton, CorrectionPanel } from "./Correction";
@@ -114,6 +116,9 @@ export function GeyserControls({
   const runMinutes = !timedRuns || runFor.key === "hot" ? null : choiceNumber(runFor, MIN_MINUTES, runMax);
   const badRun = timedRuns && runFor.key !== "hot" && runMinutes == null;
   const left = geyser.run_until ? (new Date(geyser.run_until).getTime() - clockNow) / 60_000 : null;
+  const smartLoadCuts = useInverterSettings().settings?.smart_load === 1;
+  const heatLeft = levels.length ? ((geyser.need_kwh - geyser.delivered_kwh) / levels[0]) * 1000 * 60 : null;
+  const warning = blocked == null && !smartLoadCuts ? geyserWarning(automation.status?.usual_outages, clockNow, runFor.key === "hot" ? heatLeft : runMinutes) : null;
   const [dismissed, setDismissed] = useState<string | null>(null);
   const refusal = geyser.last_refusal;
   const superseded = refusal != null && geyser.check != null && new Date(geyser.check.sent_at) > new Date(refusal.at);
@@ -232,6 +237,7 @@ export function GeyserControls({
                     );
                   })}
                 </div>
+                {warning ? <p className="break-words text-sm">{warning}</p> : null}
                 {switchError ? (
                   <p role="alert" className="break-words text-sm text-destructive">
                     {switchError}

@@ -1,4 +1,5 @@
 use super::*;
+use crate::automation::history::BY_YOU;
 use super::modes::{retry_due, write_and_read_back, SettingPort, UNREAD_MINUTES};
 use crate::automation::timed::{value_text, Cause, Control, Run, RunPhase, Setting, SBG_OUTPUT, SOLAR_OUTPUT};
 use crate::automation::{GridChargeState, GridChargeStatus};
@@ -136,15 +137,15 @@ async fn drive(engine: &Engine<'_>, memory: &mut EngineMemory, call: &Call<'_>, 
             let switching = engine.state.pending_mode().filter(|pending| pending.written && prior == Setting::OutputMode);
             run.before = switching.map(|pending| pending.mode).or_else(|| observed.value(prior));
         }
-        if let Some(cause) = end_cause(engine, memory, &run, call) {
-            end(&mut run, cause, call);
+        if let Some(cause) = end_cause(engine, &run, call) {
+            end(engine, memory, &mut run, cause, call);
         } else if run.phase == RunPhase::Running {
             match changed_elsewhere(&run, call) {
                 Some(Changed::Replaced) => {
                     engine.state.timed.finish(&run);
                     return;
                 }
-                Some(Changed::End(cause)) => end(&mut run, cause, call),
+                Some(Changed::End(cause)) => end(engine, memory, &mut run, cause, call),
                 None => {}
             }
         } else if run.before.is_none() && !run.wrote {
@@ -177,51 +178,24 @@ fn automating(engine: &Engine<'_>, memory: &EngineMemory) -> bool {
     (engine.config.enabled || memory.standing_by) && !engine.config.dry_run
 }
 
-fn floor(engine: &Engine<'_>, memory: &EngineMemory, now: NaiveDateTime) -> f64 {
+fn app_reserve(engine: &Engine<'_>, memory: &EngineMemory) -> f64 {
     let min = engine.config.min_soc_percent;
     if !automating(engine, memory) {
         return min;
     }
-    let base = match memory.window {
+    match memory.window {
         Some(Window::Night) => {
             let night = &memory.night;
             night.plan.as_ref().map(|plan| plan.reserve_soc).or(night.last_reserve_soc).map_or(min, |reserve| reserve.max(min))
         }
         _ => day_floor(engine.config),
-    };
-    let tonight = engine.state.history.night_reserve().filter(|reserve| reserve.covers(now));
-    tonight.map_or(base, |reserve| base.max(reserve.soc))
-}
-
-pub(super) fn keep_night_reserve(engine: &Engine<'_>, memory: &EngineMemory, reading: &EngineReading, ctx: &Context) {
-    if ctx.clock.window() != Window::Night || !engine.config.battery_source.reads_battery() {
-        return;
-    }
-    let now = ctx.clock.now;
-    let history = &engine.state.history;
-    let saved = history.night_reserve().filter(|reserve| reserve.covers(now));
-    let night = &memory.night;
-    let planned = night
-        .plan
-        .as_ref()
-        .map(|plan| plan.reserve_soc)
-        .or(night.last_reserve_soc)
-        .or_else(|| saved.and_then(|reserve| reserve.planned));
-    let usual = outage_return(ctx, reading, engine.config, reading.soc.unwrap_or(100.0)).map_or(0.0, |cut| cut.reserve_soc);
-    let soc = standby_reserve(ctx, reading, engine.config).max(usual).max(planned.unwrap_or(0.0));
-    let until = ctx.clock.next_sunrise() + ctx.clock.morning_buffer;
-    if saved.is_some_and(|old| (old.soc, old.planned, old.until) == (soc, planned, until)) {
-        return;
-    }
-    if let Err(error) = history.save_night_reserve(&NightReserve { at: now, until, soc, planned }) {
-        tracing::warn!("could not save tonight's reserve: {error}");
     }
 }
 
-fn end_cause(engine: &Engine<'_>, memory: &EngineMemory, run: &Run, call: &Call<'_>) -> Option<Cause> {
+fn end_cause(engine: &Engine<'_>, run: &Run, call: &Call<'_>) -> Option<Cause> {
     let now = call.now;
     let soc = call.observed.soc;
-    if falling(run) && call.observed.level().is_some_and(|level| level <= floor(engine, memory, now)) {
+    if falling(run) && call.observed.level().is_some_and(|level| level <= engine.config.min_soc_percent) {
         return Some(Cause::Floor);
     }
     let blind = run.blind_since.is_some_and(|since| now - since >= chrono::Duration::minutes(UNREAD_MINUTES));
@@ -270,16 +244,20 @@ fn changed_elsewhere(run: &Run, call: &Call<'_>) -> Option<Changed> {
     }
 }
 
-fn end(run: &mut Run, cause: Cause, call: &Call<'_>) {
+fn end(engine: &Engine<'_>, memory: &EngineMemory, run: &mut Run, cause: Cause, call: &Call<'_>) {
     if cause == Cause::BatteryUnread || (cause == Cause::Floor && call.observed.mode == Some(SBG_OUTPUT)) {
         run.wrote = true;
     }
     let unread = falling(run) && (cause == Cause::ReadingLost || run.blind_since.is_some());
+    let spent = call.managed
+        && falling(run)
+        && matches!(cause, Cause::Soc | Cause::Time)
+        && call.observed.level().is_some_and(|level| level <= app_reserve(engine, memory));
     let writes = match cause {
         _ if !run.wrote => Vec::new(),
         Cause::SwitchedOff => run.restore_mode().into_iter().collect(),
         Cause::ModeChanged => vec![(Setting::ChargerPriority, 0)],
-        _ => run.end_writes(call.managed, cause.forces_solar() || unread),
+        _ => run.end_writes(call.managed, cause.forces_solar() || unread || spent),
     };
     run.begin_end(cause, writes, call.now);
 }
@@ -312,7 +290,7 @@ async fn write_through(
             return;
         };
         let drains = !starting && setting == Setting::OutputMode && value == SBG_OUTPUT;
-        if drains && call.observed.level().is_some_and(|level| level <= floor(engine, memory, now)) {
+        if drains && call.observed.level().is_some_and(|level| level <= app_reserve(engine, memory)) {
             run.writes.remove(run.step);
             run.before = None;
             continue;
@@ -401,7 +379,8 @@ async fn tell(engine: &Engine<'_>, control: Control, importance: Importance, bod
     engine.notifier.send(importance, title(control), body);
 }
 
-fn record(engine: &Engine<'_>, memory: &EngineMemory, now: NaiveDateTime, mode: &str, reserve_soc: Option<f64>, applied: bool, reason: &str) {
+#[allow(clippy::too_many_arguments)]
+fn record(engine: &Engine<'_>, memory: &EngineMemory, by_you: bool, now: NaiveDateTime, mode: &str, reserve_soc: Option<f64>, applied: bool, reason: &str) {
     let row = DecisionRow {
         at: now,
         window: memory.window.unwrap_or(Window::Day).label().into(),
@@ -412,7 +391,7 @@ fn record(engine: &Engine<'_>, memory: &EngineMemory, now: NaiveDateTime, mode: 
         dry_run: false,
         applied,
         reason: reason.into(),
-        model: None,
+        model: by_you.then(|| BY_YOU.to_string()),
     };
     if let Err(error) = engine.state.history.append_decision(&row) {
         tracing::warn!("could not record the timed control: {error}");
@@ -467,18 +446,18 @@ async fn started(engine: &Engine<'_>, run: &Run, now: NaiveDateTime) {
         Control::SmartLoad => (if run.value == 1 { "smart_load_on" } else { "smart_load_off" }, None),
     };
     let row_window = EngineMemory::default();
-    record(engine, &row_window, now, mode, reserve, true, &body);
+    record(engine, &row_window, true, now, mode, reserve, true, &body);
     tell(engine, run.control(), Importance::Info, &body).await;
 }
 
-fn why(cause: Cause, soc: Option<f64>) -> String {
+fn why(cause: Cause, soc: Option<f64>, min: f64) -> String {
     let level = soc.map_or_else(|| "a low level".to_string(), fmt_pct);
     match cause {
         Cause::Time => "the time you set is up".into(),
         Cause::Soc => format!("the battery is at {level}"),
         Cause::Backstop => format!("{BACKSTOP_HOURS} hours have passed"),
         Cause::ReadingLost => format!("the battery % couldn't be read for {READING_LOST_MINUTES} minutes"),
-        Cause::Floor => format!("the battery is down to {level}, its floor"),
+        Cause::Floor => format!("the battery reached your {} minimum", fmt_pct(min)),
         Cause::Stopped => "you stopped it".into(),
         Cause::SwitchedOff => "it was switched off outside the app".into(),
         Cause::ModeChanged => "the output mode was changed, and charging needs Solar".into(),
@@ -510,9 +489,8 @@ async fn finish(
     if !run.wrote {
         if cause == Cause::Floor {
             let level = call.observed.soc.map_or_else(|| "too low".to_string(), |soc| format!("at {}", fmt_pct(soc)));
-            let floor = fmt_pct(floor(engine, memory, now));
-            let kept = if automating(engine, memory) { format!("the app keeps {floor} in reserve") } else { format!("your minimum is {floor}") };
-            tell(engine, control, Importance::Info, &format!("SBG was not switched on: the battery is {level} and {kept}.")).await;
+            let min = fmt_pct(engine.config.min_soc_percent);
+            tell(engine, control, Importance::Info, &format!("SBG was not switched on: the battery is {level} and your minimum is {min}.")).await;
         }
         return;
     }
@@ -532,10 +510,12 @@ async fn finish(
     if cause == Cause::StartFailed {
         return;
     }
-    let reason = why(cause, call.observed.soc);
+    let solar_written = written.contains(&(Setting::OutputMode, SOLAR_OUTPUT));
+    let left_to_app = call.managed && !cause.forces_solar() && !(control == Control::OutputMode && solar_written);
+    let reason = why(cause, call.observed.soc, engine.config.min_soc_percent);
     let body = match control {
         Control::GridCharge => format!("Grid charging off: {reason}."),
-        Control::OutputMode if call.managed && !cause.forces_solar() => {
+        Control::OutputMode if left_to_app => {
             format!("The {} mode timer is over: {reason}. The app decides the mode again.", output_mode_name(run.value))
         }
         Control::OutputMode => {
@@ -551,11 +531,12 @@ async fn finish(
     };
     let mode = match control {
         Control::GridCharge => "grid_charge_off",
-        Control::OutputMode if call.managed && !cause.forces_solar() => "solar",
+        Control::OutputMode if left_to_app => "solar",
         Control::OutputMode => if run.before == Some(SBG_OUTPUT) && !cause.forces_solar() { "sbg" } else { "solar" },
         Control::SmartLoad => if run.before == Some(1) { "smart_load_on" } else { "smart_load_off" },
     };
-    record(engine, memory, now, mode, None, true, &body);
+    let by_you = matches!(cause, Cause::Time | Cause::Soc | Cause::Stopped | Cause::SwitchedOff | Cause::FamilyChoice);
+    record(engine, memory, by_you, now, mode, None, true, &body);
     if !matches!(cause, Cause::SwitchedOff | Cause::FamilyChoice) {
         let importance = if cause == Cause::BatteryUnread && !run.alerted { Importance::Action } else { Importance::Info };
         tell(engine, control, importance, &body).await;
@@ -567,7 +548,6 @@ fn hand_back(engine: &Engine<'_>, memory: &mut EngineMemory, mode: Option<u32>, 
     engine.state.set_pending_mode(None);
     memory.probe_restore = None;
     memory.mode_probe_at = Some(Instant::now());
-    memory.seen_picks = engine.state.mode_picks();
     let night = &mut memory.night;
     night.last_written_mode = owned;
     night.effective_mode = mode;
