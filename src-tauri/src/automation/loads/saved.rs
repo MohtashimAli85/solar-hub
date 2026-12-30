@@ -2,7 +2,7 @@ use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    belief::{By, GeyserNow, OffHold},
+    belief::{element_room, By, GeyserNow, OffHold},
     boost::BoostState,
     load_options, Appliance, BurstSlot, CheckState, Change, Detector, ElementsBelief, EvCheck, EvDecision, EvSoc, GeyserCheck, GeyserIntent,
     topups::TopUps, HotplateRun, Hold, LoadKind, LoadsMemory, HOLD_HEAT_MINUTES, HOTPLATE_CONFIRM_MINUTES, HOTPLATE_MAX_W, HOTPLATE_MIN_W, MAX_GAP_MINUTES, SAVED_LOADS_FRESH_MINUTES,
@@ -45,6 +45,12 @@ struct SavedGeyser {
     topups: TopUps,
     #[serde(default)]
     asked_unsure_on: Option<NaiveDate>,
+    #[serde(default)]
+    evening_asked_on: Option<NaiveDate>,
+    #[serde(default)]
+    either: Option<(f64, f64)>,
+    #[serde(default)]
+    awaiting_load: bool,
     #[serde(default)]
     unproven: bool,
 }
@@ -101,8 +107,6 @@ pub struct SavedDay {
     elements_hot: bool,
     #[serde(default)]
     elements_drawing: bool,
-    #[serde(default)]
-    no_room_s: f64,
     #[serde(default)]
     stranger_w: Option<f64>,
     #[serde(default)]
@@ -175,6 +179,9 @@ impl LoadsMemory {
                 burst_day: geyser.burst_day,
                 topups: geyser.topups.clone(),
                 asked_unsure_on: geyser.asked_unsure_on,
+                evening_asked_on: geyser.evening_asked_on,
+                either: geyser.either,
+                awaiting_load: geyser.awaiting_load,
                 unproven: geyser.unproven,
             },
             ev: SavedEv {
@@ -198,7 +205,6 @@ impl LoadsMemory {
             holds: self.holds.clone(),
             elements_hot: self.elements.hot,
             elements_drawing: self.detector.running(LoadKind::Geyser).is_some(),
-            no_room_s: geyser.no_room.filter(|(at, _)| *at == self.elements.at).map_or(0.0, |(_, seconds)| seconds),
             stranger_w: geyser.stranger_w,
             held: self.held,
             boost: self.boost.clone(),
@@ -235,9 +241,6 @@ impl LoadsMemory {
             .filter(|check| check.state == CheckState::Confirmed && check.action == "Off")
             .and_then(|check| check.checked_at)
             .is_some_and(|checked| self.elements.at.is_none_or(|changed| checked > changed));
-        if saved.no_room_s > 0.0 {
-            self.geyser.no_room = Some((self.elements.at, saved.no_room_s));
-        }
         if off_confirmed_later && self.elements.selected.is_some_and(|(low, high)| low || high) {
             self.elements.selected = Some((false, false));
             self.elements.unsure = true;
@@ -272,7 +275,8 @@ impl LoadsMemory {
         };
         self.geyser.asked_unsure_on = saved.geyser.asked_unsure_on;
         self.geyser.stranger_w = saved.stranger_w;
-        self.geyser.no_room = (saved.no_room_s > 0.0).then_some((saved.elements_at, saved.no_room_s));
+        self.geyser.evening_asked_on = saved.geyser.evening_asked_on;
+        self.geyser.either = saved.geyser.either;
         if now - saved.at > Duration::minutes(SAVED_LOADS_FRESH_MINUTES) {
             self.geyser.verify_restore = Some(saved.elements_drawing);
         }
@@ -315,6 +319,8 @@ impl LoadsMemory {
         geyser.burst_day = saved.burst_day;
         geyser.topups = saved.topups;
         geyser.asked_unsure_on = saved.asked_unsure_on;
+        geyser.evening_asked_on = saved.evening_asked_on;
+        geyser.awaiting_load = saved.awaiting_load;
         geyser.unproven = saved.unproven;
         geyser.check = saved.check;
         geyser.pending = None;
@@ -394,7 +400,9 @@ impl LoadsMemory {
             let daytime = at >= input.sunrise && at < input.sunset;
             for change in &changes {
                 match change {
-                    Change::Stopped(LoadKind::Geyser, _) | Change::Lost(LoadKind::Geyser) if counted && self.geyser.pending.is_none() => {
+                    Change::Stopped(LoadKind::Geyser, _) | Change::Lost(LoadKind::Geyser)
+                        if counted && self.geyser.pending.is_none() && !element_room(load - detector.running_w(), config) =>
+                    {
                         self.geyser_stopped(change, at, daytime, config);
                     }
                     _ => {}

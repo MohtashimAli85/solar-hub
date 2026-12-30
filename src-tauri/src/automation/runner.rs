@@ -1904,9 +1904,13 @@ async fn loads_reminder(
             tokio::time::sleep(BATTERY_CHECK_SETTLE).await;
             if let Some(after_w) = battery_draw_w(services.battery).await {
                 let check = loads::BatteryCheck { before_w, after_w };
-                loads_log(state, now, &serde_json::json!({ "at": now, "battery_check": { "before_w": before_w, "after_w": after_w } }));
+                let grid_after = grid_read(services, config).await;
+                let steady = grid_steady(reading.grid_on(), grid_after);
+                loads_log(state, now, &serde_json::json!({ "at": now, "battery_check": { "before_w": before_w, "after_w": after_w, "grid_after": grid_after } }));
                 if !night {
                     memory.loads.geyser_battery_hint(&command, check, config);
+                } else if !steady {
+                    memory.loads.geyser_battery_waits(&command, check, config);
                 } else if let Some(message) = memory.loads.geyser_battery_checked(&command, check, now, config) {
                     if memory.loads.geyser_check_failed() {
                         services.notifier.send(Importance::Alert, loads::GEYSER_TITLE, &message);
@@ -2277,6 +2281,16 @@ async fn battery_draw_w(battery: &BatteryState) -> Option<f64> {
         }
     }
     (samples.len() >= 3).then(|| samples.iter().sum::<f64>() / samples.len() as f64)
+}
+
+fn grid_steady(before: Option<bool>, after: Option<bool>) -> bool {
+    before.is_some() && before == after
+}
+
+async fn grid_read(services: &Services<'_>, config: &AutomationConfig) -> Option<bool> {
+    let snapshot = services.client.read_inverter_snapshot(None).await.ok()?;
+    let bms = services.battery.latest_snapshot().await;
+    EngineReading::from_snapshot(&snapshot, bms.as_ref(), config).grid_on()
 }
 
 /// `None` means a newer press from the panel replaced this one before
@@ -5054,6 +5068,15 @@ mod tests {
 
     mod safety_tests;
     mod timed_tests;
+
+    #[test]
+    fn a_battery_check_is_trusted_only_when_the_grid_is_known_and_unchanged() {
+        assert!(grid_steady(Some(true), Some(true)) && grid_steady(Some(false), Some(false)));
+        assert!(!grid_steady(Some(true), Some(false)) && !grid_steady(Some(false), Some(true)));
+        assert!(!grid_steady(None, Some(true)), "unknown before the press");
+        assert!(!grid_steady(Some(true), None), "the inverter read failed after it");
+        assert!(!grid_steady(None, None));
+    }
     use crate::inverter::client::SolarCredentials;
     use crate::inverter::types::{GridBasis, GridStatus};
     use futures_util::future::BoxFuture;

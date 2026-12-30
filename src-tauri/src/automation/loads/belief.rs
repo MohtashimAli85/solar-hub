@@ -15,6 +15,29 @@ const REFUSE_UNSURE: &str =
     "The app can't tell what the geyser is doing, so nothing was pressed. First say what the geyser is doing on the Devices page.";
 pub(super) const REFUSE_SMART_LOAD: &str = "Smart load is cutting the geyser's power, so nothing was pressed.";
 
+fn powered(input: &LoadsInput) -> bool {
+    !input.smart_load_on && (input.grid_on != Some(false) || !input.no_battery)
+}
+
+pub(super) fn element_room(left: f64, config: &AutomationConfig) -> bool {
+    let low = config.geyser_low_watts.min(config.geyser_high_watts);
+    left >= low - tolerance(low)
+}
+
+pub(super) fn either_rise(higher: f64, target: f64, rise: f64, believed: f64, config: &AutomationConfig) -> bool {
+    let both = config.geyser_low_watts + config.geyser_high_watts;
+    higher >= both - 1.0 && target < both - 1.0 && rise >= MIN_STEP_W && rise - (target - believed) >= MIN_STEP_W
+}
+
+fn fitting(left: f64, on: (bool, bool), config: &AutomationConfig) -> Option<(bool, bool)> {
+    [(on.0, false), (false, on.1), on]
+        .into_iter()
+        .map(|elements| (elements, element_watts(elements, config)))
+        .filter(|(_, watts)| *watts > 0.0 && (left - watts).abs() <= tolerance(*watts))
+        .min_by(|a, b| (left - a.1).abs().total_cmp(&(left - b.1).abs()))
+        .map(|(elements, _)| elements)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum By {
@@ -200,7 +223,8 @@ impl LoadsMemory {
         geyser.asked_unsure_on = None;
         geyser.stranger = None;
         geyser.stranger_w = None;
-        geyser.no_room = None;
+        geyser.either = None;
+        geyser.awaiting_load = false;
         geyser.verify_restore = None;
         geyser.redo_off = None;
         geyser.redo_pending = false;
@@ -263,7 +287,8 @@ impl LoadsMemory {
         self.seen = None;
     }
 
-    pub(super) fn check_claim(&mut self, now: NaiveDateTime, fresh: Option<f64>, config: &AutomationConfig) -> Option<Notice> {
+    pub(super) fn check_claim(&mut self, input: &LoadsInput, fresh: Option<f64>) -> Option<Notice> {
+        let (now, config) = (input.now, input.config);
         let (at, misses) = self.claim?;
         let Some(watts) = self.detector.running(LoadKind::Geyser).map(|running| running.watts) else {
             self.claim = None;
@@ -280,7 +305,10 @@ impl LoadsMemory {
         }
         self.claim = None;
         self.holds.clear();
-        self.detector.running.remove(&LoadKind::Geyser);
+        let was = self.detector.running.remove(&LoadKind::Geyser);
+        if self.drop_rejected(was.as_ref(), input) {
+            return None;
+        }
         if self.hot_plausible(now, config) || self.hot_lately(now) {
             self.elements.mark_hot(geyser_elements(watts, config), now);
             return None;
@@ -299,8 +327,7 @@ impl LoadsMemory {
     }
 
     pub(super) fn watch_stranger(&mut self, rise: Option<(f64, f64)>, now: NaiveDateTime, input: &LoadsInput) {
-        let powered = !input.smart_load_on && (input.grid_on != Some(false) || !input.no_battery);
-        if self.geyser_unsure() || self.detector.running(LoadKind::Geyser).is_some() || !powered {
+        if self.geyser_unsure() || self.detector.running(LoadKind::Geyser).is_some() || !powered(input) {
             self.geyser.stranger = None;
             return;
         }
@@ -343,44 +370,156 @@ impl LoadsMemory {
         }
     }
 
-    pub(super) fn settle_by_quiet(&mut self, now: NaiveDateTime, elapsed_h: f64, input: &LoadsInput, stale: bool, infos: &mut Vec<Notice>) {
-        if !self.geyser_unsure() {
-            self.geyser.no_room = None;
-            return;
+    pub(super) fn left_over(&self, input: &LoadsInput) -> Option<f64> {
+        let load = input.load_w?;
+        let running: f64 = self.detector.running.iter().filter(|(kind, _)| **kind != LoadKind::Geyser).map(|(_, running)| running.watts).sum();
+        let named: f64 = self.others.iter().map(|other| other.watts).sum();
+        let cooking = self.hotplate.running.as_ref().map_or(0.0, |_| self.hotplate.pick.map_or(input.config.hotplate_watts, |(picked, _)| picked));
+        let usual = (input.typical_load)(input.now.hour()).unwrap_or(0.0);
+        Some((load - running - named - cooking - usual).max(0.0))
+    }
+
+    pub(super) fn powered_left(&self, input: &LoadsInput) -> f64 {
+        self.left_over(input).filter(|_| powered(input)).unwrap_or(0.0)
+    }
+
+    pub(super) fn check_reading_age(&mut self, input: &LoadsInput) {
+        let draw = input.battery_w.filter(|_| !input.no_battery).map(|watts| -watts);
+        let disagrees = input.load_w.zip(draw).is_some_and(|(load, draw)| {
+            let explained = (load - input.pv_w.unwrap_or(0.0)).max(0.0) / INVERTER_EFFICIENCY;
+            element_room(draw - explained, input.config)
+        });
+        if disagrees {
+            self.geyser.doubted_load = input.load_w;
+        } else if self.geyser.doubted_load != input.load_w {
+            self.geyser.doubted_load = None;
         }
-        let doubted = self.elements.at;
-        let seconds = match self.geyser.no_room {
-            Some((at, seconds)) if at == doubted => seconds,
-            _ => 0.0,
-        };
-        let config = input.config;
-        let low = config.geyser_low_watts.min(config.geyser_high_watts);
-        let others: f64 = self.detector.running.iter().filter(|(kind, _)| **kind != LoadKind::Geyser).map(|(_, running)| running.watts).sum::<f64>()
-            + self.others.iter().map(|other| other.watts).sum::<f64>();
-        let powered = !input.smart_load_on && (input.grid_on != Some(false) || !input.no_battery);
-        let no_room = input.load_w.is_some_and(|load| load - others < low - tolerance(low));
-        let open = self.geyser.pending.is_none() && !self.checking(now);
-        let seconds = if no_room && powered && open && !stale { seconds + elapsed_h * 3600.0 } else { seconds };
-        self.geyser.no_room = Some((doubted, seconds));
-        if seconds < (NO_ROOM_OFF_MINUTES * 60) as f64 {
-            return;
+        self.geyser.load_outdated = disagrees || self.geyser.doubted_load.is_some();
+    }
+
+    pub(super) fn drop_rejected(&mut self, was: Option<&Running>, input: &LoadsInput) -> bool {
+        let (now, config) = (input.now, input.config);
+        if let Some(was) = was.filter(|_| self.geyser.load_outdated && powered(input)) {
+            self.detector.running.insert(LoadKind::Geyser, was.clone());
+            return true;
         }
-        self.geyser.no_room = None;
-        self.geyser.unknown = false;
-        self.geyser.unknown_alerted = false;
+        let left = self.powered_left(input);
+        if !element_room(left, config) {
+            return false;
+        }
+        if self.geyser_unsure() {
+            return true;
+        }
+        let before = self.selected_on().or_else(|| was.and_then(|running| geyser_elements(running.watts, config)));
+        match before.and_then(|on| fitting(left, on, config)) {
+            Some(elements) => {
+                let watts = element_watts(elements, config);
+                let since = was.map_or(now, |running| running.since);
+                self.detector.running.insert(LoadKind::Geyser, Running { watts, since });
+                if self.elements.selected == Some(elements) {
+                    self.elements.hot = false;
+                } else {
+                    self.elements.set(elements, now, format!("about {left:.0} W of the load is still unexplained, so it's taken as on at {watts:.0} W"));
+                }
+            }
+            None => {
+                self.detector.running.remove(&LoadKind::Geyser);
+                self.elements.doubt(now, format!("the load fell, but about {left:.0} W is still unexplained, so the geyser may still be on"));
+            }
+        }
+        true
+    }
+
+    pub(super) fn split_rise(&mut self, input: &LoadsInput, fresh: Option<f64>, changes: &mut Vec<Change>, infos: &mut Vec<Notice>) {
+        let (now, config) = (input.now, input.config);
+        let Some((GeyserIntent::On(target), _, _)) = self.geyser.pending else { return };
+        let Some((load, before)) = fresh.zip(self.geyser.on_sent.as_ref().map(|(before, _)| *before)) else { return };
+        let believed = self.geyser.sent_running.unwrap_or(0.0);
+        let higher = self.detector.running(LoadKind::Geyser).map(|running| running.watts);
+        if let Some(higher) = higher.filter(|higher| either_rise(*higher, target, load - before, believed, config)) {
+            self.hold_either(now, target, higher, load - before, believed, config, infos);
+            changes.retain(|change| change.kind() != LoadKind::Geyser);
+        }
+    }
+
+    pub(super) fn hold_either(&mut self, now: NaiveDateTime, target: f64, higher: f64, rise: f64, believed: f64, config: &AutomationConfig, infos: &mut Vec<Notice>) {
+        let Some(elements) = geyser_elements(target, config) else { return };
+        let extra = rise - (target - believed);
+        let since = self.detector.running(LoadKind::Geyser).map_or(now, |running| running.since);
+        self.detector.running.insert(LoadKind::Geyser, Running { watts: higher, since });
+        self.detector.unplaced = Some((now, extra));
+        self.geyser.pending = None;
         self.geyser.judge = None;
-        self.geyser.idle_elements = None;
-        self.holds.clear();
-        self.claim = None;
-        self.detector.running.remove(&LoadKind::Geyser);
-        self.elements.set((false, false), now, "the house load left no room for it for three hours".into());
+        self.geyser.on_sent = None;
+        self.geyser.manual_sent = None;
+        self.geyser.either = Some((target, extra));
+        self.geyser.checked(now, CheckState::NotConfirmed, format!("The load rose {rise:.0} W, more than {target:.0} W explains."));
+        self.elements.set(elements, now, format!("the load rose {rise:.0} W after the press: {target:.0} W and another appliance, or {higher:.0} W"));
+        self.elements.unsure = true;
         infos.push(Notice::info(
             GEYSER_TITLE,
             format!(
-                "The house load has left no room for the geyser for {} hours in total, so the app takes its elements as off.",
-                NO_ROOM_OFF_MINUTES / 60
+                "The load rose {rise:.0} W after the press. The geyser may be at {target:.0} W with another appliance, or at {higher:.0} W, so the app presses nothing until it knows."
             ),
         ));
+    }
+
+    pub(super) fn settle_either(&mut self, input: &LoadsInput, previous: Option<f64>, fresh: Option<f64>, changes: &mut Vec<Change>, infos: &mut Vec<Notice>) {
+        let (now, config) = (input.now, input.config);
+        let Some((target, extra)) = self.geyser.either else { return };
+        if !self.elements.unsure {
+            self.geyser.either = None;
+            return;
+        }
+        let Some((load, before)) = fresh.zip(previous) else { return };
+        let fell = before - load;
+        let Some(elements) = geyser_elements(target, config) else { return };
+        let fits = geyser_elements(self.powered_left(input), config) == Some(elements);
+        if fell < MIN_STEP_W || (fell - extra).abs() > tolerance(extra) || !fits {
+            return;
+        }
+        let since = self.detector.running(LoadKind::Geyser).map_or(now, |running| running.since);
+        self.detector.running.insert(LoadKind::Geyser, Running { watts: target, since });
+        changes.retain(|change| change.kind() != LoadKind::Geyser);
+        self.geyser.either = None;
+        self.geyser.unknown = false;
+        self.elements.set(elements, now, format!("the other appliance went off and the load shows the geyser at {target:.0} W"));
+        self.geyser.checked(now, CheckState::Confirmed, format!("The load shows it drawing {target:.0} W."));
+        infos.push(Notice::info(GEYSER_TITLE, format!("The other appliance went off: the geyser is on at {target:.0} W.")));
+    }
+
+    pub(super) fn still_room(&mut self, now: NaiveDateTime, config: &AutomationConfig, notify: &mut Vec<Notice>) -> bool {
+        let left = self.geyser.left_w;
+        if !element_room(left, config) {
+            return false;
+        }
+        let seems = match geyser_elements(left, config) {
+            Some(elements) => {
+                self.elements.set(elements, now, String::new());
+                format!("{:.0} W seems still on", element_watts(elements, config))
+            }
+            None => "it may still be on".to_string(),
+        };
+        self.elements.doubt(now, format!("about {left:.0} W is still on after the press to switch it off"));
+        self.detector.running.remove(&LoadKind::Geyser);
+        self.geyser.pending = None;
+        self.geyser.redo_off = None;
+        self.geyser.idle_off = false;
+        self.geyser.manual_sent = None;
+        self.geyser.checked(now, CheckState::NotConfirmed, format!("About {left:.0} W is still on after the press."));
+        self.geyser.asked_unsure_on = Some(now.date());
+        if !self.geyser.in_day && now.hour() >= 12 {
+            self.geyser.evening_asked_on = Some(now.date());
+        }
+        notify.push(Notice::action(
+            GEYSER_TITLE,
+            format!("Not confirmed off: about {left:.0} W is still on, so {seems}. Say on the Devices page, or switch it off at its panel."),
+        ));
+        true
+    }
+
+    pub(super) fn may_be_geyser(&self, watts: f64) -> bool {
+        self.geyser.name_guard.is_some_and(|(low, high)| [low, high, low + high].into_iter().any(|level| (watts - level).abs() <= tolerance(level)))
     }
 
     pub(super) fn heard_remote(&mut self, heard: NaiveDateTime, button: Option<Button>, now: NaiveDateTime) -> Option<Button> {

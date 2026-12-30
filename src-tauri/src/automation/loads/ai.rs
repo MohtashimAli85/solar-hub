@@ -926,6 +926,7 @@ impl LoadsMemory {
         self.others = verified
             .others
             .iter()
+            .filter(|(name, watts)| !self.may_be_geyser(*watts) || earlier_others.iter().any(|other| same_name(&other.name, name)))
             .map(|(name, watts)| OtherRun {
                 name: name.clone(),
                 watts: *watts,

@@ -135,26 +135,13 @@ fn a_geyser_sized_load_nobody_explains_is_asked_about_after_ten_minutes() {
 }
 
 #[test]
-fn three_hours_without_room_for_an_element_settle_unsure_as_off() {
+fn hours_of_quiet_never_settle_unsure_as_off() {
     let mut house = House::new(true);
     house.memory.elements.doubt(at(10, 0), "test".into());
-    house.run(at(18, 0), at(20, 50));
-    assert!(house.memory.geyser_unsure());
-    house.run(at(20, 52), at(21, 10));
-    assert!(!house.memory.geyser_unsure());
-    assert_eq!(house.memory.elements.selected, Some((false, false)));
+    house.run(at(18, 0), at(23, 0));
+    assert!(house.memory.geyser_unsure(), "a hot tank is quiet too");
+    assert_eq!(house.memory.elements.selected, None);
     assert!(house.presses.is_empty());
-
-    let mut cut = House::new(true);
-    cut.memory.elements.doubt(at(10, 0), "test".into());
-    let mut now = at(18, 0);
-    while now <= at(22, 0) {
-        let mut input = cut.input(now);
-        input.smart_load_on = true;
-        step(&mut cut.memory, &input);
-        now += Duration::minutes(5);
-    }
-    assert!(cut.memory.geyser_unsure(), "no power to the geyser proves nothing");
 }
 
 #[test]
@@ -164,7 +151,8 @@ fn an_unsure_geyser_is_asked_about_again_once_a_day_when_heating_is_due() {
     house.extra = 900.0;
     house.run(at(10, 0), at(10, 0) + Duration::days(2));
     assert!(house.memory.geyser_unsure());
-    assert_eq!(house.asks(), 3, "{:?}", house.notices);
+    assert_eq!(house.asks(), 5, "{:?}", house.notices);
+    assert_eq!(house.notices.iter().filter(|notice| notice.body.starts_with("Is the geyser on?")).count(), 2, "once each evening: {:?}", house.notices);
     assert!(house.presses.is_empty());
 }
 
