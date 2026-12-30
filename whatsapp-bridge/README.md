@@ -62,17 +62,19 @@ The token is in `data/token`. If WhatsApp logs the bridge out, delete
 ## Voice clips for the grid alerts
 
 Solar Hub opens each group message with an icon (for example 🔌❌ Grid off) and,
-for the two grid alerts, asks the bridge to follow the text with a voice clip.
-Put your recordings in `data/audio/` named after the alert:
+for the two grid alerts, asks the bridge to follow the text with a short Urdu
+voice clip ("light chali gayi hai" / "light aa gayi hai"). Clips are looked for
+in this order, so a recording of your own wins:
 
-- `grid_off.ogg` (sent when the grid goes off)
-- `grid_on.ogg` (sent when the grid is back)
+1. `data/audio/grid_off.ogg` and `data/audio/grid_on.ogg` (yours)
+2. `clips/grid_off.ogg` and `clips/grid_on.ogg` (built in, made with Meta's open
+   MMS Urdu text-to-speech)
 
 `.ogg` (Opus) arrives as a playable voice message; `.mp3` and `.m4a` also work
 but arrive as an audio file. To convert a recording to Opus:
 `pkg install ffmpeg`, then `ffmpeg -i grid_off.m4a -c:a libopus -b:a 32k grid_off.ogg`.
-With no file for an alert, only the text is sent. Restart is not needed after
-adding or replacing a clip. Keep clips short (a few seconds).
+With no file for an alert, only the text is sent. No restart is needed after
+adding or replacing a clip.
 
 ## API
 

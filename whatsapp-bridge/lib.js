@@ -25,12 +25,15 @@ const CLIP_TYPES = {
   m4a: { mimetype: "audio/mp4", ptt: false },
 };
 
-// A clip is a file in `dir` named after the alert (grid_off.ogg, grid_on.mp3...).
-export function findClip(dir, name) {
+// A clip is a file named after the alert (grid_off.ogg, grid_on.mp3...), looked
+// for in each folder in turn, so your own recording wins over the built-in one.
+export function findClip(dirs, name) {
   if (typeof name !== "string" || !/^[a-z_]{1,32}$/.test(name)) return null;
-  for (const [extension, type] of Object.entries(CLIP_TYPES)) {
-    const path = join(dir, `${name}.${extension}`);
-    if (existsSync(path)) return { path, ...type };
+  for (const dir of dirs) {
+    for (const [extension, type] of Object.entries(CLIP_TYPES)) {
+      const path = join(dir, `${name}.${extension}`);
+      if (existsSync(path)) return { path, ...type };
+    }
   }
   return null;
 }

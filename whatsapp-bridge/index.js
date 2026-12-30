@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import makeWASocket, { DisconnectReason, useMultiFileAuthState } from "@whiskeysockets/baileys";
 import pino from "pino";
 import { MAX_BODY_BYTES, authorized, findClip, findGroup, formatMessage } from "./lib.js";
@@ -18,8 +19,8 @@ if (!GROUP_NAME) {
 }
 
 mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-const CLIP_DIR = join(DATA_DIR, "audio");
-mkdirSync(CLIP_DIR, { recursive: true });
+const CLIP_DIRS = [join(DATA_DIR, "audio"), fileURLToPath(new URL("./clips", import.meta.url))];
+mkdirSync(CLIP_DIRS[0], { recursive: true });
 const tokenFile = join(DATA_DIR, "token");
 if (!existsSync(tokenFile)) {
   writeFileSync(tokenFile, randomBytes(24).toString("hex"), { mode: 0o600 });
@@ -81,7 +82,7 @@ async function start() {
 
 // The voice clip follows the text; a missing or failing clip never fails the alert.
 async function sendClip(name) {
-  const clip = findClip(CLIP_DIR, name);
+  const clip = findClip(CLIP_DIRS, name);
   if (!clip) return;
   try {
     await sock.sendMessage(groupJid, { audio: await readFile(clip.path), mimetype: clip.mimetype, ptt: clip.ptt });

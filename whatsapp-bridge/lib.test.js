@@ -32,9 +32,19 @@ test("a clip is found by its alert name and only from the clips folder", () => {
   const dir = mkdtempSync(join(tmpdir(), "clips-"));
   writeFileSync(join(dir, "grid_off.ogg"), "x");
   writeFileSync(join(dir, "grid_on.mp3"), "x");
-  assert.deepEqual(findClip(dir, "grid_off"), { path: join(dir, "grid_off.ogg"), mimetype: "audio/ogg; codecs=opus", ptt: true });
-  assert.equal(findClip(dir, "grid_on").ptt, false);
-  assert.equal(findClip(dir, "battery_low"), null);
-  assert.equal(findClip(dir, "../grid_off"), null);
-  assert.equal(findClip(dir, undefined), null);
+  assert.deepEqual(findClip([dir], "grid_off"), { path: join(dir, "grid_off.ogg"), mimetype: "audio/ogg; codecs=opus", ptt: true });
+  assert.equal(findClip([dir], "grid_on").ptt, false);
+  assert.equal(findClip([dir], "battery_low"), null);
+  assert.equal(findClip([dir], "../grid_off"), null);
+  assert.equal(findClip([dir], undefined), null);
+});
+
+test("your own clip wins over the built-in one", () => {
+  const own = mkdtempSync(join(tmpdir(), "own-"));
+  const builtIn = mkdtempSync(join(tmpdir(), "built-in-"));
+  writeFileSync(join(own, "grid_off.mp3"), "x");
+  writeFileSync(join(builtIn, "grid_off.ogg"), "x");
+  writeFileSync(join(builtIn, "grid_on.ogg"), "x");
+  assert.equal(findClip([own, builtIn], "grid_off").path, join(own, "grid_off.mp3"));
+  assert.equal(findClip([own, builtIn], "grid_on").path, join(builtIn, "grid_on.ogg"));
 });
