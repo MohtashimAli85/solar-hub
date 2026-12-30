@@ -49,7 +49,7 @@ pub fn save(app: &AppHandle, config: &BridgeConfig) -> Result<(), String> {
     store.save().map_err(|error| error.to_string())
 }
 
-async fn post(config: &BridgeConfig, title: &str, body: &str) -> Result<(), String> {
+async fn post(config: &BridgeConfig, title: &str, body: &str, clip: Option<&str>) -> Result<(), String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(25))
         .build()
@@ -57,7 +57,7 @@ async fn post(config: &BridgeConfig, title: &str, body: &str) -> Result<(), Stri
     let response = client
         .post(config.send_url())
         .bearer_auth(config.token.trim())
-        .json(&json!({ "title": title, "body": body }))
+        .json(&json!({ "title": title, "body": body, "clip": clip }))
         .send()
         .await
         .map_err(|error| format!("Can't reach the WhatsApp bridge: {error}"))?;
@@ -105,6 +105,24 @@ fn is_for_group(title: &str) -> bool {
     GROUP_TITLES.contains(&name)
 }
 
+/// The picture that opens each group message, so it reads at a glance, and the
+/// voice clip (a file in the bridge's `data/audio`) that goes with it, if any.
+fn look(title: &str) -> Option<(&'static str, Option<&'static str>)> {
+    Some(match title.rsplit(": ").next().unwrap_or(title) {
+        "Grid off" => ("🔌❌", Some("grid_off")),
+        "Grid back" => ("🔌✅", Some("grid_on")),
+        "Battery full" => ("🔋🟢", None),
+        "Battery at 90%" => ("🔋", None),
+        "Half battery" => ("🔋🟡", None),
+        "Battery low" | "Low battery" => ("🪫🔴", None),
+        "Solar started" => ("☀️⬆️", None),
+        "Solar stopped" => ("🌙", None),
+        "Low solar" => ("☁️", None),
+        SUMMARY_TITLE => ("☀️📊", None),
+        _ => return None,
+    })
+}
+
 /// Fire-and-forget; does nothing until the bridge's token is saved.
 pub fn forward(app: &AppHandle, title: &str, body: &str) {
     if !is_for_group(title) {
@@ -114,9 +132,10 @@ pub fn forward(app: &AppHandle, title: &str, body: &str) {
     if !config.is_set() || is_repeat(&format!("{title}|{body}"), Instant::now()) {
         return;
     }
-    let (title, body) = (title.to_string(), body.to_string());
+    let (icon, clip) = look(title).unwrap_or(("", None));
+    let (title, body) = (format!("{icon} {title}").trim().to_string(), body.to_string());
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = post(&config, &title, &body).await {
+        if let Err(error) = post(&config, &title, &body, clip).await {
             tracing::warn!("{error}");
         }
     });
@@ -139,7 +158,8 @@ pub fn summary_due(app: &AppHandle, now: NaiveDateTime) -> bool {
 /// so a bridge that was down is tried again at the next check.
 pub async fn send_summary(app: &AppHandle, day: NaiveDate, body: &str) {
     let config = load(app);
-    if let Err(error) = post(&config, SUMMARY_TITLE, body).await {
+    let title = format!("{} {SUMMARY_TITLE}", look(SUMMARY_TITLE).map_or("", |(icon, _)| icon));
+    if let Err(error) = post(&config, title.trim(), body, None).await {
         tracing::warn!("{error}");
         return;
     }
@@ -186,7 +206,7 @@ pub async fn send_test_whatsapp(app: AppHandle) -> Result<(), String> {
     if !config.is_set() {
         return Err("Paste the bridge's access token first".into());
     }
-    post(&config, "Solar Hub", "Test message: WhatsApp alerts are working.").await
+    post(&config, "Solar Hub", "Test message: WhatsApp alerts are working.", None).await
 }
 
 #[cfg(test)]
@@ -230,6 +250,16 @@ mod tests {
         );
         assert_eq!(summary_body(Some(0.0), None, None).as_deref(), Some("Produced 0.0 kWh."));
         assert_eq!(summary_body(None, None, Some(50.0)), None);
+    }
+
+    #[test]
+    fn every_group_title_has_a_look_and_only_the_grid_has_a_clip() {
+        for title in GROUP_TITLES {
+            assert!(look(title).is_some(), "{title}");
+        }
+        assert_eq!(look("Main: Grid off"), Some(("🔌❌", Some("grid_off"))));
+        assert_eq!(look("Grid back").and_then(|(_, clip)| clip), Some("grid_on"));
+        assert_eq!(look("Battery full").and_then(|(_, clip)| clip), None);
     }
 
     #[test]

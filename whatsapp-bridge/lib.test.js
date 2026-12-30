@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { authorized, findGroup, formatMessage } from "./lib.js";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { authorized, findClip, findGroup, formatMessage } from "./lib.js";
 
 test("only the exact token is accepted", () => {
   assert.equal(authorized("Bearer secret", "secret"), true);
@@ -23,4 +26,15 @@ test("the group is found by name, ignoring case", () => {
   const groups = { a: { id: "1@g.us", subject: "Family" }, b: { id: "2@g.us", subject: "Home Solar" } };
   assert.equal(findGroup(groups, " home solar "), "2@g.us");
   assert.equal(findGroup(groups, "nope"), null);
+});
+
+test("a clip is found by its alert name and only from the clips folder", () => {
+  const dir = mkdtempSync(join(tmpdir(), "clips-"));
+  writeFileSync(join(dir, "grid_off.ogg"), "x");
+  writeFileSync(join(dir, "grid_on.mp3"), "x");
+  assert.deepEqual(findClip(dir, "grid_off"), { path: join(dir, "grid_off.ogg"), mimetype: "audio/ogg; codecs=opus", ptt: true });
+  assert.equal(findClip(dir, "grid_on").ptt, false);
+  assert.equal(findClip(dir, "battery_low"), null);
+  assert.equal(findClip(dir, "../grid_off"), null);
+  assert.equal(findClip(dir, undefined), null);
 });

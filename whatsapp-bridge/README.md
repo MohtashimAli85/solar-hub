@@ -59,7 +59,22 @@ Android stops background apps, so:
 The token is in `data/token`. If WhatsApp logs the bridge out, delete
 `data/session` and link again.
 
+## Voice clips for the grid alerts
+
+Solar Hub opens each group message with an icon (for example 🔌❌ Grid off) and,
+for the two grid alerts, asks the bridge to follow the text with a voice clip.
+Put your recordings in `data/audio/` named after the alert:
+
+- `grid_off.ogg` (sent when the grid goes off)
+- `grid_on.ogg` (sent when the grid is back)
+
+`.ogg` (Opus) arrives as a playable voice message; `.mp3` and `.m4a` also work
+but arrive as an audio file. To convert a recording to Opus:
+`pkg install ffmpeg`, then `ffmpeg -i grid_off.m4a -c:a libopus -b:a 32k grid_off.ogg`.
+With no file for an alert, only the text is sent. Restart is not needed after
+adding or replacing a clip. Keep clips short (a few seconds).
+
 ## API
 
 `POST /send` with `Authorization: Bearer <token>` and `{"title": "...", "body": "..."}`
-(or `{"text": "..."}`). `GET /health` reports whether it is connected.
+(or `{"text": "..."}`); an optional `"clip": "grid_off"` adds the voice clip of that name. `GET /health` reports whether it is connected.

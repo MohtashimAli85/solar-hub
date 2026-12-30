@@ -1,10 +1,11 @@
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import makeWASocket, { DisconnectReason, useMultiFileAuthState } from "@whiskeysockets/baileys";
 import pino from "pino";
-import { MAX_BODY_BYTES, authorized, findGroup, formatMessage } from "./lib.js";
+import { MAX_BODY_BYTES, authorized, findClip, findGroup, formatMessage } from "./lib.js";
 
 const PORT = Number(process.env.PORT ?? 8787);
 const GROUP_NAME = process.env.GROUP_NAME;
@@ -17,6 +18,8 @@ if (!GROUP_NAME) {
 }
 
 mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+const CLIP_DIR = join(DATA_DIR, "audio");
+mkdirSync(CLIP_DIR, { recursive: true });
 const tokenFile = join(DATA_DIR, "token");
 if (!existsSync(tokenFile)) {
   writeFileSync(tokenFile, randomBytes(24).toString("hex"), { mode: 0o600 });
@@ -76,6 +79,17 @@ async function start() {
   });
 }
 
+// The voice clip follows the text; a missing or failing clip never fails the alert.
+async function sendClip(name) {
+  const clip = findClip(CLIP_DIR, name);
+  if (!clip) return;
+  try {
+    await sock.sendMessage(groupJid, { audio: await readFile(clip.path), mimetype: clip.mimetype, ptt: clip.ptt });
+  } catch (error) {
+    console.error(`Could not send the ${name} clip:`, error.message);
+  }
+}
+
 const untilConnected = (ms) =>
   connected
     ? Promise.resolve(true)
@@ -111,7 +125,8 @@ createServer(async (request, response) => {
   }
   if (request.method !== "POST" || request.url !== "/send") return reply(response, 404, { error: "not found" });
   try {
-    const text = formatMessage(await readJson(request));
+    const message = await readJson(request);
+    const text = formatMessage(message);
     if (!text) return reply(response, 400, { error: "need a title or text" });
     if (!(await untilConnected(15000))) return reply(response, 503, { error: "not connected to WhatsApp" });
     if (!groupJid) {
@@ -119,6 +134,7 @@ createServer(async (request, response) => {
       if (!groupJid) return reply(response, 404, { error: `no group named "${GROUP_NAME}"` });
     }
     await sock.sendMessage(groupJid, { text });
+    await sendClip(message.clip);
     reply(response, 200, { ok: true });
   } catch (error) {
     reply(response, 400, { error: error.message });
