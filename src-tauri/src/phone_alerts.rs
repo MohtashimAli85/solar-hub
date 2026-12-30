@@ -369,6 +369,25 @@ pub async fn check(app: &AppHandle) -> Check {
     check
 }
 
+/// The evening WhatsApp message: units made today, the day's peak and the battery.
+async fn send_solar_summary(app: &AppHandle, devices: &[WatchPowerDevice], seen: &[Facts]) {
+    let now = chrono::Local::now().naive_local();
+    if !crate::whatsapp::summary_due(app, now) {
+        return;
+    }
+    let energy = devices.iter().filter_map(|device| device.energy_today_kwh).reduce(|total, kwh| total + kwh);
+    let history = app.try_state::<crate::inverter::watchpower_history::WatchPowerHistory>();
+    let peak = history
+        .iter()
+        .flat_map(|history| devices.iter().flat_map(|device| history.today(app, &device.sn)))
+        .filter_map(|point| point.pv_w.map(|watts| (watts, point.at.time())))
+        .max_by(|a, b| a.0.total_cmp(&b.0));
+    let soc = seen.iter().find_map(|facts| facts.soc);
+    if let Some(body) = crate::whatsapp::summary_body(energy, peak, soc) {
+        crate::whatsapp::send_summary(app, now.date(), &body).await;
+    }
+}
+
 async fn check_inverters(app: &AppHandle) -> Check {
     let Some(watchpower) = app.try_state::<WatchPowerClient>() else {
         return Check::quiet("Starting");
@@ -420,6 +439,8 @@ async fn check_inverters(app: &AppHandle) -> Check {
         };
         seen.push(facts);
     }
+
+    send_solar_summary(app, &devices, &seen).await;
 
     let several = devices.len() > 1;
     let widget_name = match devices.as_slice() {

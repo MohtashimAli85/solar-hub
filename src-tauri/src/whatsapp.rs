@@ -5,6 +5,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::AppHandle;
@@ -13,6 +14,9 @@ use tauri_plugin_store::StoreExt as _;
 const STORE: &str = "whatsapp.json";
 const DEFAULT_URL: &str = "http://127.0.0.1:8787";
 const REPEAT_WINDOW: Duration = Duration::from_secs(60);
+/// The day's solar summary goes out once, from this local hour on.
+const SUMMARY_HOUR: u32 = 19;
+pub const SUMMARY_TITLE: &str = "Solar today";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct BridgeConfig {
@@ -93,6 +97,7 @@ const GROUP_TITLES: &[&str] = &[
     "Solar started",
     "Solar stopped",
     "Low solar",
+    SUMMARY_TITLE,
 ];
 
 fn is_for_group(title: &str) -> bool {
@@ -115,6 +120,54 @@ pub fn forward(app: &AppHandle, title: &str, body: &str) {
             tracing::warn!("{error}");
         }
     });
+}
+
+fn summary_due_on(configured: bool, now: NaiveDateTime, last_sent: Option<NaiveDate>) -> bool {
+    configured && now.hour() >= SUMMARY_HOUR && last_sent != Some(now.date())
+}
+
+fn last_summary(app: &AppHandle) -> Option<NaiveDate> {
+    let value = app.store(STORE).ok()?.get("summary_on")?;
+    serde_json::from_value(value).ok()
+}
+
+pub fn summary_due(app: &AppHandle, now: NaiveDateTime) -> bool {
+    summary_due_on(load(app).is_set(), now, last_summary(app))
+}
+
+/// Sends the day's summary and remembers the day only if the bridge took it,
+/// so a bridge that was down is tried again at the next check.
+pub async fn send_summary(app: &AppHandle, day: NaiveDate, body: &str) {
+    let config = load(app);
+    if let Err(error) = post(&config, SUMMARY_TITLE, body).await {
+        tracing::warn!("{error}");
+        return;
+    }
+    let remembered = app.store(STORE).map_err(|error| error.to_string()).and_then(|store| {
+        store.set("summary_on", json!(day));
+        store.save().map_err(|error| error.to_string())
+    });
+    if let Err(error) = remembered {
+        tracing::warn!("couldn't remember the solar summary was sent: {error}");
+    }
+}
+
+/// `peak` is the strongest reading of the day and when it happened.
+pub fn summary_body(energy_kwh: Option<f64>, peak: Option<(f64, NaiveTime)>, soc: Option<f64>) -> Option<String> {
+    if energy_kwh.is_none() && peak.is_none() {
+        return None;
+    }
+    let mut lines = Vec::new();
+    if let Some(kwh) = energy_kwh {
+        lines.push(format!("Produced {kwh:.1} kWh."));
+    }
+    if let Some((watts, at)) = peak.filter(|(watts, _)| *watts > 0.0) {
+        lines.push(format!("Peak {:.1} kW at {}.", watts / 1000.0, at.format("%-I:%M %p")));
+    }
+    if let Some(soc) = soc {
+        lines.push(format!("Battery at {soc:.0}%."));
+    }
+    Some(lines.join(" "))
 }
 
 #[tauri::command]
@@ -155,6 +208,28 @@ mod tests {
         for title in ["Inverter warning", "Inverter fault", "Inverter offline", "Battery temperature", "BMS protection", "Automation", "High discharge"] {
             assert!(!is_for_group(title), "{title}");
         }
+    }
+
+    #[test]
+    fn the_summary_goes_out_once_in_the_evening() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        let at = |hour| day.and_hms_opt(hour, 5, 0).unwrap();
+        assert!(!summary_due_on(true, at(18), None));
+        assert!(summary_due_on(true, at(19), None));
+        assert!(summary_due_on(true, at(22), day.pred_opt()));
+        assert!(!summary_due_on(true, at(22), Some(day)));
+        assert!(!summary_due_on(false, at(22), None));
+    }
+
+    #[test]
+    fn summary_text_uses_what_is_known() {
+        let peak = NaiveTime::from_hms_opt(12, 40, 0).unwrap();
+        assert_eq!(
+            summary_body(Some(14.26), Some((3480.0, peak)), Some(82.0)).as_deref(),
+            Some("Produced 14.3 kWh. Peak 3.5 kW at 12:40 PM. Battery at 82%.")
+        );
+        assert_eq!(summary_body(Some(0.0), None, None).as_deref(), Some("Produced 0.0 kWh."));
+        assert_eq!(summary_body(None, None, Some(50.0)), None);
     }
 
     #[test]
