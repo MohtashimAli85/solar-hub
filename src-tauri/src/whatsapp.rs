@@ -79,8 +79,32 @@ fn is_repeat(text: &str, now: Instant) -> bool {
     false
 }
 
+/// The group only hears about the grid, the battery level and solar output;
+/// warnings, faults and everything else stay in the app. Inverter names may
+/// prefix a title ("Main: Grid off").
+const GROUP_TITLES: &[&str] = &[
+    "Grid off",
+    "Grid back",
+    "Battery full",
+    "Battery at 90%",
+    "Half battery",
+    "Battery low",
+    "Low battery",
+    "Solar started",
+    "Solar stopped",
+    "Low solar",
+];
+
+fn is_for_group(title: &str) -> bool {
+    let name = title.rsplit(": ").next().unwrap_or(title);
+    GROUP_TITLES.contains(&name)
+}
+
 /// Fire-and-forget; does nothing until the bridge's token is saved.
 pub fn forward(app: &AppHandle, title: &str, body: &str) {
+    if !is_for_group(title) {
+        return;
+    }
     let config = load(app);
     if !config.is_set() || is_repeat(&format!("{title}|{body}"), Instant::now()) {
         return;
@@ -121,6 +145,16 @@ mod tests {
         assert_eq!(BridgeConfig::default().send_url(), "http://127.0.0.1:8787/send");
         let config = BridgeConfig { url: " http://192.168.1.5:9000/ ".into(), token: "t".into() };
         assert_eq!(config.send_url(), "http://192.168.1.5:9000/send");
+    }
+
+    #[test]
+    fn only_grid_battery_level_and_solar_reach_the_group() {
+        for title in ["Grid off", "Main: Grid back", "Battery full", "Half battery", "Solar started", "Low solar"] {
+            assert!(is_for_group(title), "{title}");
+        }
+        for title in ["Inverter warning", "Inverter fault", "Inverter offline", "Battery temperature", "BMS protection", "Automation", "High discharge"] {
+            assert!(!is_for_group(title), "{title}");
+        }
     }
 
     #[test]
