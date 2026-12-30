@@ -67,8 +67,8 @@ voice clip ("light chali gayi hai" / "light aa gayi hai"). Clips are looked for
 in this order, so a recording of your own wins:
 
 1. `data/audio/grid_off.ogg` and `data/audio/grid_on.ogg` (yours)
-2. `clips/grid_off.ogg` and `clips/grid_on.ogg` (built in, made with Meta's open
-   MMS Urdu text-to-speech)
+2. `clips/grid_off.ogg` and `clips/grid_on.ogg` (built in, generated with the
+   `ur-PK-UzmaNeural` Urdu text-to-speech voice)
 
 `.ogg` (Opus) arrives as a playable voice message; `.mp3` and `.m4a` also work
 but arrive as an audio file. To convert a recording to Opus:
